@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { LangfuseSpanProcessor } from "@langfuse/otel";
 import {
   DEFAULT_LANGFUSE_FLUSH_TIMEOUT_MS,
+  ensureLangfuseOtel,
   flushLangfuseTraces,
   getLangfuseFlushTimeoutMs,
   resetLangfuseOtelForTests,
@@ -14,6 +15,36 @@ import {
 
 const ORIGINAL_ENV = { ...process.env };
 const key = "LANGFUSE_FLUSH_TIMEOUT_MS";
+
+describe("ensureLangfuseOtel", () => {
+  const savedTracing = ORIGINAL_ENV.LANGFUSE_TRACING;
+  const savedPublic = ORIGINAL_ENV.LANGFUSE_PUBLIC_KEY;
+  const savedSecret = ORIGINAL_ENV.LANGFUSE_SECRET_KEY;
+
+  afterEach(() => {
+    resetLangfuseOtelForTests();
+    if (savedTracing === undefined) delete process.env.LANGFUSE_TRACING;
+    else process.env.LANGFUSE_TRACING = savedTracing;
+    if (savedPublic === undefined) delete process.env.LANGFUSE_PUBLIC_KEY;
+    else process.env.LANGFUSE_PUBLIC_KEY = savedPublic;
+    if (savedSecret === undefined) delete process.env.LANGFUSE_SECRET_KEY;
+    else process.env.LANGFUSE_SECRET_KEY = savedSecret;
+  });
+
+  it("no-ops when LANGFUSE_TRACING is not true", async () => {
+    delete process.env.LANGFUSE_TRACING;
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
+    process.env.LANGFUSE_SECRET_KEY = "sk-test";
+    await assert.doesNotReject(() => ensureLangfuseOtel());
+  });
+
+  it("no-ops when tracing is enabled but keys are missing", async () => {
+    process.env.LANGFUSE_TRACING = "true";
+    delete process.env.LANGFUSE_PUBLIC_KEY;
+    delete process.env.LANGFUSE_SECRET_KEY;
+    await assert.doesNotReject(() => ensureLangfuseOtel());
+  });
+});
 
 describe("getLangfuseFlushTimeoutMs", () => {
   beforeEach(() => {

@@ -6,6 +6,7 @@ import {
   chmodSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   promises as fsPromises,
 } from "node:fs";
 import { join } from "node:path";
@@ -84,6 +85,40 @@ describe("loadMasterCv", () => {
     assert.equal(result.ok, false);
   });
 
+  it("fails closed for invalid MASTER_CV_JSON", () => {
+    process.env.MASTER_CV_JSON = "{not-json";
+    const result = loadMasterCv();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /invalid/i);
+    }
+  });
+
+  it("fails closed when MASTER_CV_PATH points at a directory", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-dir-"));
+    process.env.MASTER_CV_PATH = tempDir;
+    const result = loadMasterCv();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /unavailable/i);
+    }
+  });
+
+  it("fails closed when MASTER_CV_PATH is a symlink (O_NOFOLLOW)", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-symlink-"));
+    const target = join(tempDir, "target.json");
+    const link = join(tempDir, "link.json");
+    writeFileSync(target, JSON.stringify(validCv), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    symlinkSync(target, link);
+    process.env.MASTER_CV_PATH = link;
+    const result = loadMasterCv();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /unavailable/i);
+    }
+  });
+
   it("prefers MASTER_CV_JSON over MASTER_CV_PATH", () => {
     process.env.MASTER_CV_JSON = JSON.stringify(validCv);
     process.env.MASTER_CV_PATH = "/nonexistent/master.json";
@@ -118,6 +153,24 @@ describe("loadMasterCv", () => {
     const data = requireMasterCv();
     assert.equal(typeof data, "object");
     assert.deepEqual(data, validCv);
+  });
+
+  it("preloadMasterCv rejects symlink paths without following them", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-preload-symlink-"));
+    const target = join(tempDir, "target.json");
+    const link = join(tempDir, "link.json");
+    writeFileSync(target, JSON.stringify(validCv), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    symlinkSync(target, link);
+    process.env.MASTER_CV_PATH = link;
+    delete process.env.MASTER_CV_JSON;
+
+    const pre = await preloadMasterCv();
+    assert.equal(pre.ok, false);
+    if (!pre.ok) {
+      assert.match(pre.error, /unavailable/i);
+    }
+    assert.throws(() => requireMasterCv(), ServiceError);
   });
 
   it("preloadMasterCv path branch rejects world-readable file", async () => {
@@ -194,5 +247,21 @@ describe("loadMasterCv", () => {
     Reflect.set(globalThis, cacheKey, replacement);
 
     assert.equal(requireMasterCv(), replacement.data);
+  });
+});
+
+describe("__resetMasterCvCacheForTest", () => {
+  it("throws outside the test environment", () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      assert.throws(
+        () => __resetMasterCvCacheForTest(),
+        /only available in the test environment/i
+      );
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+    }
   });
 });
