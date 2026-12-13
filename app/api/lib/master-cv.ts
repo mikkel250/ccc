@@ -10,7 +10,14 @@
  * Cache lives on `globalThis` so Next.js instrumentation and the route bundle
  * share one instance (each webpack graph would otherwise get its own module scope).
  */
-import { readFileSync, statSync, constants, promises as fsPromises } from "node:fs";
+import {
+  readFileSync,
+  openSync,
+  fstatSync,
+  closeSync,
+  constants,
+  promises as fsPromises,
+} from "node:fs";
 import { getEnvString } from "../../../lib/env";
 import { ServiceError } from "./errors";
 import { validateCvJson } from "./cv-schema";
@@ -108,27 +115,35 @@ async function loadFromPathAsync(filePath: string): Promise<MasterCvLoadResult> 
 
 /** Sync path load for smoke CLI / unit tests only — not used on the HTTP request path. */
 function loadFromPathSync(filePath: string): MasterCvLoadResult {
-  let fileStat;
+  let fd: number | undefined;
   try {
-    fileStat = statSync(filePath);
-  } catch {
-    return { ok: false, error: "Master CV configuration is unavailable" };
-  }
-  if (!fileStat.isFile()) {
-    return { ok: false, error: "Master CV configuration is unavailable" };
-  }
-  if (isWorldReadable(fileStat.mode)) {
-    return { ok: false, error: "Master CV configuration is unavailable" };
-  }
-
-  let raw: string;
-  try {
-    raw = readFileSync(filePath, "utf8");
+    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch {
     return { ok: false, error: "Master CV configuration is unavailable" };
   }
 
-  return parseAndValidate(raw, "path");
+  try {
+    const fileStat = fstatSync(fd);
+    if (!fileStat.isFile()) {
+      return { ok: false, error: "Master CV configuration is unavailable" };
+    }
+    if (isWorldReadable(fileStat.mode)) {
+      return { ok: false, error: "Master CV configuration is unavailable" };
+    }
+
+    const raw = readFileSync(fd, "utf8");
+    return parseAndValidate(raw, "path");
+  } catch {
+    return { ok: false, error: "Master CV configuration is unavailable" };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
 }
 
 async function resolveMasterCvAsync(): Promise<MasterCvLoadResult> {
