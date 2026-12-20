@@ -678,6 +678,36 @@ describe("POST /api/tailor-cv — request ids", () => {
     }
   });
 
+  it("omits error stack from safeTailorLog when NODE_ENV is production", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    mock.method(tailorCvDeps, "requireMasterCv", () => {
+      const err = new Error("leak-stack");
+      err.stack = "Error: leak-stack\n    at secret.ts:99:1";
+      throw err;
+    });
+    const logs: unknown[][] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    try {
+      await POST(buildPostRequest(VALID_BODY, XFF));
+      const logged = logs.find(
+        (args) =>
+          typeof args[0] === "string" && args[0].includes("Tailor CV API error")
+      );
+      assert.ok(logged);
+      const meta = logged![1] as { stack?: string; message?: string };
+      assert.equal(meta.message, "leak-stack");
+      assert.equal(meta.stack, undefined);
+    } finally {
+      console.error = originalError;
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
   it("echoes a safe inbound X-Request-Id on mapped pipeline errors", async () => {
     const inbound = "bff-req-42";
     const response = await POST(
