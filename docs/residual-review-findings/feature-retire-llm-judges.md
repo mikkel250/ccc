@@ -1,5 +1,5 @@
 ---
-status: open
+status: closed
 execution: code
 priority: p2
 plan: docs/plans/2026-09-03-001-feat-retire-llm-judges-plan.md
@@ -13,6 +13,8 @@ Plan: `docs/plans/2026-09-03-001-feat-retire-llm-judges-plan.md`
 Review run: `/tmp/compound-engineering-501/ce-code-review/20260903-123627-a5b44e32`
 
 Eligible review-followup applies were skipped: remaining actionable item is dedicated eval-parse unit tests.
+
+Closed 2026-12-25: PR #45 restored the eval-parse unit tests and GitHub #38 was closed on 2026-09-06.
 
 ## Residual Review Findings
 
