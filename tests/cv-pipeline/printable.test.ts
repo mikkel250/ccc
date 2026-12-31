@@ -190,10 +190,14 @@ describe("toPrintableText", () => {
 
   it("stays quick on long runs of opening marks", () => {
     const size = 200_000;
+    // Ordinary text first: a value the start rule refuses never reaches the other rules.
+    const texts = ["[", "{", "<a", " *a", " _a", "](", " "].map((mark) => ({ summary: `Built ${mark.repeat(size)}` }));
+    const long = `https://${"a".repeat(size)}`;
+    const links = [long, `https://${"a.".repeat(size)}`, `${long} `, `${long}<`].map((linkUrl) => ({ linkUrl }));
     const started = performance.now();
-    for (const mark of ["[", "{", "<a", " *a", " _a", "](", " "]) {
+    for (const doc of [...texts, ...links]) {
       try {
-        toPrintableText(mark.repeat(size));
+        toPrintableText(doc);
       } catch {
         // Rejecting is fine; only the time matters here.
       }
