@@ -718,3 +718,50 @@ describe("checkDraft: ids and structure", () => {
     assert.deepEqual(only((d) => { d.cv.skills = []; }, { roleKind }), []);
   });
 });
+
+// Facts are fixed, wording is free: honest rewordings of the fixture facts (combined, shortened,
+// reordered, number spellings swapped, job terms for skills the person has) must raise nothing.
+describe("checkDraft: honest rewordings are not flagged", () => {
+  const found = (draft: Draft) => check(draft).map((issue) => `${issue.code} at ${issue.where}: ${issue.message}`);
+  const rewordings: [LineName, string, string[]][] = [
+    ["bullet", "Headed a three-person engineering team behind a booking service that 85 clinics use.", ["e1.b0"]],
+    ["bullet", "Booking service for 85 community clinics, delivered with a team of 3 engineers.", ["e1.b0", "e1.blurb"]],
+    ["bullet", "Led three engineers and trimmed page load time by around 35% through server-side caching.", ["e1.b0", "e1.b1"]],
+    ["bullet", "Server-side caching cut page load time roughly 35%.", ["e1.b1"]],
+    ["bullet", "Retired a vendor contract, saving an estimated $120,000 annually.", ["e1.b2"]],
+    ["bullet", "Ended a vendor contract for projected savings of $120K per year.", ["e1.b2"]],
+    ["bullet", "Scheduling tools for community clinics: 85 of them used the booking service.", ["e1.blurb", "e1.b0"]],
+    ["bullet", "Saved est. $120K/yr by retiring a vendor contract.", ["e1.b2"]],
+    ["bullet", "Reduced page load time by ~35% via caching.", ["e1.b1"]],
+    ["bullet", "85-clinic booking service led with a team of three.", ["e1.b0"]],
+    ["project", "Moved twelve hundred carrier records to PostgreSQL.", ["e0.s1.b1"]],
+    ["project", "Rebuilt Harbor's onboarding portal with React and Node.js; setup now takes 4 hours, down from 3 days.", ["e0.s1.b0", "e0.s1.h"]],
+    ["project", "Carrier setup fell from three days to four hours after a React and NodeJS rebuild.", ["e0.s1.b0"]],
+    ["project", "Migrated 1,200 carrier records to Postgres with zero downtime.", ["e0.s1.b1"]],
+    ["project", "Zero-downtime move of 1.2K carrier records into PostgreSQL.", ["e0.s1.b1"]],
+    ["side", "Hiker weather alerts in TypeScript, shipped with Docker.", ["p0.b0"]],
+    ["summary", "Engineer who has led a team of three, rebuilt a carrier portal in React and works in PostgreSQL, TypeScript and Docker.", ["e1.b0", "e0.s1.b0", "sk0", "sk1"]],
+    ["summary", "Product engineer: React and Node.js portals, Python scripting, AWS (S3, Lambda) and SQL.", ["e0.s1.b0", "e2.b0", "sk0", "sk1"]],
+    ["letter", "At Bramblewick Health I led a team of three on the booking service that 85 clinics rely on. Fernhollow Freight runs tools for 500 depots, and that scale is familiar ground.", ["e1.b0"]],
+    ["letter", "I rebuilt an onboarding portal in React and Node.js, and I have worked with PostgreSQL. Terraform is part of your stack, and small changes shipped often suit it.", ["e0.s1.b0", "sk1"]],
+    ["letter", "My last team was three engineers, and our booking service reached 85 clinics.", ["e1.b0"]],
+    ["reply", "Thanks for getting in touch about the Product Engineer role. I cut carrier setup from 3 days to 4 hours by rebuilding a portal in React.", ["e0.s1.b0"]],
+  ];
+  for (const [name, text, factIds] of rewordings) {
+    it(`allows ${name}: ${text}`, () => assert.deepEqual(found(draftWith(name, text, factIds)), []));
+  }
+
+  it("allows rewordings of a blurb, a proof-of-concept project, a short role and the headline", () => {
+    const draft = cleanDraft();
+    draft.cv.headline = "Senior Product Engineer";
+    draft.cv.roles[0].blurb = { text: "Software for 40 regional freight carriers.", factIds: ["e0.blurb"] };
+    draft.cv.roles[0].projects![0].bullets = [
+      { text: "Sorted an estimated 40% of test claims with no person involved, typically answering in under 2 seconds.", factIds: ["d.lan.6", "d.lan.7"] },
+      { text: "Python service on AWS Lambda, with results kept in S3.", factIds: ["d.lan.5", "d.lan.20"] },
+    ];
+    draft.cv.roles[2].bullets = [
+      { text: "Wrote Python scripts for common fixes while answering 30+ customer tickets daily.", factIds: ["e2.b0"] },
+    ];
+    assert.deepEqual(found(draft), []);
+  });
+});
