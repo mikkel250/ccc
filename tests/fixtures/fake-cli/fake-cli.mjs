@@ -319,15 +319,24 @@ function pi(prompt) {
         jsonl([session, ...agentRun([assistant({})]), settled(true)])
       );
     case "retry_then_success":
+    case "retry_then_failed":
+      // The same stream; only the closing retry record differs.
       return finish(
         jsonl([
           session,
           ...agentRun([failure("529 overloaded")], true),
           { type: "auto_retry_start", attempt: 1, errorMessage: "529 overloaded" },
           ...agentRun([assistant({})]),
-          { type: "auto_retry_end", success: true, attempt: 2 },
+          scenario === "retry_then_success"
+            ? { type: "auto_retry_end", success: true, attempt: 2 }
+            : { type: "auto_retry_end", success: false, attempt: 2, finalError: "failed" },
           settled(),
         ])
+      );
+    case "empty_final_run":
+      // A complete answer, then a second run that produced nothing.
+      return finish(
+        jsonl([session, ...agentRun([assistant({})]), ...agentRun([]), settled()])
       );
     default:
       return finish(jsonl(good), { stderr: warning });

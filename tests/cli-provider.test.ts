@@ -840,6 +840,8 @@ describe("cli provider errors", () => {
     ["success_then_error", "bad_output"],
     ["settled_missing", "bad_output"],
     ["error_then_stale_turn_end", "bad_output"],
+    ["empty_final_run", "bad_output"],
+    ["retry_then_failed", "bad_output"],
   ] as const) {
     it(`never returns an earlier pi message when the stream is ${scenario}`, async () => {
       setScenario(scenario);

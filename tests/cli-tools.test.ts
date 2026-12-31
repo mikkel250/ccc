@@ -242,6 +242,126 @@ describe("pi output", () => {
     );
   });
 
+  it("accepts a retry whose success is reported right after the final message, as pi does", () => {
+    const [turnStart, userStart, userEnd, messageStart, messageEnd, turnEnd] =
+      turn(assistant());
+    assertSuccess(
+      parse([
+        session,
+        ...agentRun([turn(failed("529 overloaded"))], { willRetry: true }),
+        { type: "auto_retry_start", attempt: 1, errorMessage: "529 overloaded" },
+        ...agentRun([
+          [
+            turnStart!,
+            userStart!,
+            userEnd!,
+            messageStart!,
+            messageEnd!,
+            { type: "auto_retry_end", success: true, attempt: 1 },
+            turnEnd!,
+          ],
+        ]),
+        settled(),
+      ]),
+      "the answer"
+    );
+  });
+
+  it("rejects a final run with no assistant message, whatever an earlier run answered", () => {
+    assert.deepEqual(
+      parse([session, ...agentRun([turn(assistant())]), ...agentRun([]), settled()]),
+      REJECTED_SILENT
+    );
+  });
+
+  it("rejects a final run whose only message is the user's, after an earlier answer", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...agentRun([turn(assistant())]),
+        ...agentRun([
+          [
+            { type: "turn_start" },
+            { type: "message_start", message: user },
+            { type: "message_end", message: user },
+          ],
+        ]),
+        settled(),
+      ]),
+      REJECTED_SILENT
+    );
+  });
+
+  it("rejects a final run that has the turn_end but not the message, after an earlier answer", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...agentRun([turn(assistant())]),
+        ...agentRun([
+          [
+            { type: "turn_start" },
+            { type: "turn_end", message: assistant(), toolResults: [] },
+          ],
+        ]),
+        settled(),
+      ]),
+      REJECTED_SILENT
+    );
+  });
+
+  it("rejects a stream with no agent_start", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...turn(assistant()),
+        { type: "agent_end", messages: [], willRetry: false },
+        settled(),
+      ]),
+      REJECTED_SILENT
+    );
+  });
+
+  it("rejects an answer when the last auto_retry_end says the retry failed", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...agentRun([turn(failed("529 overloaded"))], { willRetry: true }),
+        { type: "auto_retry_start", attempt: 1, errorMessage: "529 overloaded" },
+        ...agentRun([turn(assistant())]),
+        { type: "auto_retry_end", success: false, attempt: 2, finalError: "failed" },
+        settled(),
+      ]),
+      { status: "rejected", errorMessage: "failed" }
+    );
+  });
+
+  it("rejects an answer when a failed auto_retry_end follows a successful one", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...agentRun([turn(assistant())]),
+        { type: "auto_retry_end", success: true, attempt: 1 },
+        { type: "auto_retry_end", success: false, attempt: 2, finalError: "gave up" },
+        settled(),
+      ]),
+      { status: "rejected", errorMessage: "gave up" }
+    );
+  });
+
+  for (const success of [undefined, "true", null]) {
+    it(`rejects an answer when the last auto_retry_end has success ${JSON.stringify(success)}`, () => {
+      assert.deepEqual(
+        parse([
+          session,
+          ...agentRun([turn(assistant())]),
+          { type: "auto_retry_end", success, attempt: 1 },
+          settled(),
+        ]),
+        REJECTED_SILENT
+      );
+    });
+  }
+
   it("reports length for a message cut off at the token limit", () => {
     assertSuccess(
       parse(complete(assistant({ stopReason: "length" }))),
@@ -347,7 +467,7 @@ describe("pi output", () => {
     );
   });
 
-  it("reports the last attempt's error and the retry's final error", () => {
+  it("reports the final message's own error as the one error field, not joined to the retry's", () => {
     assert.deepEqual(
       parse([
         session,
@@ -357,8 +477,34 @@ describe("pi output", () => {
       ]),
       {
         status: "rejected",
-        errorMessage: "You have hit your ChatGPT usage limit gave up",
+        errorMessage: "You have hit your ChatGPT usage limit",
       }
+    );
+  });
+
+  it("reports the retry's final error when the final run's message reported none", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...agentRun([turn(assistant({ stopReason: "error" }))]),
+        { type: "auto_retry_end", success: false, attempt: 3, finalError: "gave up" },
+        settled(),
+      ]),
+      { status: "rejected", errorMessage: "gave up" }
+    );
+  });
+
+  it("never reports an earlier run's error for a final run that reported none", () => {
+    assert.deepEqual(
+      parse([
+        session,
+        ...agentRun([turn(failed("You have hit your ChatGPT usage limit"))], {
+          willRetry: true,
+        }),
+        ...agentRun([]),
+        settled(),
+      ]),
+      REJECTED_SILENT
     );
   });
 

@@ -226,52 +226,62 @@ function piMessageText(message: Record<string, unknown>): string {
 /**
  * Pi's `--mode json` stream (pi 1.12 docs/json.md and message-types.md). JSON
  * mode exits 0 even when the model call failed, so the stream alone decides.
+ * One invocation can hold several agent runs (a retry starts a new one), and
+ * only the final run, the records from the last `agent_start` on, can answer.
  * A reply counts only when every one of these holds:
  *
  * - every line is a JSON object;
  * - the last record is `agent_settled` with `aborted: false`;
- * - the last `agent_end` before it has `willRetry: false` and no work follows;
- * - the last assistant `message_end`, the authoritative final message, has
- *   stop reason `stop` (or `length`, reported as such);
- * - the last `turn_end` comes after that message and carries the same text.
+ * - the last `auto_retry_end` anywhere in the stream, when there is one, has
+ *   `success: true`;
+ * - the final run's last `agent_end` has `willRetry: false` and no work
+ *   follows it;
+ * - the final run's last assistant `message_end`, the authoritative final
+ *   message, has stop reason `stop` (or `length`, reported as such);
+ * - the final run's last `turn_end` comes after that message, before the
+ *   `agent_end`, and carries the same text.
  *
- * The answer is never taken from an earlier turn or message.
+ * Nothing is taken from an earlier run: not the answer, not the turn, not the
+ * error text.
  */
 function parsePiOutput(stdout: string): CliOutcome {
   const events = parseJsonLines(stdout);
   if (!events) return UNPARSED;
 
+  const finalRun = events.slice(
+    Math.max(0, events.findLastIndex((event) => event.type === "agent_start"))
+  );
   const finalMessage = asRecord(
-    events.findLast(isPiAssistantMessageEnd)?.message
+    finalRun.findLast(isPiAssistantMessageEnd)?.message
   );
   const retryEnd = events.findLast((event) => event.type === "auto_retry_end");
-  // Pi's own error fields only: the stream also echoes the prompt.
+  // Pi's own error fields only: the stream also echoes the prompt. One field,
+  // never two joined, so a caller can tell a complete diagnostic from a mix.
   const reject = (): CliOutcome =>
     rejected(
-      [finalMessage.errorMessage, retryEnd?.finalError]
-        .map(asString)
-        .filter(Boolean)
-        .join(" ")
+      asString(finalMessage.errorMessage) || asString(retryEnd?.finalError)
     );
 
+  if (finalRun[0]!.type !== "agent_start") return reject();
   const settled = events.at(-1)!;
   if (settled.type !== "agent_settled" || settled.aborted !== false) {
     return reject();
   }
-  const runEnd = events.findLastIndex((event) => event.type === "agent_end");
+  if (retryEnd && retryEnd.success !== true) return reject();
+  const runEnd = finalRun.findLastIndex((event) => event.type === "agent_end");
   if (
     runEnd === -1 ||
-    events[runEnd]!.willRetry !== false ||
-    events.slice(runEnd + 1).some(isPiWorkEvent)
+    finalRun[runEnd]!.willRetry !== false ||
+    finalRun.slice(runEnd + 1).some(isPiWorkEvent)
   ) {
     return reject();
   }
-  const messageEnd = events.findLastIndex(isPiAssistantMessageEnd);
-  const turnEnd = events.findLastIndex((event) => event.type === "turn_end");
+  const messageEnd = finalRun.findLastIndex(isPiAssistantMessageEnd);
+  const turnEnd = finalRun.findLastIndex((event) => event.type === "turn_end");
   if (messageEnd === -1 || !(messageEnd < turnEnd && turnEnd < runEnd)) {
     return reject();
   }
-  const turnMessage = asRecord(events[turnEnd]!.message);
+  const turnMessage = asRecord(finalRun[turnEnd]!.message);
   const content = piMessageText(finalMessage);
   if (
     turnMessage.role !== "assistant" ||
