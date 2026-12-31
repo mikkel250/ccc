@@ -237,12 +237,12 @@ describe("ensureLangfuseOtel start", () => {
   });
 
   it("starts NodeSDK and POSTs a generation to LANGFUSE_BASE_URL", { timeout: 15000 }, async () => {
-    const posts: string[] = [];
+    const posts: { request: string; body: Buffer }[] = [];
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
-        posts.push(`${req.method ?? ""} ${req.url ?? ""}`);
+        posts.push({ request: `${req.method ?? ""} ${req.url ?? ""}`, body: Buffer.concat(chunks) });
         res.statusCode = 200;
         res.end("{}");
       });
@@ -258,6 +258,11 @@ describe("ensureLangfuseOtel start", () => {
     process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
     process.env.LANGFUSE_SECRET_KEY = "sk-test";
     process.env.LANGFUSE_BASE_URL = baseUrl;
+    // Settings inherited from the shell must not switch the SDK off or drop the span.
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("OTEL_")) delete process.env[key];
+    }
+    process.env.LANGFUSE_FLUSH_TIMEOUT_MS = "5000";
     resetLangfuseOtelForTests();
 
     try {
@@ -271,9 +276,15 @@ describe("ensureLangfuseOtel start", () => {
         { asType: "generation" }
       );
       await flushLangfuseTraces();
+      const exports = posts.filter((entry) => entry.request === "POST /api/public/otel/v1/traces");
       assert.ok(
-        posts.some((entry) => entry.includes("/api/public/otel/v1/traces")),
-        `expected OTLP export to mock collector, got: ${posts.join(" | ") || "(none)"}`
+        exports.length > 0,
+        `expected OTLP export to mock collector, got: ${posts.map((entry) => entry.request).join(" | ") || "(none)"}`
+      );
+      // The span name is a plain UTF-8 string in both the protobuf and JSON encodings.
+      assert.ok(
+        exports.some((entry) => entry.body.includes("otel-upgrade-probe")),
+        "expected the exported payload to carry the probe generation"
       );
     } finally {
       await new Promise<void>((resolve, reject) => {
