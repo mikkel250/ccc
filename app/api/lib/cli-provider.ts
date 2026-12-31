@@ -418,34 +418,58 @@ function isCliTool(value: string): value is CliTool {
   return Object.prototype.hasOwnProperty.call(CLI_TOOLS, value);
 }
 
+/**
+ * Model names and effort values come from configuration and become argv, so
+ * they are held to a narrow shape: no leading `-` (it would read as a flag), no
+ * whitespace, no control or shell characters. A model name is one or more such
+ * segments joined by `/`.
+ */
+const CLI_MODEL_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:@+[\]-]*$/;
+const CLI_EFFORT_VALUE = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+/** Messages here are fixed: a refused value is never repeated. */
 export function parseCliModel(model: string): { tool: CliTool; model: string } {
   const [prefix, tool = "", ...rest] = model.split("/");
-  const toolModel = rest.join("/");
   if (prefix === "cli" && tool === UNSUPPORTED_CODEX_TOOL) {
     throw new CliProviderError(
       "config",
       "CLI provider: the direct Codex CLI is not supported; use cli/pi/openai-codex/<model>"
     );
   }
-  if (prefix !== "cli" || !toolModel) {
+  if (prefix !== "cli" || rest.length === 0) {
     throw new CliProviderError(
       "config",
-      `CLI provider: model "${model}" must be cli/<tool>/<model>`
+      "CLI provider: the model must be cli/<tool>/<model>"
     );
   }
   if (!isCliTool(tool)) {
     throw new CliProviderError(
       "config",
-      `CLI provider: unknown tool "${tool}" (expected ${Object.keys(CLI_TOOLS).join(", ")})`
+      `CLI provider: unknown tool (expected ${Object.keys(CLI_TOOLS).join(", ")})`
     );
   }
   if (tool === "pi" && rest.length < 2) {
     throw new CliProviderError(
       "config",
-      `CLI provider: model "${model}" must be cli/pi/<pi-provider>/<model>`
+      "CLI provider: a pi model must be cli/pi/<pi-provider>/<model>"
     );
   }
-  return { tool, model: toolModel };
+  if (!rest.every((segment) => CLI_MODEL_SEGMENT.test(segment))) {
+    throw new CliProviderError(
+      "config",
+      "CLI provider: the model name may only use letters, digits and . _ : @ + [ ] -, each /-separated part starting with a letter or digit"
+    );
+  }
+  return { tool, model: rest.join("/") };
+}
+
+function assertCliEffort(effort: ReasoningEffort | undefined): void {
+  if (effort !== undefined && !CLI_EFFORT_VALUE.test(effort)) {
+    throw new CliProviderError(
+      "config",
+      "CLI provider: the reasoning effort must be a single word"
+    );
+  }
 }
 
 const CLI_BASE_ENV_NAMES = [
@@ -624,15 +648,29 @@ function timeoutError(tool: CliTool, timeoutMs: number): CliProviderError {
   );
 }
 
-function matchesUsageLimit(text: string): boolean {
-  const patterns = getEnvString(
+/**
+ * Compile CLI_USAGE_LIMIT_PATTERNS. Called before anything is spawned, so a bad
+ * value is a configuration error up front instead of a crash while a failure
+ * is being classified.
+ */
+function compileUsageLimitPatterns(): RegExp[] {
+  const sources = getEnvString(
     "CLI_USAGE_LIMIT_PATTERNS",
     DEFAULT_CLI_USAGE_LIMIT_PATTERNS
   )!
     .split(",")
-    .map((pattern) => pattern.trim())
+    .map((source) => source.trim())
     .filter(Boolean);
-  return patterns.some((pattern) => new RegExp(pattern, "i").test(text));
+  const invalid = new CliProviderError(
+    "config",
+    "CLI provider: CLI_USAGE_LIMIT_PATTERNS must be a comma-separated list of valid regular expressions"
+  );
+  if (sources.length === 0) throw invalid;
+  try {
+    return sources.map((source) => new RegExp(source, "i"));
+  } catch {
+    throw invalid;
+  }
 }
 
 /**
@@ -660,7 +698,8 @@ function classifyFailure(
   tool: CliTool,
   result: ProcessResult,
   outcome: CliOutcome,
-  timeoutMs: number
+  timeoutMs: number,
+  usageLimitPatterns: RegExp[]
 ): CliProviderError {
   // `Warning:` lines are harmless and may mention limits.
   const stderr = result.stderr.replace(/^Warning:.*$/gm, "");
@@ -677,7 +716,11 @@ function classifyFailure(
     reported = result.stdout;
   }
 
-  if (apiStatus === 429 || matchesUsageLimit(`${reported}\n${stderr}`)) {
+  const searched = `${reported}\n${stderr}`;
+  if (
+    apiStatus === 429 ||
+    usageLimitPatterns.some((pattern) => pattern.test(searched))
+  ) {
     return new CliProviderError(
       "usage_limit",
       `CLI provider (${tool}): usage limit reached`
@@ -845,6 +888,8 @@ export async function callCli(
   const { model: requestedModel, reasoningEffort, signal } = options;
   if (!requestedModel) throw new Error("model is required for callCli");
   const { tool, model } = parseCliModel(requestedModel);
+  assertCliEffort(reasoningEffort);
+  const usageLimitPatterns = compileUsageLimitPatterns();
   if (signal?.aborted) throw abortError();
 
   const adapter = CLI_TOOLS[tool];
@@ -879,7 +924,13 @@ export async function callCli(
       result.exitCode !== 0 ||
       result.timedOut
     ) {
-      const failure = classifyFailure(tool, result, outcome, timeoutMs);
+      const failure = classifyFailure(
+        tool,
+        result,
+        outcome,
+        timeoutMs,
+        usageLimitPatterns
+      );
       // The login the check passed is no longer good; check again next time.
       if (failure.kind === "auth") loginChecks.delete(loginCheckKey(tool, bin));
       throw failure;

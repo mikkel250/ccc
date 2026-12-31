@@ -2,8 +2,11 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -203,6 +206,53 @@ describe("cli provider routing", () => {
     assert.deepEqual(records(), []);
   });
 
+  for (const model of [
+    "cli/claude/--dangerously-skip-permissions",
+    "cli/claude/-m",
+    "cli/claude/opus --tools all",
+    "cli/claude/opus\n--tools",
+    "cli/claude/op\u0000us",
+    "cli/claude/opus;id",
+    "cli/pi/--no-session/gpt-x",
+    "cli/pi/openai-codex/-gpt-x",
+    "cli/pi/openai-codex/gpt x",
+    "cli/pi/openai-codex//gpt-x",
+    "cli/cursor/$(id)",
+  ]) {
+    it(`refuses the unsafe model name ${JSON.stringify(model)} before anything is spawned`, async () => {
+      const error = await assertFailure(run(model), "config");
+      assert.equal(
+        error.message.includes(model.split("/").slice(2).join("/")),
+        false,
+        "the value is not echoed"
+      );
+      assert.deepEqual(records(), []);
+    });
+  }
+
+  it("accepts the punctuation real model names use", () => {
+    for (const name of ["opus[1m]", "claude-sonnet-4.5", "gpt-5.4:max", "auto"]) {
+      assert.equal(parseCliModel(`cli/claude/${name}`).model, name);
+    }
+    assert.equal(
+      parseCliModel("cli/pi/openrouter/vendor/model_v2@beta").model,
+      "openrouter/vendor/model_v2@beta"
+    );
+  });
+
+  for (const effort of ["--bare", "high --bare", "high\n", "", "hi/gh"]) {
+    it(`refuses the unsafe effort value ${JSON.stringify(effort)} before anything is spawned`, async () => {
+      for (const model of [MODELS.claude, MODELS.pi]) {
+        const error = await assertFailure(
+          run(model, { reasoningEffort: effort as ChatOptions["reasoningEffort"] }),
+          "config"
+        );
+        if (effort) assert.equal(error.message.includes(effort), false);
+      }
+      assert.deepEqual(records(), []);
+    });
+  }
+
   it("dispatchProvider sends the full model string to the cli provider", async () => {
     const response = await dispatchProvider("cli", MESSAGES, SYSTEM, {
       model: MODELS.claude,
@@ -382,6 +432,83 @@ describe("cli provider isolation", () => {
       assert.ok(envKeys.includes("PATH"));
       assert.ok(envKeys.includes("LISTED_VARIABLE"));
     }
+  });
+});
+
+describe("cli provider temp directory cleanup", () => {
+  let tempRoot: string;
+
+  beforeEach(() => {
+    tempRoot = path.join(workDir, "tmp");
+    mkdirSync(tempRoot);
+    // os.tmpdir() reads TMPDIR on every call, so the provider works in here.
+    process.env.TMPDIR = tempRoot;
+    process.env.CLI_TIMEOUT_MS = "1500";
+    process.env.CLI_KILL_GRACE_MS = "200";
+  });
+
+  function assertNothingLeft(): void {
+    assert.deepEqual(readdirSync(tempRoot), []);
+  }
+
+  it("removes it after a successful run", async () => {
+    await run(MODELS.claude);
+    assert.equal(
+      path.dirname(modelRun().cwd),
+      realpathSync(tempRoot),
+      "the run really used this root"
+    );
+    assertNothingLeft();
+  });
+
+  for (const scenario of ["failed", "bad_json", "exit_nonzero_success", "api_key_login"]) {
+    it(`removes it after a failure (${scenario})`, async () => {
+      process.env.FAKE_CLI_SCENARIO = scenario;
+      await failureOf(run(MODELS.claude));
+      assert.ok(invocations().length > 0);
+      assertNothingLeft();
+    });
+  }
+
+  it("removes it after a timeout", { timeout: 10_000 }, async () => {
+    process.env.FAKE_CLI_SCENARIO = "hang_ignore_term";
+    await assertFailure(run(MODELS.pi), "timeout");
+    assertNothingLeft();
+  });
+
+  it("removes it after an abort", { timeout: 10_000 }, async () => {
+    process.env.FAKE_CLI_SCENARIO = "hang";
+    const controller = new AbortController();
+    const pending = run(MODELS.pi, { signal: controller.signal });
+    await untilReady();
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assertNothingLeft();
+  });
+
+  it("removes it after an abort that lands before any spawn", async () => {
+    const controller = new AbortController();
+    const pending = run(MODELS.claude, { signal: controller.signal });
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assertNothingLeft();
+  });
+
+  it("removes it after a spawn error", async () => {
+    process.env.CLI_PI_BIN = path.join(workDir, "missing");
+    await assertFailure(run(MODELS.pi), "not_installed");
+    writeFileSync(path.join(workDir, "not-executable"), "plain file");
+    process.env.CLI_PI_BIN = path.join(workDir, "not-executable");
+    const error = await assertFailure(run(MODELS.pi), "failed");
+    assert.match(error.message, /could not start \(EACCES\)/);
+    assertNothingLeft();
+  });
+
+  it("makes none for a refused configuration", async () => {
+    await assertFailure(run("cli/codex/gpt-y"), "config");
+    process.env.CLI_USAGE_LIMIT_PATTERNS = "(";
+    await assertFailure(run(MODELS.pi), "config");
+    assertNothingLeft();
   });
 });
 
@@ -693,6 +820,21 @@ describe("cli provider errors", () => {
     process.env.CLI_USAGE_LIMIT_PATTERNS = "nothing, ration .* exhausted|ration exhausted";
     await assertFailure(run(MODELS.pi), "usage_limit");
   });
+
+  for (const patterns of ["quota,(UNCLOSED_SECRET", "[", " , "]) {
+    it(`refuses invalid CLI_USAGE_LIMIT_PATTERNS ${JSON.stringify(patterns)} before anything is spawned`, async () => {
+      process.env.CLI_USAGE_LIMIT_PATTERNS = patterns;
+      for (const scenario of ["success", "failed"]) {
+        process.env.FAKE_CLI_SCENARIO = scenario;
+        const error = await assertFailure(run(MODELS.pi), "config");
+        assert.equal(
+          error.message,
+          "CLI provider: CLI_USAGE_LIMIT_PATTERNS must be a comma-separated list of valid regular expressions"
+        );
+      }
+      assert.deepEqual(records(), []);
+    });
+  }
 
   for (const phrase of [
     "hit your session limit",
