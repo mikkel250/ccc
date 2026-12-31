@@ -158,10 +158,12 @@ describe("docxToText", () => {
     const archives = await Promise.all(hostile.map(zipXml));
     const breaks = `${open}<w:p><w:r>${"<w:br/>".repeat(size / 7)}<w:t>end</w:t></w:r></w:p></w:body></w:document>`;
     const valid = await zipXml(breaks);
-    const started = performance.now();
+    // CPU time of this process, not wall time: other test files run alongside and would stretch a wall clock.
+    const started = process.cpuUsage();
     for (const buf of archives) await assert.rejects(docxToText(buf), { message: GENERIC });
     assert.ok((await docxToText(valid)).endsWith("\nend"));
-    assert.ok(performance.now() - started < 3000);
+    const used = process.cpuUsage(started);
+    assert.ok((used.user + used.system) / 1000 < 3000);
   });
 
   it("bounds the inflated size of the document part through CV_DOCX_TEXT_MAX_BYTES", async () => {
