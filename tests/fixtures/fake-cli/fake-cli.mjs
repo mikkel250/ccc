@@ -9,6 +9,9 @@
  * `leak: true` makes every model run repeat the whole prompt on stderr (also
  * shaped like flag errors) and inside whatever it prints on stdout, so tests
  * can prove none of it leaves the provider.
+ *
+ * `say` is the text the `error_field` and `stderr_only` scenarios report. When
+ * it is absent they repeat the last content line of the prompt instead, bare.
  */
 import { spawn } from "node:child_process";
 import {
@@ -44,13 +47,20 @@ let leak = "";
 
 function leakedStderr() {
   if (!leak) return "";
-  // Content lines only: the role tags carry nothing private.
-  const lines = leak.split("\n").filter((line) => line && !/^<\/?\w+>$/.test(line));
+  const lines = contentLines(leak);
   return [
     ...lines.map((line) => `error: unknown option '${line}'`),
     ...lines.map((line) => `invalid argument ${line}`),
     leak,
   ].join("\n");
+}
+
+/** What `error_field` and `stderr_only` report; set once the prompt is read. */
+let reported = "";
+
+/** The prompt's lines without the role tags, which carry nothing private. */
+function contentLines(prompt) {
+  return prompt.split("\n").filter((line) => line && !/^<\/?\w+>$/.test(line));
 }
 
 /** Text a tool reports, with the prompt appended when leaking. */
@@ -154,6 +164,8 @@ function claude() {
         }),
         { code: 1 }
       );
+    case "error_field":
+      return finish(reply({ is_error: true, result: reported }), { code: 1 });
     case "success_api_401":
     case "success_api_403":
     case "success_api_429":
@@ -273,6 +285,8 @@ function pi(prompt) {
       return finish(
         jsonl(stream([failure(said("You have hit your ChatGPT usage limit"))]))
       );
+    case "error_field":
+      return finish(jsonl(stream([failure(reported)])));
     case "failed":
       // The echoed prompt mentions quota; that must not look like a limit.
       return finish(jsonl(stream([failure(said("PRIVATE_OUTPUT broke"))])));
@@ -361,6 +375,10 @@ function cursor() {
         JSON.stringify({ type: "error", message: said("You're out of usage") }),
         { code: 1 }
       );
+    case "error_field":
+      return finish(JSON.stringify({ type: "error", message: reported }), {
+        code: 1,
+      });
     case "failed":
       return finish(
         JSON.stringify({ type: "error", message: said("PRIVATE_OUTPUT broke") }),
@@ -385,6 +403,7 @@ function cursor() {
 function run(prompt) {
   if (isAuthCheck) return authCheck();
   if (control.leak) leak = prompt;
+  reported = control.say ?? contentLines(prompt).at(-1) ?? "";
   switch (scenario) {
     case "hang":
     case "hang_ignore_term":
@@ -457,6 +476,9 @@ function run(prompt) {
       });
     case "stderr_content":
       return finish("", { stderr: `crash while reading ${prompt}\n`, code: 2 });
+    case "stderr_only":
+      // Nothing on stdout: stderr is all there is, and it is one line.
+      return finish("", { stderr: `${reported}\n`, code: 1 });
     case "plain_text_limit":
       return finish(said("You have hit your weekly limit\n"), { code: 1 });
     case "custom_limit":

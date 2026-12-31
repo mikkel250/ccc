@@ -38,6 +38,7 @@ import {
   records,
   setLeak,
   setPlantBin,
+  setSay,
   setScenario,
   setUpFakeCli,
   tearDownFakeCli,
@@ -943,7 +944,9 @@ describe("cli provider errors", () => {
   it("takes usage-limit patterns from CLI_USAGE_LIMIT_PATTERNS", async () => {
     setScenario("custom_limit");
     await assertFailure(run(MODELS.pi), "failed");
-    process.env.CLI_USAGE_LIMIT_PATTERNS = "nothing, ration .* exhausted|ration exhausted";
+    // The comma inside {0,20} belongs to the expression, not to the list.
+    process.env.CLI_USAGE_LIMIT_PATTERNS =
+      "nothing, ration .{0,20} exhausted|ration exhausted";
     await assertFailure(run(MODELS.pi), "usage_limit");
   });
 
@@ -1003,6 +1006,241 @@ describe("cli provider errors", () => {
     assert.equal(getCliErrorKind(new Error("usage limit")), undefined);
     assert.equal(isCliUsageLimitError(undefined), false);
   });
+});
+
+describe("cli provider classification from diagnostics", () => {
+  const LIMIT = "You've hit your 5-hour limit · resets 3:20am (Europe/Lisbon)";
+  const TOOLS = Object.entries(MODELS) as Array<[keyof typeof MODELS, string]>;
+  /** Pi's JSON mode exits 0 when the model call failed; the others exit 1. */
+  const plainFailure = (tool: string): CliErrorKind =>
+    tool === "pi" ? "bad_output" : "failed";
+  /** A prompt whose last line is, by itself, a complete limit message. */
+  const promptEndingIn = (line: string) => [
+    { role: "user" as const, content: `PRIVATE_USER first line\n${line}` },
+  ];
+
+  for (const [tool, model] of TOOLS) {
+    it(`${tool}: a failure whose error field echoes a prompt that mentions quota is not a usage limit`, async () => {
+      setLeak(true);
+      setScenario("failed");
+      await assertFailure(run(model), plainFailure(tool));
+      assert.match(modelRun().stdin, /quota/, "the echoed prompt mentions quota");
+    });
+
+    it(`${tool}: a crash that echoes a prompt mentioning quota on stderr is not a usage limit`, async () => {
+      setScenario("stderr_content");
+      await assertFailure(run(model), "failed");
+      assert.match(modelRun().stdin, /quota/, "the echoed prompt mentions quota");
+    });
+
+    it(`${tool}: the real one-line limit message as the whole error field is a usage limit`, async () => {
+      setScenario("error_field");
+      setSay(LIMIT);
+      await assertFailure(run(model), "usage_limit");
+    });
+
+    it(`${tool}: a prompt line that is a complete limit message, echoed bare as the whole error field, is not a usage limit`, async () => {
+      setScenario("error_field");
+      await assertFailure(
+        callCli(promptEndingIn(LIMIT), SYSTEM, { model }),
+        plainFailure(tool)
+      );
+    });
+
+    it(`${tool}: the limit message with other text around it in the error field is not a usage limit`, async () => {
+      setScenario("error_field");
+      setSay(`Request failed: ${LIMIT} Please try again later.`);
+      await assertFailure(run(model), plainFailure(tool));
+    });
+
+    it(`${tool}: the real one-line limit message as the whole of stderr is a usage limit`, async () => {
+      setScenario("stderr_only");
+      setSay(LIMIT);
+      await assertFailure(run(model), "usage_limit");
+    });
+
+    it(`${tool}: a prompt line that is a complete limit message, echoed bare as the whole of stderr, is not a usage limit`, async () => {
+      setScenario("stderr_only");
+      await assertFailure(
+        callCli(promptEndingIn(LIMIT), SYSTEM, { model }),
+        "failed"
+      );
+    });
+
+    it(`${tool}: the limit message with other text around it on stderr is not a usage limit`, async () => {
+      setScenario("stderr_only");
+      setSay(`Request failed: ${LIMIT} Please try again later.`);
+      await assertFailure(run(model), "failed");
+    });
+  }
+
+  for (const [name, text] of [
+    ["only a prefix", `Request failed: ${LIMIT}`],
+    ["only a suffix", `${LIMIT} Please try again later.`],
+    ["a second line", `${LIMIT}\nat run (cli.js:1:1)`],
+    ["a line before it", `Warning: slow network\n${LIMIT}`],
+  ] as const) {
+    for (const scenario of ["error_field", "stderr_only"]) {
+      it(`does not find the limit message inside longer text (${name}, ${scenario})`, async () => {
+        setScenario(scenario);
+        setSay(text);
+        await assertFailure(run(MODELS.claude), "failed");
+      });
+    }
+  }
+
+  it("matches the limit messages the tools are known to print, each as a whole", async () => {
+    for (const message of [
+      LIMIT,
+      "You've hit your session limit · resets 5pm",
+      "You’ve hit your weekly limit · resets Jan 3, 9am (Europe/Lisbon)",
+      "You've hit your weekly limit ∙ resets Monday at 15:00 (UTC+1)",
+      "You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.",
+      "You have hit your ChatGPT usage limit.",
+      "You have hit your ChatGPT usage limit (team plan).",
+      "Claude AI usage limit reached|1767225600",
+    ]) {
+      setScenario("error_field");
+      setSay(message);
+      await assertFailure(run(MODELS.pi), "usage_limit");
+    }
+  });
+
+  it("does not take text after a default limit message for part of it", async () => {
+    for (const message of [
+      `${LIMIT} ok`,
+      "You've hit your session limit · resets 5pm PRIVATE_NOTE",
+      "You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min. PRIVATE_NOTE",
+      "You've hit your PRIVATE_NOTE: see below limit",
+      "usage limit reached, PRIVATE_NOTE",
+      "quota PRIVATE_NOTE",
+    ]) {
+      setScenario("error_field");
+      setSay(message);
+      await assertFailure(run(MODELS.pi), "bad_output");
+    }
+  });
+
+  for (const scenario of ["error_field", "stderr_only"]) {
+    it(`compares an echo with the prompt ignoring case and runs of whitespace (${scenario})`, async () => {
+      setScenario(scenario);
+      setSay(LIMIT);
+      const spaced = LIMIT.toUpperCase().replace(/ /g, "  \t");
+      assert.notEqual(spaced.toLowerCase(), LIMIT.toLowerCase());
+      await assertFailure(
+        callCli(promptEndingIn(`> ${spaced} <`), SYSTEM, { model: MODELS.claude }),
+        "failed"
+      );
+    });
+
+    it(`treats a limit message found in the system prompt as an echo (${scenario})`, async () => {
+      setScenario(scenario);
+      setSay(LIMIT);
+      await assertFailure(
+        callCli(MESSAGES, `PRIVATE_SYSTEM says: ${LIMIT}`, { model: MODELS.claude }),
+        "failed"
+      );
+    });
+
+    it(`treats a limit message found in the fixed system prompt argument as an echo (${scenario})`, async () => {
+      process.env.CLI_FIXED_SYSTEM_PROMPT = `Reply only. ${LIMIT}`;
+      setScenario(scenario);
+      setSay(LIMIT);
+      await assertFailure(run(MODELS.claude), "failed");
+    });
+
+    it(`ignores a diagnostic longer than CLI_DIAGNOSTIC_MAX_CHARS (${scenario})`, async () => {
+      setScenario(scenario);
+      setSay(LIMIT);
+      process.env.CLI_DIAGNOSTIC_MAX_CHARS = String(LIMIT.length - 1);
+      await assertFailure(run(MODELS.claude), "failed");
+      process.env.CLI_DIAGNOSTIC_MAX_CHARS = String(LIMIT.length);
+      await assertFailure(run(MODELS.claude), "usage_limit");
+    });
+
+    it(`ignores a diagnostic longer than 300 characters by default (${scenario})`, async () => {
+      process.env.CLI_USAGE_LIMIT_PATTERNS = "z{1,400}";
+      setScenario(scenario);
+      setSay("z".repeat(301));
+      await assertFailure(run(MODELS.claude), "failed");
+      setSay("z".repeat(300));
+      await assertFailure(run(MODELS.claude), "usage_limit");
+    });
+
+    it(`anchors a configured pattern at both ends (${scenario})`, async () => {
+      process.env.CLI_USAGE_LIMIT_PATTERNS = "ration exhausted|no more ration";
+      setScenario(scenario);
+      for (const text of [
+        "the ration exhausted",
+        "ration exhausted today",
+        "no more ration today",
+        "the no more ration",
+      ]) {
+        setSay(text);
+        await assertFailure(run(MODELS.claude), "failed");
+      }
+      for (const text of ["ration exhausted", "No More Ration", "  ration exhausted \n"]) {
+        setSay(text);
+        await assertFailure(run(MODELS.claude), "usage_limit");
+      }
+    });
+
+    it(`never reads a limit out of an empty diagnostic (${scenario})`, async () => {
+      process.env.CLI_USAGE_LIMIT_PATTERNS = "(?:ration)?";
+      setScenario(scenario);
+      setSay("");
+      await assertFailure(run(MODELS.claude), "failed");
+      setSay("ration");
+      await assertFailure(run(MODELS.claude), "usage_limit");
+    });
+  }
+
+  for (const patterns of [
+    "ration .* exhausted",
+    "quota,ration.+",
+    "x{2,}",
+    "ration (?:very )*exhausted",
+    "ration.*?exhausted",
+  ]) {
+    it(`refuses the unbounded repetition in ${JSON.stringify(patterns)} before anything is spawned`, async () => {
+      process.env.CLI_USAGE_LIMIT_PATTERNS = patterns;
+      for (const model of Object.values(MODELS)) {
+        const error = await assertFailure(run(model), "config");
+        assert.equal(
+          error.message,
+          "CLI provider: CLI_USAGE_LIMIT_PATTERNS may only repeat with bounds ({m,n} or ?), never with *, + or {m,}"
+        );
+      }
+      assert.deepEqual(records(), []);
+    });
+  }
+
+  it("accepts a literal * or + and bounded repetition in a configured pattern", async () => {
+    process.env.CLI_USAGE_LIMIT_PATTERNS =
+      "limit \\* reached \\+,stars [*+]{1,3},x{2},y{0,2}z?";
+    setScenario("stderr_only");
+    // Each is longer than one letter: a single letter occurs in the prompt.
+    for (const text of ["limit * reached +", "stars *+*", "xx", "yyz", "yy", "yz"]) {
+      setSay(text);
+      await assertFailure(run(MODELS.claude), "usage_limit");
+    }
+    for (const text of ["limit  reached", "stars ****", "x", "yyyz"]) {
+      setSay(text);
+      await assertFailure(run(MODELS.claude), "failed");
+    }
+  });
+
+  for (const patterns of ["quota)|(.{0,300}", "quota)|(?:"]) {
+    it(`refuses ${JSON.stringify(patterns)}, which would escape the anchors`, async () => {
+      process.env.CLI_USAGE_LIMIT_PATTERNS = patterns;
+      const error = await assertFailure(run(MODELS.claude), "config");
+      assert.equal(
+        error.message,
+        "CLI provider: CLI_USAGE_LIMIT_PATTERNS must be a comma-separated list of valid regular expressions"
+      );
+      assert.deepEqual(records(), []);
+    });
+  }
 });
 
 describe("cli provider keeps prompt text out of errors and logs", () => {

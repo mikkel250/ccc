@@ -42,6 +42,8 @@ interface FakeCliControl {
   leak: boolean;
   /** Where the `auth_plants_binary` scenario puts a second launcher. */
   plantBin?: string;
+  /** Text the `error_field` and `stderr_only` scenarios report. */
+  say?: string;
 }
 
 let workDir = "";
@@ -95,6 +97,15 @@ export function setScenario(scenario: string): void {
 
 export function setPlantBin(plantBin: string): void {
   control.plantBin = plantBin;
+  writeControl();
+}
+
+/**
+ * Set what the `error_field` and `stderr_only` scenarios report. Without it
+ * they repeat the last content line of the prompt.
+ */
+export function setSay(say: string): void {
+  control.say = say;
   writeControl();
 }
 

@@ -69,8 +69,30 @@ const DEFAULT_CLI_KILL_GRACE_MS = 5_000;
 const DEFAULT_CLI_AUTH_CHECK_TIMEOUT_MS = 30_000;
 const DEFAULT_CLI_MAX_OUTPUT_BYTES = 8_388_608;
 const DEFAULT_CLI_TREE_SNAPSHOT_TIMEOUT_MS = 2_000;
-const DEFAULT_CLI_USAGE_LIMIT_PATTERNS =
-  "hit your .* limit,usage limit,out of usage,rate limit,quota";
+const DEFAULT_CLI_DIAGNOSTIC_MAX_CHARS = 300;
+/**
+ * The default usage-limit patterns. Each must match a tool's whole one-line
+ * message, for example Claude Code's
+ * `You've hit your 5-hour limit · resets 3:20am (Europe/Lisbon)` and Pi's
+ * `You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.`
+ * They name the shape of every part, so text added to a message is not taken
+ * for part of it. A literal comma is written `\x2c`: a comma ends a pattern.
+ */
+const HIT_LIMIT_PATTERN =
+  "(?:error: )?(?:you(?:['’]ve| have) )?(?:hit|reached) your [a-z0-9'’ -]{1,40} limit";
+const PLAN_PATTERN = "(?: \\([a-z0-9 ]{1,30}\\))?";
+/** `3:20am (Europe/Lisbon)`, `5pm`, `Jan 3, 9am (Europe/Lisbon)`, `Monday at 15:00`. */
+const RESET_TIME_PATTERN =
+  "(?:[a-z]{3,9}\\.?(?: \\d{1,2})?(?:\\x2c)? (?:at )?)?\\d{1,2}(?::\\d{2})? ?(?:am|pm)?(?: \\([a-z0-9_/+:-]{1,40}\\))?";
+const DEFAULT_CLI_USAGE_LIMIT_PATTERNS = [
+  `${HIT_LIMIT_PATTERN}${PLAN_PATTERN}\\.?`,
+  `${HIT_LIMIT_PATTERN} [·∙|] resets ${RESET_TIME_PATTERN}`,
+  `${HIT_LIMIT_PATTERN}${PLAN_PATTERN}\\. try again in ~?\\d{1,6} ?(?:s|sec|seconds?|min|mins|minutes?|h|hours?)\\.?`,
+  "(?:error: )?(?:claude(?: ai)? )?usage limit(?: reached| exceeded)?\\.?(?:\\|\\d{1,12})?",
+  "(?:error: )?(?:you(?:['’]re| are) )?out of usage\\.?",
+  "(?:error: )?rate limit(?: reached| exceeded)?\\.?",
+  "(?:error: )?quota(?: exceeded| exhausted)?\\.?",
+].join(",");
 const DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex";
 const DEFAULT_CLI_FIXED_SYSTEM_PROMPT =
   "Follow the instructions in the <system> block of the input and reply with the requested output only.";
@@ -107,6 +129,14 @@ function getCliTreeSnapshotTimeoutMs(): number {
       "CLI_TREE_SNAPSHOT_TIMEOUT_MS",
       DEFAULT_CLI_TREE_SNAPSHOT_TIMEOUT_MS
     )
+  );
+}
+
+/** Longest text that is still read as a tool's one-line diagnostic. */
+function getCliDiagnosticMaxChars(): number {
+  return Math.max(
+    1,
+    getEnvNumber("CLI_DIAGNOSTIC_MAX_CHARS", DEFAULT_CLI_DIAGNOSTIC_MAX_CHARS)
   );
 }
 
@@ -278,17 +308,49 @@ function timeoutError(tool: CliTool, timeoutMs: number): CliProviderError {
   );
 }
 
+/** Splits the pattern list; the comma of a `{m,n}` quantifier is not a separator. */
+const USAGE_LIMIT_PATTERN_SEPARATOR = /,(?!\d*\})/;
+
+/**
+ * True when a regular expression source repeats without an upper bound:
+ * `*`, `+` or `{m,}` outside a character class and not escaped.
+ */
+function hasUnboundedRepetition(source: string): boolean {
+  let inCharacterClass = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === "\\") {
+      index += 1;
+    } else if (inCharacterClass) {
+      inCharacterClass = char !== "]";
+    } else if (char === "[") {
+      inCharacterClass = true;
+    } else if (
+      char === "*" ||
+      char === "+" ||
+      (char === "{" && /^\{\d+,\}/.test(source.slice(index)))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Compile CLI_USAGE_LIMIT_PATTERNS. Called before anything is spawned, so a bad
  * value is a configuration error up front instead of a crash while a failure
  * is being classified.
+ *
+ * Every pattern is anchored at both ends: it has to match a whole diagnostic
+ * and is never searched for inside longer text. Each must compile by itself,
+ * so one cannot close the anchoring group, and none may repeat without bound.
  */
 function compileUsageLimitPatterns(): RegExp[] {
   const sources = getEnvString(
     "CLI_USAGE_LIMIT_PATTERNS",
     DEFAULT_CLI_USAGE_LIMIT_PATTERNS
   )!
-    .split(",")
+    .split(USAGE_LIMIT_PATTERN_SEPARATOR)
     .map((source) => source.trim())
     .filter(Boolean);
   const invalid = new CliProviderError(
@@ -296,11 +358,22 @@ function compileUsageLimitPatterns(): RegExp[] {
     "CLI provider: CLI_USAGE_LIMIT_PATTERNS must be a comma-separated list of valid regular expressions"
   );
   if (sources.length === 0) throw invalid;
+  let patterns: RegExp[];
   try {
-    return sources.map((source) => new RegExp(source, "i"));
+    patterns = sources.map((source) => {
+      new RegExp(source);
+      return new RegExp(`^(?:${source})$`, "i");
+    });
   } catch {
     throw invalid;
   }
+  if (sources.some(hasUnboundedRepetition)) {
+    throw new CliProviderError(
+      "config",
+      "CLI provider: CLI_USAGE_LIMIT_PATTERNS may only repeat with bounds ({m,n} or ?), never with *, + or {m,}"
+    );
+  }
+  return patterns;
 }
 
 /**
@@ -329,29 +402,72 @@ function usageLimitError(tool: CliTool): CliProviderError {
   );
 }
 
+/** Lower case, every run of whitespace as one space: how an echo is spotted. */
+function normalizeForComparison(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** What a failure is classified against, beyond the process and its output. */
+interface ClassificationInput {
+  timeoutMs: number;
+  usageLimitPatterns: RegExp[];
+  /** Everything sent to the CLI that it could repeat: stdin and the fixed argument. */
+  sentTexts: string[];
+}
+
 /**
- * Name the failure of a run that was not a complete success. What this
- * provider knows for certain comes first, free text last:
+ * True when `text` is a usage-limit diagnostic: a short, complete message of
+ * the tool's own. All three must hold after trimming:
+ *
+ * 1. it is not empty and at most CLI_DIAGNOSTIC_MAX_CHARS long;
+ * 2. it does not occur in anything that was sent to the CLI, compared without
+ *    regard to case or the amount of whitespace, so an echoed prompt line is
+ *    never a diagnostic, however much it reads like one;
+ * 3. a configured pattern matches all of it.
+ */
+function isUsageLimitDiagnostic(
+  text: string,
+  { usageLimitPatterns, sentTexts }: ClassificationInput
+): boolean {
+  const diagnostic = text.trim();
+  if (
+    diagnostic.length === 0 ||
+    diagnostic.length > getCliDiagnosticMaxChars()
+  ) {
+    return false;
+  }
+  const echoed = normalizeForComparison(diagnostic);
+  if (sentTexts.some((sent) => normalizeForComparison(sent).includes(echoed))) {
+    return false;
+  }
+  return usageLimitPatterns.some((pattern) => pattern.test(diagnostic));
+}
+
+/**
+ * Name the failure of a run that was not a complete success. The structural
+ * facts come first:
  *
  * 1. our own timeout (a caller abort was already thrown as AbortError);
  * 2. output past the limit;
- * 3. a prompt that was not delivered;
- * 4. when stdout is the tool's JSON: the HTTP status it reported, then the
- *    usage-limit patterns on the tool's own error message and nothing else;
- * 5. when stdout is not the tool's JSON: the usage-limit patterns on stderr.
+ * 3. a prompt that was not delivered.
  *
- * So wording, which may be an echoed prompt, cannot override a status code, a
- * timeout or an abort, and stdout that failed to parse is never searched.
- * Nothing read here is copied into the message.
+ * After those, a failure is `auth` or `usage_limit` from exactly two sources:
+ *
+ * 4. the HTTP status the tool reported (401 and 403, 429);
+ * 5. a usage-limit diagnostic (see isUsageLimitDiagnostic): the tool's own
+ *    error field when stdout is the tool's JSON, otherwise stderr as a whole.
+ *
+ * Everything else is `failed` or `bad_output`. No pattern is ever searched for
+ * inside longer text, stdout that failed to parse is never read, and nothing
+ * read here is copied into the message.
  */
 function classifyFailure(
   tool: CliTool,
   result: CliProcessResult,
   outcome: CliOutcome,
-  timeoutMs: number,
-  usageLimitPatterns: RegExp[]
+  input: ClassificationInput
 ): CliProviderError {
-  if (result.timedOut) return timeoutError(tool, timeoutMs);
+  if (result.timedOut) return timeoutError(tool, input.timeoutMs);
   if (result.overflowed) {
     return new CliProviderError(
       "bad_output",
@@ -365,10 +481,6 @@ function classifyFailure(
     );
   }
 
-  // `Warning:` lines are harmless and may mention limits.
-  const stderr = result.stderr.replace(/^Warning:.*$/gm, "");
-  const mentionsUsageLimit = (text: string): boolean =>
-    usageLimitPatterns.some((pattern) => pattern.test(text));
   if (outcome.status === "rejected") {
     const { apiStatus, errorMessage } = outcome;
     if (apiStatus !== undefined && AUTH_HTTP_STATUSES.has(apiStatus)) {
@@ -380,8 +492,13 @@ function classifyFailure(
     if (apiStatus !== undefined && USAGE_LIMIT_HTTP_STATUSES.has(apiStatus)) {
       return usageLimitError(tool);
     }
-    if (mentionsUsageLimit(errorMessage)) return usageLimitError(tool);
-  } else if (outcome.status === "unparsed" && mentionsUsageLimit(stderr)) {
+    if (isUsageLimitDiagnostic(errorMessage, input)) {
+      return usageLimitError(tool);
+    }
+  } else if (
+    outcome.status === "unparsed" &&
+    isUsageLimitDiagnostic(result.stderr, input)
+  ) {
     return usageLimitError(tool);
   }
 
@@ -392,7 +509,8 @@ function classifyFailure(
       `CLI provider (${tool}): unusable output (${describeProcess(result)})`
     );
   }
-  const rejectedFlag = !result.stdout.trim() && CLI_FLAG_ERROR_LINE.test(stderr);
+  const rejectedFlag =
+    !result.stdout.trim() && CLI_FLAG_ERROR_LINE.test(result.stderr);
   return new CliProviderError(
     "failed",
     `CLI provider (${tool}): ${
@@ -510,10 +628,11 @@ export async function callCli(
     if (signal?.aborted) throw abortError();
 
     const timeoutMs = getCliTimeoutMs();
+    const stdin = formatCliPrompt(messages, systemPrompt);
     const result = await runCliProcess({
       ...processInput,
       args: adapter.args(model, reasoningEffort, fixedSystemPrompt),
-      stdin: formatCliPrompt(messages, systemPrompt),
+      stdin,
       timeoutMs,
     });
     assertProcessStarted(tool, result);
@@ -530,13 +649,11 @@ export async function callCli(
       result.timedOut ||
       result.overflowed
     ) {
-      throw classifyFailure(
-        tool,
-        result,
-        outcome,
+      throw classifyFailure(tool, result, outcome, {
         timeoutMs,
-        usageLimitPatterns
-      );
+        usageLimitPatterns,
+        sentTexts: [stdin, fixedSystemPrompt],
+      });
     }
     const { promptTokens, completionTokens } = outcome.usage;
     return {
