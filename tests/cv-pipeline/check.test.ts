@@ -809,6 +809,82 @@ describe("checkDraft: limits", () => {
   });
 });
 
+describe("checkDraft: printable text without citations", () => {
+  type Change = (draft: Draft) => void;
+  const found = (change: Change, overrides: Partial<CheckContext> = {}, usePack: Pack = pack) => {
+    const draft = cleanDraft();
+    change(draft);
+    return [...new Set(check(draft, overrides, {}, usePack).map((i) => `${i.code}@${i.where}`))].sort();
+  };
+  const category = (text: string): Change => (d) => { d.cv.skills[0].category = text; };
+  const greeting = (text: string): Change => (d) => { d.letter!.greeting = text; };
+  const closing = (text: string): Change => (d) => { d.letter!.closing = text; };
+  const headline = (text: string): Change => (d) => { d.cv.headline = text; };
+
+  it("allows no number and no absolute", () => {
+    assert.deepEqual(found(category("Tools used for 50 years with 100% uptime")), [
+      "absolute_unsupported@cv.skills.0", "number_untraced@cv.skills.0",
+    ]);
+    assert.deepEqual(found(closing("Always flawless,")), ["absolute_unsupported@letter.closing"]);
+    assert.deepEqual(found(greeting("Dear team of your 500 depots,")), ["number_untraced@letter.greeting"]);
+    // A fact is no help: these fields cite nothing.
+    assert.deepEqual(found(headline("Product Engineer for 85 clinics")), ["number_untraced@cv.headline"]);
+    assert.deepEqual(found(headline("Product Engineer, zero downtime")), ["absolute_unsupported@cv.headline"]);
+    assert.deepEqual(found((d) => { d.cv.skills[0].items = ["React", "85 clinics"]; }), ["number_untraced@cv.skills.0"]);
+  });
+
+  it("accepts the pack's own value, and the role the request or the job description names", () => {
+    const own = packWith((p) => {
+      p.skills[0].category = "Top 3 Languages";
+      p.skills[0].items.push("Zapier 2 Beta");
+    });
+    assert.deepEqual(found((d) => { d.cv.skills[0] = { category: "Top 3 Languages", items: ["zapier 2 beta"] }; }, {}, own), []);
+    assert.deepEqual(found(headline("Level 3 Engineer"), { role: "Level 3 Engineer" }), []);
+    assert.deepEqual(found(headline("Level 3 Engineer with 9 awards"), { role: "Level 3 Engineer" }), [
+      "number_untraced@cv.headline",
+    ]);
+    assert.deepEqual(found(greeting("Dear Depot 54 team,"), { company: "Depot 54" }), []);
+  });
+
+  it("leaves ordinary greetings, closings and labels alone", () => {
+    for (const text of ["All the best,", "Best wishes,", "With kind regards,", "Thank you and best regards,"]) {
+      assert.deepEqual(found(closing(text)), [], text);
+    }
+    for (const text of ["Dear Hiring Manager,", "Hello,", "Dear all,"]) assert.deepEqual(found(greeting(text)), [], text);
+    for (const text of ["First-line support", "Languages and databases"]) assert.deepEqual(found(category(text)), [], text);
+  });
+});
+
+describe("checkDraft: ids and placeholders in printed text", () => {
+  const at = (where: string, change: (draft: Draft) => void, usePack: Pack = pack) => {
+    const draft = cleanDraft();
+    change(draft);
+    return check(draft, {}, {}, usePack).filter((i) => i.where === where).map((i) => i.code);
+  };
+
+  it("refuses brackets and braces everywhere", () => {
+    for (const text of ["Led the booking service [client name].", "Led the booking service {team}.", "Led the booking] service."]) {
+      assert.deepEqual(codesAt("bullet", text, ["e1.b0"]), ["structure"], text);
+    }
+    assert.deepEqual(at("letter.greeting", (d) => { d.letter!.greeting = "Dear [team],"; }), ["structure"]);
+    const odd = packWith((p) => { p.roles[1].title = "Software Engineer, Bramblewick Health [check]"; });
+    assert.deepEqual(at("cv.e1.title", () => {}, odd), ["structure"]);
+  });
+
+  it("refuses a fact id of the pack in any field", () => {
+    assert.ok(codesAt("bullet", "Led the booking service (e1.b0).", ["e1.b0"]).includes("structure"));
+    assert.ok(codesAt("bullet", "Led the booking service, E1.B0/e1.b1.", ["e1.b0"]).includes("structure"));
+    assert.ok(codesAt("reply", "Thanks for writing. I have built portals in React d.lan.5.", ["e0.s1.b0"]).includes("structure"));
+    const odd = packWith((p) => { p.roles[1].title = "Software Engineer \u2014 Bramblewick Health e1.b0"; });
+    const issues = check(cleanDraft(), {}, {}, odd).filter((i) => i.where === "cv.e1.title" && i.code === "structure");
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].severity, "error");
+    assert.match(issues[0].message, /master CV/);
+    // An id that names no fact is ordinary text for this rule.
+    assert.equal(codesAt("bullet", "Led the booking service e9.b9.", ["e1.b0"]).includes("structure"), false);
+  });
+});
+
 describe("checkDraft: superseded skills", () => {
   it("does not accept a skill whose group a fact file replaced", () => {
     const master: unknown = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/cv-pack/master_cv.json"), "utf8"));
