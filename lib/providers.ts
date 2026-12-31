@@ -6,7 +6,7 @@
  * create a circular dependency (llm -> env -> llm), so the registry lives here
  * instead, where both modules can import it statically with no cycle.
  */
-export type Provider = 'openai' | 'anthropic' | 'google' | 'openrouter' | 'deepseek';
+export type Provider = 'openai' | 'anthropic' | 'google' | 'openrouter' | 'deepseek' | 'cli';
 
 export const KNOWN_PROVIDERS = new Set<Provider>([
   'openai',
@@ -14,6 +14,7 @@ export const KNOWN_PROVIDERS = new Set<Provider>([
   'google',
   'openrouter',
   'deepseek',
+  'cli',
 ]);
 
 /**

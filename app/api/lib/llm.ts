@@ -11,9 +11,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import { recordLangSmithTrace, recordLangfuseTrace, type LangfusePromptRef } from './tracers';
 import { toTraceOptions, type TracePayload } from './tracers/tracer';
-import { getDeepSeekBaseUrl, getEnvNumber, getLLMConfig, getDefaultLlmModel, getLlmTimeoutMs, truncateSafeLogDetail } from '../../../lib/env';
+import { getDeepSeekBaseUrl, getEnvBoolean, getEnvNumber, getLLMConfig, getDefaultLlmModel, getLlmTimeoutMs, truncateSafeLogDetail } from '../../../lib/env';
 import type { ReasoningEffort } from '../../../lib/env';
 import { parseNamespacedProvider, KNOWN_PROVIDERS, type Provider } from '../../../lib/providers';
+import { callCli, getCliCallDeadlineMs } from './cli-provider';
 import anthropicModels from '../../../config/anthropic-models.json';
 
 // Re-exported for backward compatibility — llm.ts was the historical home of
@@ -31,9 +32,13 @@ export interface ChatResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** Prompt tokens served from the provider's cache; included in promptTokens. */
+    cachedPromptTokens?: number;
   };
   model: string;
   finishReason: string | null;
+  /** Cost reported by the provider itself (CLI tools that price a run). */
+  costUsd?: number;
 }
 
 /**
@@ -617,10 +622,16 @@ export async function callAnthropic(
       content: msg.content,
     }));
 
+  // The API rejects cache_control on an empty text block.
+  const cacheSystemPrompt =
+    systemPrompt !== '' && getEnvBoolean('ANTHROPIC_PROMPT_CACHE_ENABLED', true);
+
   const response = await anthropic.messages.create(
     {
       model,
-      system: systemPrompt,
+      system: cacheSystemPrompt
+        ? [{ type: 'text' as const, text: systemPrompt, cache_control: { type: 'ephemeral' as const } }]
+        : systemPrompt,
       messages: claudeMessages,
       temperature,
       max_tokens: maxTokens,
@@ -633,12 +644,21 @@ export async function callAnthropic(
     throw new Error('No text response from Claude!');
   }
 
+  // input_tokens excludes cache reads and writes; promptTokens counts them all.
+  const { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens } =
+    response.usage;
+  const promptTokens =
+    input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
+
   return {
     content: textContent.text,
     usage: {
-      promptTokens: response.usage.input_tokens,
-      completionTokens: response.usage.output_tokens,
-      totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+      promptTokens,
+      completionTokens: output_tokens,
+      totalTokens: promptTokens + output_tokens,
+      ...(typeof cache_read_input_tokens === 'number'
+        ? { cachedPromptTokens: cache_read_input_tokens }
+        : {}),
     },
     model: response.model,
     finishReason: response.stop_reason,
@@ -751,9 +771,10 @@ export async function dispatchProvider(
 ): Promise<ChatResponse> {
   // deepseek is excluded here — callDeepSeek strips its own prefix (tests call
   // it directly with a prefixed model string), so stripping here too would be
-  // a redundant double-strip. Every other provider strips only at dispatch.
+  // a redundant double-strip. cli keeps the whole `cli/<tool>/<model>` string
+  // for parseCliModel. Every other provider strips only at dispatch.
   const strippedModel =
-    options.model && provider !== 'deepseek'
+    options.model && provider !== 'deepseek' && provider !== 'cli'
       ? stripProviderPrefix(options.model, provider)
       : options.model;
   const strippedOptions = { ...options, model: strippedModel };
@@ -769,6 +790,8 @@ export async function dispatchProvider(
       return await callGoogle(messages, systemPrompt, strippedOptions);
     case 'deepseek':
       return await callDeepSeek(messages, systemPrompt, strippedOptions);
+    case 'cli':
+      return await callCli(formatMessages(messages), systemPrompt, strippedOptions);
     default: {
       const _exhaustive: never = provider;
       throw new Error(`Unknown provider: ${_exhaustive}`);
@@ -804,6 +827,7 @@ export function isLlmServiceError(message: string): boolean {
     m.includes('deepseek') ||
     m.includes('openrouter_api_key') ||
     m.includes('deepseek_api_key') ||
+    m.includes('cli provider') ||
     m.includes('quota') ||
     m.includes('resource_exhausted') ||
     isTransientUpstreamFailure(m)
@@ -930,7 +954,8 @@ async function raceWithLlmDeadline<T>(
 /**
  * Central entry for all LLM chat completions. Resolves model from options or AI_MODEL,
  * dispatches to the correct provider integration, and records traces for observability.
- * Every dispatch is bounded by `LLM_TIMEOUT_MS` (default 5 min). The awaited
+ * Every dispatch is bounded by `LLM_TIMEOUT_MS` (default 5 min), except `cli`,
+ * which is bounded by its own `CLI_TIMEOUT_MS`-based deadline. The awaited
  * Langfuse record that follows is separately bounded by `LANGFUSE_FLUSH_TIMEOUT_MS`.
  */
 export async function chat(
@@ -941,7 +966,7 @@ export async function chat(
   const model = options.model || getDefaultLlmModel();
   const provider = detectProvider(model);
   const startTime = Date.now();
-  const timeoutMs = getLlmTimeoutMs();
+  const timeoutMs = provider === 'cli' ? getCliCallDeadlineMs() : getLlmTimeoutMs();
   const deadline = llmAbortAfter(timeoutMs);
   const callerSignal = options.signal;
   const combined = callerSignal
