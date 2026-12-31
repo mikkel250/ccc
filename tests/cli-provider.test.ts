@@ -64,7 +64,6 @@ beforeEach(() => {
     CLI_CLAUDE_BIN: FAKE_CLI,
     CLI_PI_BIN: FAKE_CLI,
     CLI_CURSOR_BIN: FAKE_CLI,
-    CLI_CODEX_BIN: FAKE_CLI,
     CLI_ENV_PASSTHROUGH: "FAKE_CLI_RECORD,FAKE_CLI_SCENARIO",
     CLI_AUTH_CHECK_TTL_MS: "0",
     FAKE_CLI_RECORD: recordFile,
@@ -99,7 +98,7 @@ function invocations(): Invocation[] {
 /** The last invocation that was a model run rather than a login check. */
 function modelRun(): Invocation {
   const run = invocations()
-    .filter((i) => i.argv[0] !== "auth" && i.argv[0] !== "login")
+    .filter((i) => i.argv[0] !== "auth")
     .at(-1);
   assert.ok(run, "expected a model run");
   return run;
@@ -143,7 +142,6 @@ const MODELS = {
   claude: "cli/claude/opus",
   pi: "cli/pi/openai-codex/gpt-x",
   cursor: "cli/cursor/composer-2.5",
-  codex: "cli/codex/gpt-y",
 };
 
 describe("cli provider routing", () => {
@@ -169,6 +167,19 @@ describe("cli provider routing", () => {
     assert.throws(() => parseCliModel("cli/claude"), /cli\/<tool>\/<model>/);
     assert.throws(() => parseCliModel("cli/pi/gpt-x"), /pi-provider/);
     assert.throws(() => parseCliModel("anthropic/sonnet"), /cli\/<tool>/);
+  });
+
+  it("refuses the direct Codex CLI before anything is spawned", async () => {
+    // A codex binary on PATH must not be reachable through any spelling.
+    process.env.CLI_CODEX_BIN = FAKE_CLI;
+    for (const model of ["cli/codex/gpt-y", "cli/codex/openai/gpt-y"]) {
+      const error = await assertFailure(run(model), "config");
+      assert.equal(
+        error.message,
+        "CLI provider: the direct Codex CLI is not supported; use cli/pi/openai-codex/<model>"
+      );
+    }
+    assert.deepEqual(records(), []);
   });
 
   it("dispatchProvider sends the full model string to the cli provider", async () => {
@@ -254,32 +265,6 @@ describe("cli provider flags", () => {
       DEFAULT_FIXED_PROMPT,
     ]);
   });
-
-  it("runs codex read-only and ephemeral", async () => {
-    await run(MODELS.codex);
-    const base = [
-      "exec",
-      "-",
-      "--json",
-      "--skip-git-repo-check",
-      "--ephemeral",
-      "--sandbox",
-      "read-only",
-      "--color",
-      "never",
-      "-m",
-      "gpt-y",
-      "-c",
-      'web_search="disabled"',
-    ];
-    assert.deepEqual(modelRun().argv, base);
-    await run(MODELS.codex, { reasoningEffort: "medium" });
-    assert.deepEqual(modelRun().argv, [
-      ...base,
-      "-c",
-      'model_reasoning_effort="medium"',
-    ]);
-  });
 });
 
 describe("cli provider prompt delivery", () => {
@@ -349,7 +334,7 @@ describe("cli provider isolation", () => {
     ].join(",");
 
     await run(MODELS.claude);
-    await run(MODELS.codex);
+    await run(MODELS.pi);
 
     const allowed = new Set([
       "PATH",
@@ -367,7 +352,7 @@ describe("cli provider isolation", () => {
       // Added to every process by macOS itself.
       "__CF_USER_TEXT_ENCODING",
     ]);
-    assert.equal(invocations().length, 4);
+    assert.equal(invocations().length, 3);
     for (const { envKeys } of invocations()) {
       assert.deepEqual(
         envKeys.filter((key) => !allowed.has(key)),
@@ -402,14 +387,12 @@ describe("cli provider guard", () => {
 });
 
 describe("cli provider login check", () => {
-  for (const tool of ["claude", "codex"] as const) {
-    for (const scenario of ["logged_out", "api_key_login"]) {
-      it(`refuses ${tool} when ${scenario}`, async () => {
-        process.env.FAKE_CLI_SCENARIO = scenario;
-        await assertFailure(run(MODELS[tool]), "auth");
-        assert.equal(invocations().length, 1, "model must not run");
-      });
-    }
+  for (const scenario of ["logged_out", "api_key_login"]) {
+    it(`refuses claude when ${scenario}`, async () => {
+      process.env.FAKE_CLI_SCENARIO = scenario;
+      await assertFailure(run(MODELS.claude), "auth");
+      assert.equal(invocations().length, 1, "model must not run");
+    });
   }
 
   it("refuses claude when the status is not JSON", async () => {
@@ -417,11 +400,9 @@ describe("cli provider login check", () => {
     await assertFailure(run(MODELS.claude), "auth");
   });
 
-  it("checks the documented status commands", async () => {
+  it("checks the documented status command", async () => {
     await run(MODELS.claude);
-    await run(MODELS.codex);
     assert.deepEqual(invocations()[0]!.argv, ["auth", "status"]);
-    assert.deepEqual(invocations()[2]!.argv, ["login", "status"]);
   });
 
   it("caches a passing check for CLI_AUTH_CHECK_TTL_MS", async () => {
@@ -439,10 +420,10 @@ describe("cli provider login check", () => {
   });
 
   it("repeats the check once the TTL has passed", async () => {
-    await run(MODELS.codex);
-    await run(MODELS.codex);
+    await run(MODELS.claude);
+    await run(MODELS.claude);
     assert.equal(
-      invocations().filter((i) => i.argv[0] === "login").length,
+      invocations().filter((i) => i.argv[0] === "auth").length,
       2
     );
   });
@@ -493,32 +474,13 @@ describe("cli provider output", () => {
       finishReason: "stop",
     });
   });
-
-  it("reads the last codex agent message and turn usage", async () => {
-    assert.deepEqual(await run(MODELS.codex), {
-      content: "codex says hi",
-      usage: {
-        promptTokens: 100,
-        completionTokens: 7,
-        totalTokens: 107,
-        cachedPromptTokens: 60,
-      },
-      model: MODELS.codex,
-      finishReason: "stop",
-    });
-  });
-
-  it("accepts a codex run that reported a reconnect and then completed", async () => {
-    process.env.FAKE_CLI_SCENARIO = "reconnect";
-    assert.equal((await run(MODELS.codex)).content, "codex says hi");
-  });
 });
 
 describe("cli provider errors", () => {
   for (const [tool, model] of Object.entries(MODELS)) {
     it(`classifies a ${tool} usage limit`, async () => {
       process.env.FAKE_CLI_SCENARIO = "usage_limit";
-      // The claude/codex login check succeeds in this scenario.
+      // The claude login check succeeds in this scenario.
       const error = await assertFailure(run(model), "usage_limit");
       assert.equal(isCliUsageLimitError(error), true);
       assert.equal(getCliErrorKind(error), "usage_limit");

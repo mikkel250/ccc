@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stand-in for the `claude`, `pi`, `agent` and `codex` binaries. Appends one
+ * Stand-in for the `claude`, `pi` and `agent` binaries. Appends one
  * JSON line per invocation to FAKE_CLI_RECORD and prints the canned output
  * picked by FAKE_CLI_SCENARIO. The tool is recognised from argv.
  */
@@ -16,14 +16,13 @@ function record(entry) {
 
 function detectTool() {
   if (argv[0] === "auth") return "claude";
-  if (argv[0] === "login" || argv[0] === "exec") return "codex";
   if (argv.includes("--strict-mcp-config")) return "claude";
   if (argv.includes("--system-prompt-override")) return "cursor";
   return "pi";
 }
 
 const tool = detectTool();
-const isAuthCheck = argv[0] === "auth" || argv[0] === "login";
+const isAuthCheck = argv[0] === "auth";
 
 function finish(stdout, { stderr = "", code = 0 } = {}) {
   process.stderr.write(stderr);
@@ -34,24 +33,14 @@ function finish(stdout, { stderr = "", code = 0 } = {}) {
 const jsonl = (events) => events.map((e) => `${JSON.stringify(e)}\n`).join("");
 
 function authCheck() {
-  if (tool === "claude") {
-    if (scenario === "logged_out") {
-      return finish(JSON.stringify({ loggedIn: false }), { code: 1 });
-    }
-    if (scenario === "api_key_login") {
-      return finish(JSON.stringify({ loggedIn: true, authMethod: "api_key" }));
-    }
-    if (scenario === "auth_garbage") return finish("not json");
-    return finish(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
-  }
-  // The real codex prints its login status on stderr.
   if (scenario === "logged_out") {
-    return finish("", { stderr: "Not logged in\n", code: 1 });
+    return finish(JSON.stringify({ loggedIn: false }), { code: 1 });
   }
   if (scenario === "api_key_login") {
-    return finish("", { stderr: "Logged in using an API key - sk-***\n" });
+    return finish(JSON.stringify({ loggedIn: true, authMethod: "api_key" }));
   }
-  return finish("", { stderr: "Logged in using ChatGPT\n" });
+  if (scenario === "auth_garbage") return finish("not json");
+  return finish(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
 }
 
 const CLAUDE_USAGE = {
@@ -191,49 +180,6 @@ function cursor() {
   }
 }
 
-function codex() {
-  const item = (type, text) => ({
-    type: "item.completed",
-    item: { type, text },
-  });
-  const done = {
-    type: "turn.completed",
-    usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 7 },
-  };
-  switch (scenario) {
-    case "usage_limit":
-      return finish(
-        jsonl([
-          { type: "error", message: "usage limit" },
-          {
-            type: "turn.failed",
-            error: { message: "You've hit your usage limit." },
-          },
-        ]),
-        { code: 1 }
-      );
-    case "failed":
-      return finish(
-        jsonl([{ type: "error", message: "PRIVATE_OUTPUT broke" }]),
-        { code: 1 }
-      );
-    case "reconnect":
-    default:
-      return finish(
-        jsonl([
-          { type: "thread.started" },
-          ...(scenario === "reconnect"
-            ? [{ type: "error", message: "Reconnecting... 1/5" }]
-            : []),
-          item("agent_message", "draft"),
-          item("reasoning", "thinking"),
-          item("agent_message", "codex says hi"),
-          done,
-        ])
-      );
-  }
-}
-
 function run(prompt) {
   if (isAuthCheck) return authCheck();
   switch (scenario) {
@@ -271,7 +217,7 @@ function run(prompt) {
     case "custom_limit":
       return finish("", { stderr: "ration exhausted\n", code: 1 });
     default:
-      return { claude, pi, cursor, codex }[tool](prompt);
+      return { claude, pi, cursor }[tool](prompt);
   }
 }
 

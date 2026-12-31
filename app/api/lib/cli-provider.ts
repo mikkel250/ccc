@@ -1,13 +1,13 @@
 /**
- * `cli` LLM provider: runs Claude Code, Pi, Cursor or Codex on the owner's own
- * machine so a call bills a subscription instead of an API key.
+ * `cli` LLM provider: runs Claude Code, Pi or Cursor on the owner's own machine
+ * so a call bills a subscription instead of an API key.
  *
  * Model strings are `cli/<tool>/<model>`. The prompt travels on stdin only, the
  * process gets an allowlisted environment and an empty temp directory, and
  * error messages never carry prompt or output text.
  *
- * Codex was not installed where this was written: its flags and output shapes
- * come from the official docs and are tested only against a fake binary.
+ * The direct Codex CLI is refused: `codex exec --sandbox read-only` still lets
+ * the model read files. OpenAI models run through Pi (`cli/pi/openai-codex/...`).
  */
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -22,7 +22,7 @@ import {
 import { isProductionLikeDeploy } from "./tailor-auth";
 import type { ChatMessage, ChatOptions, ChatResponse } from "./llm";
 
-export type CliTool = "claude" | "pi" | "cursor" | "codex";
+export type CliTool = "claude" | "pi" | "cursor";
 
 export type CliErrorKind =
   | "usage_limit"
@@ -30,6 +30,7 @@ export type CliErrorKind =
   | "auth"
   | "not_installed"
   | "blocked"
+  | "config"
   | "bad_output"
   | "failed";
 
@@ -260,38 +261,6 @@ function parseCursorOutput(stdout: string): CliOutcome {
   });
 }
 
-function parseCodexOutput(stdout: string): CliOutcome {
-  const events = parseJsonLines(stdout);
-  const failures = events.flatMap((event) => {
-    if (event.type === "turn.failed") {
-      return [asString(asRecord(event.error).message)];
-    }
-    return event.type === "error" ? [asString(event.message)] : [];
-  });
-  const completed = events
-    .filter((event) => event.type === "turn.completed")
-    .at(-1);
-  // An `error` event followed by a completed turn is a recovered reconnect.
-  if (
-    events.some((event) => event.type === "turn.failed") ||
-    (!completed && failures.length > 0)
-  ) {
-    return { status: "error", errorText: failures.join(" ") };
-  }
-  if (!completed) return { status: "unparsed" };
-  const item = events
-    .filter((event) => event.type === "item.completed")
-    .map((event) => asRecord(event.item))
-    .filter((candidate) => candidate.type === "agent_message")
-    .at(-1);
-  const usage = asRecord(completed.usage);
-  return success(asString(item?.text), {
-    promptTokens: asCount(usage.input_tokens),
-    completionTokens: asCount(usage.output_tokens),
-    ...optionalNumber("cachedPromptTokens", usage.cached_input_tokens),
-  });
-}
-
 const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {
   claude: {
     binEnv: "CLI_CLAUDE_BIN",
@@ -366,37 +335,10 @@ const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {
     ],
     parse: parseCursorOutput,
   },
-  codex: {
-    binEnv: "CLI_CODEX_BIN",
-    defaultBin: "codex",
-    // `codex exec` has no system prompt flag; everything is on stdin.
-    args: (model, effort) => [
-      "exec",
-      "-",
-      "--json",
-      "--skip-git-repo-check",
-      "--ephemeral",
-      "--sandbox",
-      "read-only",
-      "--color",
-      "never",
-      "-m",
-      model,
-      "-c",
-      'web_search="disabled"',
-      ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
-    ],
-    parse: parseCodexOutput,
-    login: {
-      args: ["login", "status"],
-      isSubscription: (result) =>
-        result.exitCode === 0 &&
-        `${result.stdout}\n${result.stderr}`
-          .split("\n")
-          .some((line) => line.trim() === "Logged in using ChatGPT"),
-    },
-  },
 };
+
+/** Named so the refusal can point at the supported route instead of "unknown tool". */
+const UNSUPPORTED_CODEX_TOOL = "codex";
 
 function isCliTool(value: string): value is CliTool {
   return Object.prototype.hasOwnProperty.call(CLI_TOOLS, value);
@@ -405,21 +347,27 @@ function isCliTool(value: string): value is CliTool {
 export function parseCliModel(model: string): { tool: CliTool; model: string } {
   const [prefix, tool = "", ...rest] = model.split("/");
   const toolModel = rest.join("/");
+  if (prefix === "cli" && tool === UNSUPPORTED_CODEX_TOOL) {
+    throw new CliProviderError(
+      "config",
+      "CLI provider: the direct Codex CLI is not supported; use cli/pi/openai-codex/<model>"
+    );
+  }
   if (prefix !== "cli" || !toolModel) {
     throw new CliProviderError(
-      "failed",
+      "config",
       `CLI provider: model "${model}" must be cli/<tool>/<model>`
     );
   }
   if (!isCliTool(tool)) {
     throw new CliProviderError(
-      "failed",
+      "config",
       `CLI provider: unknown tool "${tool}" (expected ${Object.keys(CLI_TOOLS).join(", ")})`
     );
   }
   if (tool === "pi" && rest.length < 2) {
     throw new CliProviderError(
-      "failed",
+      "config",
       `CLI provider: model "${model}" must be cli/pi/<pi-provider>/<model>`
     );
   }
