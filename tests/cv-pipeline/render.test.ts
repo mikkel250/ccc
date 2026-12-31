@@ -105,6 +105,18 @@ describe("findOrphans", () => {
     );
   });
 
+  it("merges tens of thousands of lines that share a row without copying the row each time", () => {
+    const box = `xMin="54" yMin="100" xMax="90" yMax="111"`;
+    const lines = `<line ${box}><word ${box}>end.</word></line>`.repeat(60_000);
+    const xml = `<html><body><doc><page width="612" height="792"><flow><block ${box}>${lines}</block></flow></page></doc></body></html>`;
+    // CPU time of this process, not wall time: other test files run alongside and would stretch a wall clock.
+    const started = process.cpuUsage();
+    assert.deepEqual(findOrphans(xml, 12), []);
+    const used = process.cpuUsage(started);
+    const usedMs = (used.user + used.system) / 1000;
+    assert.ok(usedMs < 1200, `read in ${usedMs} ms`);
+  });
+
   it("throws on a layout it cannot trust", () => {
     const sound = bbox([{ words: full }, { words: [["end.", 54, 75]] }]);
     for (const xml of [sound.replace(">end.<", "> <"), sound.replace("<doc>", "<doc><page>"), sound.slice(0, -20), ""]) {

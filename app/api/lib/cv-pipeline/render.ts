@@ -308,7 +308,7 @@ function toRows(lines: LayoutLine[]): Row[] {
   const rows: Row[] = [];
   for (const { words, yMin, yMax } of lines) {
     const same = rows.find((row) => Math.min(row.yMax, yMax) - Math.max(row.yMin, yMin) > (yMax - yMin) / 2);
-    if (same) same.words = same.words.concat(words);
+    if (same) for (const word of words) same.words.push(word);
     else rows.push({ words: [...words], yMin, yMax });
   }
   for (const row of rows) row.words.sort((a, b) => a.xMin - b.xMin);
