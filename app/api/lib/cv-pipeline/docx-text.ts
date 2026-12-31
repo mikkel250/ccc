@@ -4,6 +4,7 @@
  */
 import { inflateRawSync } from "node:zlib";
 import { getEnvNumber } from "../../../../lib/env";
+import { readXml } from "./xml-reader";
 
 const DOCUMENT_PART = "word/document.xml";
 const END_OF_DIRECTORY_SIGNATURE = 0x06054b50;
@@ -54,61 +55,60 @@ function readZipEntry(zip: Buffer, name: string, maxBytes: number): Buffer {
   throw new Error(UNREADABLE);
 }
 
-const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-
-export function decodeXmlText(value: string): string {
-  return value.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (_match, entity: string) => {
-    if (entity[0] !== "#") return XML_ENTITIES[entity];
-    const code = entity[1] === "x" ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
-    return String.fromCodePoint(code);
-  });
-}
-
 /** Elements whose content is a previous revision or a duplicate rendering of other content. */
 const SKIPPED_ELEMENTS = new Set(["w:pPrChange", "w:del", "w:tabs", "mc:Fallback"]);
+
+function trimTrailingBreaks(line: string): string {
+  let end = line.length;
+  while (line[end - 1] === "\n") end--;
+  return line.slice(0, end);
+}
 
 function documentXmlToText(xml: string): string {
   const lines: string[] = [];
   const open: { text: string; bullet: boolean }[] = [];
   let skipped = 0;
   let inText = false;
-  for (const token of xml.matchAll(/<(\/?)([\w:]+)([^>]*?)(\/?)>|([^<]+)/g)) {
-    const [, closing, tag, attributes, selfClosing, text] = token;
-    const paragraph = open[open.length - 1];
-    if (text !== undefined) {
-      if (inText && paragraph && !skipped) paragraph.text += decodeXmlText(text);
-    } else if (SKIPPED_ELEMENTS.has(tag)) {
-      if (!selfClosing) skipped += closing ? -1 : 1;
-    } else if (skipped) {
-      continue;
-    } else if (tag === "w:p") {
-      if (closing) {
+  let bodySeen = false;
+  readXml(xml, {
+    open(name, attributes, path) {
+      if (path.length === 1 && name !== "w:document") throw new Error(UNREADABLE);
+      if (path.length === 2 && name === "w:body") bodySeen = true;
+      const paragraph = open[open.length - 1];
+      if (SKIPPED_ELEMENTS.has(name)) skipped++;
+      else if (skipped) return;
+      else if (name === "w:p") open.push({ text: "", bullet: false });
+      else if (!paragraph) return;
+      else if (name === "w:t") inText = true;
+      else if (name === "w:tab") paragraph.text += "\t";
+      else if (name === "w:br" || name === "w:cr") paragraph.text += "\n";
+      // numId 0 is Word's way of switching numbering off.
+      else if (name === "w:numId") paragraph.bullet = attributes.get("w:val") !== "0";
+    },
+    close(name) {
+      if (SKIPPED_ELEMENTS.has(name)) skipped--;
+      else if (skipped) return;
+      else if (name === "w:t") inText = false;
+      else if (name === "w:p") {
         const done = open.pop();
         if (done?.text.trim()) lines.push(done.bullet ? BULLET_MARK + done.text : done.text);
-      } else if (!selfClosing) {
-        open.push({ text: "", bullet: false });
       }
-    } else if (!paragraph) {
-      continue;
-    } else if (tag === "w:t") {
-      inText = !closing && !selfClosing;
-    } else if (tag === "w:tab") {
-      paragraph.text += "\t";
-    } else if (tag === "w:br" || tag === "w:cr") {
-      paragraph.text = `${paragraph.text}\n`;
-    } else if (tag === "w:numId") {
-      // numId 0 is Word's way of switching numbering off.
-      paragraph.bullet = !/w:val="0"/.test(attributes);
-    }
-  }
-  return lines.map((line) => line.replace(/\n+$/, "")).join("\n");
+    },
+    text(value) {
+      const paragraph = open[open.length - 1];
+      if (inText && paragraph && !skipped) paragraph.text += value;
+    },
+  });
+  if (!bodySeen) throw new Error(UNREADABLE);
+  return lines.map(trimTrailingBreaks).join("\n");
 }
 
-/** Throws a generic error on a truncated, encrypted, oversized or non-.docx input. */
+/** Throws a generic error on a truncated, encrypted, oversized, malformed or non-.docx input. */
 export function docxToText(buffer: Buffer): string {
   const maxBytes = Math.max(1, getEnvNumber("CV_DOCX_TEXT_MAX_BYTES", DEFAULT_MAX_DOCUMENT_BYTES));
   try {
-    return documentXmlToText(readZipEntry(buffer, DOCUMENT_PART, maxBytes).toString("utf8"));
+    const part = readZipEntry(buffer, DOCUMENT_PART, maxBytes);
+    return documentXmlToText(new TextDecoder("utf-8", { fatal: true }).decode(part));
   } catch {
     throw new Error(UNREADABLE);
   }

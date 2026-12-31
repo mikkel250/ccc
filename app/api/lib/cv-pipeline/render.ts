@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getEnvNumber, getEnvString } from "../../../../lib/env";
-import { decodeXmlText } from "./docx-text";
 import type { PdfInspection } from "./types";
+import { readXml } from "./xml-reader";
 
 export interface RenderPdfOptions {
   /** Overrides CV_RENDER_TIMEOUT_MS. */
@@ -157,34 +157,59 @@ interface Page {
   blocks: Row[][];
 }
 
-function attribute(tag: string, name: string): number {
-  return Number(new RegExp(`${name}="([-\\d.]+)"`).exec(tag)?.[1] ?? 0);
+function attribute(attributes: Map<string, string>, name: string): number {
+  const value = attributes.get(name)?.trim();
+  const parsed = value ? Number(value) : Number.NaN;
+  if (!Number.isFinite(parsed)) throw new Error("bbox element without a number");
+  return parsed;
 }
 
-function parseRows(block: string): Row[] {
+function toRows(lines: Row[]): Row[] {
   const rows: Row[] = [];
-  for (const [, tag, body] of block.matchAll(/<line ([^>]*)>(.*?)<\/line>/gs)) {
-    const words = [...body.matchAll(/<word ([^>]*)>(.*?)<\/word>/gs)].map(([, box, text]) => ({
-      text: decodeXmlText(text),
-      xMin: attribute(box, "xMin"),
-      xMax: attribute(box, "xMax"),
-    }));
-    const yMin = attribute(tag, "yMin");
-    const yMax = attribute(tag, "yMax");
+  for (const { words, yMin, yMax } of lines) {
+    if (!words.length) throw new Error("bbox line without words");
     const same = rows.find((row) => Math.min(row.yMax, yMax) - Math.max(row.yMin, yMin) > (yMax - yMin) / 2);
     if (same) same.words.push(...words);
-    else rows.push({ words, yMin, yMax });
+    else rows.push({ words: [...words], yMin, yMax });
   }
   for (const row of rows) row.words.sort((a, b) => a.xMin - b.xMin);
   return rows.sort((a, b) => a.yMin - b.yMin);
 }
 
+/** Throws on output that is cut off, malformed or missing a coordinate. */
 function parsePages(bboxXml: string): Page[] {
-  return [...bboxXml.matchAll(/<page ([^>]*)>(.*?)<\/page>/gs)].map(([, tag, body]) => ({
-    width: attribute(tag, "width"),
-    rows: parseRows(body),
-    blocks: [...body.matchAll(/<block\b[^>]*>(.*?)<\/block>/gs)].map(([, block]) => parseRows(block)),
-  }));
+  const pages: { width: number; lines: Row[]; blocks: Row[][] }[] = [];
+  let block: Row[] = [];
+  let line: Row | undefined;
+  let word: Word | undefined;
+  readXml(bboxXml, {
+    open(name, attributes) {
+      if (name === "page") pages.push({ width: attribute(attributes, "width"), lines: [], blocks: [] });
+      else if (name === "block") block = [];
+      else if (name === "line") {
+        line = { words: [], yMin: attribute(attributes, "yMin"), yMax: attribute(attributes, "yMax") };
+      } else if (name === "word") {
+        word = { text: "", xMin: attribute(attributes, "xMin"), xMax: attribute(attributes, "xMax") };
+      }
+    },
+    close(name) {
+      if (name === "word" && word) {
+        line?.words.push(word);
+        word = undefined;
+      } else if (name === "line" && line) {
+        pages.at(-1)?.lines.push(line);
+        block.push(line);
+        line = undefined;
+      } else if (name === "block") {
+        pages.at(-1)?.blocks.push(toRows(block));
+        block = [];
+      }
+    },
+    text(value) {
+      if (word) word.text += value;
+    },
+  });
+  return pages.map(({ width, lines, blocks }) => ({ width, rows: toRows(lines), blocks }));
 }
 
 const BULLET_GLYPH = /^[•●▪‣◦]$/;
@@ -204,8 +229,12 @@ function wraps(above: Row, row: Row, columnRight: number): boolean {
 
 /** Single short words ending a paragraph of two or more lines, from `pdftotext -bbox-layout` output. */
 export function findOrphans(bboxXml: string, maxChars: number): PdfInspection["orphans"] {
+  return orphansOf(parsePages(bboxXml), maxChars);
+}
+
+function orphansOf(parsed: Page[], maxChars: number): PdfInspection["orphans"] {
   const orphans: PdfInspection["orphans"] = [];
-  parsePages(bboxXml).forEach((page, index) => {
+  parsed.forEach((page, index) => {
     const words = page.blocks.flat().flatMap((row) => row.words);
     // Side margins are equal, so the text column ends one left margin short of the page edge.
     const columnRight = Math.max(
@@ -225,6 +254,10 @@ export function findOrphans(bboxXml: string, maxChars: number): PdfInspection["o
   return orphans;
 }
 
+/**
+ * Fails unless poppler's two outputs agree on the page count and there is text
+ * to inspect: an empty or partial answer must not read as a clean layout.
+ */
 export async function inspectPdf(
   pdf: Buffer
 ): Promise<{ ok: true; data: PdfInspection } | { ok: false; error: string }> {
@@ -234,15 +267,16 @@ export async function inspectPdf(
   if (!pages) return failure;
   const bbox = await runOnPdf(pdf, pdftotextBin(), (path) => ["-bbox-layout", "-enc", "UTF-8", path, "-"]);
   if (bbox === null) return failure;
-  const lastPage = parsePages(bbox).at(-1);
-  if (!lastPage) return failure;
-  const maxChars = getEnvNumber("CV_ORPHAN_MAX_CHARS", DEFAULT_ORPHAN_MAX_CHARS);
-  return {
-    ok: true,
-    data: {
-      pages,
-      orphans: findOrphans(bbox, maxChars),
-      lastPageLines: lastPage.rows.length,
-    },
-  };
+  try {
+    const parsed = parsePages(bbox);
+    const lastPage = parsed.at(-1);
+    if (!lastPage || parsed.length !== pages || !parsed.some((page) => page.rows.length)) return failure;
+    const maxChars = getEnvNumber("CV_ORPHAN_MAX_CHARS", DEFAULT_ORPHAN_MAX_CHARS);
+    return {
+      ok: true,
+      data: { pages, orphans: orphansOf(parsed, maxChars), lastPageLines: lastPage.rows.length },
+    };
+  } catch {
+    return failure;
+  }
 }

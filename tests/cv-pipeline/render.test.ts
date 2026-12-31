@@ -94,6 +94,59 @@ describe("findOrphans", () => {
   });
 });
 
+/** Runs inspectPdf against stand-ins for poppler that print the given outputs. */
+async function inspectWith(pageCount: number, bboxOutput: string) {
+  const dir = mkdtempSync(join(tmpdir(), "render-test-"));
+  const fake = (name: string, output: string) => {
+    const path = join(dir, name);
+    writeFileSync(path, `#!/bin/sh\ncat <<'END'\n${output}\nEND\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  try {
+    return await withEnv(
+      { PDFINFO_BIN: fake("pdfinfo", `Pages:          ${pageCount}`), PDFTOTEXT_BIN: fake("pdftotext", bboxOutput) },
+      () => inspectPdf(Buffer.from("x"))
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("inspectPdf output checks", () => {
+  const line = `<line xMin="54" yMin="100" xMax="90" yMax="111"><word xMin="54" yMin="100" xMax="90" yMax="111">Robin</word></line>`;
+  const textPage = `<page width="612" height="792"><flow><block>${line}</block></flow></page>`;
+  const emptyPage = `<page width="612" height="792"></page>`;
+  const doc = (...pages: string[]) => `<html><body><doc>${pages.join("")}</doc></body></html>`;
+  const failure = { ok: false, error: "PDF inspection failed" };
+
+  it("allows an empty page next to a page with text and counts it", async () => {
+    assert.deepEqual(await inspectWith(2, doc(textPage, emptyPage)), {
+      ok: true,
+      data: { pages: 2, orphans: [], lastPageLines: 0 },
+    });
+  });
+
+  for (const [problem, pages, output] of [
+    ["one empty page where pdfinfo counted two", 2, doc(emptyPage)],
+    ["fewer pages than pdfinfo counted", 2, doc(textPage)],
+    ["more pages than pdfinfo counted", 1, doc(textPage, textPage)],
+    ["no text line on any page", 2, doc(emptyPage, emptyPage)],
+    ["no pages at all", 0, doc()],
+    ["no output", 1, ""],
+    ["output cut off mid page", 2, doc(textPage, textPage).slice(0, -30)],
+    ["a page that is never closed", 2, doc(textPage, `<page width="612" height="792">`)],
+    ["a line without words", 1, doc(textPage.replace(line, `<line yMin="1" yMax="2"></line>`))],
+    ["a word without coordinates", 1, doc(textPage.replace(`<word xMin="54"`, "<word"))],
+    ["a page without a width", 1, doc(textPage.replace(`width="612" `, ""))],
+    ["an unknown entity in a word", 1, doc(textPage.replace("Robin", "&bogus;"))],
+  ] as const) {
+    it(`fails on ${problem}`, async () => {
+      assert.deepEqual(await inspectWith(pages, output), failure);
+    });
+  }
+});
+
 describe("renderPdf without LibreOffice", () => {
   it("returns a generic error when the binary is missing", async () => {
     const result = await withEnv({ SOFFICE_BIN: "/nonexistent/soffice" }, () => renderPdf(Buffer.from("x")));
