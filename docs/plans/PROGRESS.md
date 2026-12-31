@@ -20,6 +20,7 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 Paused on 2026-12-31 at the owner's request (session reload). State at the pause:
 
 - U1 `cli` provider, U2 pack and checks, U3 documents and rendering: three background workers, each in its own git worktree under `~/coding/worktrees/CCC/` on a `pi-subagents/U1-...`, `U2-...` or `U3-...` branch (`git worktree list` shows them). They commit on their branches and do not push. Nothing is merged into `feature/cv-pipeline` yet. If a worker died with the reload, read its branch log (U2 also keeps `tmp/u2-progress.md` in its worktree) and start a fresh worker from there.
+- U3 finished after the pause: commit `58b72fa` on its `pi-subagents/U3-...` branch, lint and tests green there, not yet reviewed or merged. Its report (measured layout values, env variables) is in the session's subagent artifacts; the code and `.env.example` section on that branch are the record.
 - U3 decision given to the worker: `docxToText` stays synchronous and reads the zip with `node:zlib`, no jszip.
 - Baseline: `scripts/cv-eval-baseline.ts` is written and loads the pack, but no baseline document exists yet. The one trial call (configured `TAILOR_MODEL` through OpenRouter) returned no response after about 130 seconds. OpenRouter credit left: about $1.28. Next step: retry once, and if it fails again run the baseline through the direct API provider for the same model family and record the swap.
 - The private eval set (seven JDs, baseline mode per JD, examples to withhold) is at `<pack>/eval-set.json`.
