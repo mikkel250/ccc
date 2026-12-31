@@ -114,6 +114,8 @@ export interface Pack {
   };
   banned: BannedRule[];
   examples: PackExample[];
+  /** Name of the example used for craft when none is close to the job. From the manifest. */
+  referenceExample?: string;
 }
 
 // ---------------------------------------------------------------------------

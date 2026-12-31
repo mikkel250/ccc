@@ -1,0 +1,11 @@
+[
+  { "id": "zero", "pattern": "(?<![\\d.,])\\b(?:zero|0)[\\s-]+(?!to\\b|based\\b|trust\\b|shot\\b|day\\b|knowledge\\b)(?<noun>[a-z]+)" },
+  { "id": "zero", "pattern": "\\b(?:no|without(?:\\s+any)?)\\s+(?<noun>downtime|outages?|incidents?|errors?|defects?|bugs?)\\b" },
+  { "id": "hundred_percent", "pattern": "\\b(?:100|(?:one\\s+|a\\s+)?hundred)\\s?(?:%|percent\\b|per\\s+cent\\b)" },
+  { "id": "never", "pattern": "\\bnever\\b" },
+  { "id": "always", "pattern": "\\balways\\b" },
+  { "id": "every", "pattern": "\\bevery\\s+(?<noun>[a-z0-9]+)" },
+  { "id": "all", "pattern": "(?<!\\b(?:above|at|after)\\s)\\ball\\s+(?!while\\b|about\\b|in\\b|at\\b|over\\b|that\\b)(?:of\\s+)?(?:(?:the|our|my|its|their|your)\\s+)?(?<noun>[a-z0-9]+)" },
+  { "id": "flawless", "pattern": "\\bflawless(?:ly)?\\b" },
+  { "id": "perfect", "pattern": "\\bperfect(?:ly)?\\b" }
+]
