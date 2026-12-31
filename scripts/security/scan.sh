@@ -73,15 +73,32 @@ tool_failed() {
 # The file-tree scanners read a copy of the tracked files plus untracked files
 # that are not ignored, never the working tree. .env, secrets/, tmp/ and
 # node_modules/ are ignored, so they are not copied; scan-report.mjs refuses
-# the list if a private path is in it anyway. Symlinks are not copied.
+# the list if a private path is in it anyway. A symlink anywhere in a path
+# refuses the export: it could bring in a file from outside the tree or from an
+# ignored directory under an innocent name.
 work=
 tree=
+# symlinked <path>: some component of the repo-relative path is a symlink.
+symlinked() {
+  local p=${1%/}
+  while :; do
+    [[ ! -L $p ]] || return 0
+    [[ $p == */* ]] || return 1
+    p=${p%/*}
+  done
+}
 make_tree() {
   [[ -z $tree ]] || return 0
-  local f
+  local f linked=0
   while IFS= read -r -d '' f; do
-    if [[ -f $f && ! -L $f ]]; then printf '%s\0' "$f"; fi
+    if symlinked "$f"; then
+      printf 'export: refusing to scan symlinked path: %q\n' "$f" >&2
+      linked=1
+    elif [[ -f $f ]]; then
+      printf '%s\0' "$f"
+    fi
   done < <(git ls-files -z --cached --others --exclude-standard) > "$work/paths"
+  ((linked == 0)) || return 1
   report export "$work/paths" || return 1
   mkdir "$work/tree" || return 1
   COPYFILE_DISABLE=1 tar -cf - --null -T "$work/paths" | tar -xf - -C "$work/tree" || return 1

@@ -162,6 +162,21 @@ for s in shellcheck trivy semgrep zizmor; do
 done
 restore
 
+# A symlink in any part of an exported path must stop them too. A tracked
+# directory replaced by a link to one outside the clone leaves the paths under
+# it in git's index.
+mv docs "$tmp/outside"
+ln -s "$tmp/outside" docs
+for s in shellcheck trivy semgrep zizmor; do
+  must_fail "$s with a symlinked directory" '^export: refusing to scan symlinked path: docs/test/security-scans\.md$' scan "$s"
+  ! grep -Eq "^$s: [0-9]+ " "$log" || fail "$s ran on a tree with a symlinked directory"
+done
+restore
+ln -s "$tmp/outside/README.md" zz-selftest-link
+must_fail 'symlinked file' '^export: refusing to scan symlinked path: zz-selftest-link$' scan shellcheck
+! grep -Eq '^shellcheck: [0-9]+ ' "$log" || fail "shellcheck ran on a tree with a symlinked file"
+restore
+
 # A missing tool stops its scan with that one message, and in CI so does a
 # version other than the pinned one. Neither may go on to scan.
 bin=$tmp/bin
