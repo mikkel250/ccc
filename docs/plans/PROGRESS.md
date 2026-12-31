@@ -17,7 +17,7 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-Paused on 2026-12-31 at the owner's request (session reload). State at the pause:
+Paused on 2026-12-31 at the owner's request (session reload), resumed the same day. The U1 to U3 worktrees are gone; their branches are kept. State at the pause:
 
 - U1 `cli` provider, U2 pack and checks, U3 documents and rendering: three background workers, each in its own git worktree under `~/coding/worktrees/CCC/` on a `pi-subagents/U1-...`, `U2-...` or `U3-...` branch (`git worktree list` shows them). They commit on their branches and do not push. Nothing is merged into `feature/cv-pipeline` yet. If a worker died with the reload, read its branch log (U2 also keeps `tmp/u2-progress.md` in its worktree) and start a fresh worker from there.
 - U2 finished after the pause: commit `edb0f06` on its `pi-subagents/U2-...` branch, lint and tests green there (1111 passed), not yet reviewed or merged. One contract change: optional `Pack.referenceExample`. Notes for the merge and for U4:
@@ -32,6 +32,20 @@ Paused on 2026-12-31 at the owner's request (session reload). State at the pause
 - Baseline: `scripts/cv-eval-baseline.ts` is written and loads the pack, but no baseline document exists yet. The one trial call (configured `TAILOR_MODEL` through OpenRouter) returned no response after about 130 seconds. OpenRouter credit left: about $1.28. Next step: retry once, and if it fails again run the baseline through the direct API provider for the same model family and record the swap.
 - The private eval set (seven JDs, baseline mode per JD, examples to withhold) is at `<pack>/eval-set.json`.
 - Not started: prompts, role-kind configs, the private pack manifest (parent session).
+
+## Side lane: security scans and CI hardening (owner, 2026-12-31)
+
+Runs next to the pipeline on its own branches from `main`; nothing from it goes into `feature/cv-pipeline` except by merging `main`. The pipeline keeps priority. Source of the pattern: the `gasCity` repo's scan setup (read-only reference), rebuilt here without Docker.
+
+Order and state:
+
+1. ccc PR: scans and self-test, `security` workflow, hardened `ci.yml`, Dependabot, `AGENTS.md`. Branch `ci/security-scans`, worktree `~/coding/worktrees/CCC/security-scans`. State: worker starting.
+2. ccc PR: the Next 16 and OpenTelemetry upgrade from PR #83, only if Trivy flags the advisories it clears. State: not started.
+3. ccc ruleset "Protect main" (id 16900270): required checks (CI `check` plus every scan job, strict), admin bypass removed, Dependabot security updates on. One-time owner authorization; the hard stop on settings applies again afterwards. Before and after JSON go in a PR. Proof: a throwaway PR that fails a scan must be refused. State: waiting for 1.
+4. Merge `main` into `feature/cv-pipeline`; fix what the scans find in pipeline code. State: waiting for 1.
+5. ccc-frontend: 1 to 3 again (it has no ruleset yet). State: waiting for the ccc PR to settle the design.
+
+Rules for this lane: fix findings, never tune a scanner to pass; an ignore entry only for a verified false positive with the reason beside it; a real secret in history is reported for rotation, not printed, allowlisted or rewritten; `review-pr --full` on each PR.
 
 ## Next
 
@@ -76,4 +90,5 @@ Collected here as they come up; none of them blocks the build.
 ## Open PRs from the finish-line plan
 
 - Brought in: #84, #85.
-- Left for the owner: #83 (Next 16 and OpenTelemetry upgrade), #86 (docs drift), #91 (CE workflow), #92 and #93 (tests), plus #94 (tests, opened after the plan).
+- #83 (Next 16 and OpenTelemetry upgrade): now in scope for the security lane if Trivy needs it (owner, 2026-12-31).
+- Left for the owner: #86 (docs drift), #91 (CE workflow), #92 and #93 (tests), plus #94 (tests, opened after the plan).
