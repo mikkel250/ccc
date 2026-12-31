@@ -29,6 +29,52 @@ describe("toPrintableText", () => {
     ["a carriage return", "Kind regards,\rRobin"],
     ["a bell character", "dry\u0007 summers"],
     ["a C1 control character", "dry\u0085 summers"],
+    ["an asterisk list item", "* x"],
+    ["a hyphen list item", "- x"],
+    ["a plus list item", "+ x"],
+    ["a block quote", "> x"],
+    ["a block quote without a space", ">x"],
+    ["a heading", "# x"],
+    ["a numbered list item", "1. x"],
+    ["a numbered list item with a bracket", "2) x"],
+    ["a three-digit numbered list item", "123. x"],
+    ["bold", "**x**"],
+    ["emphasis", "*x*"],
+    ["underscore emphasis alone", "_x_"],
+    ["underscore bold alone", "__x__"],
+    ["code", "`x`"],
+    ["strikethrough", "~~x~~"],
+    ["strikethrough inside a sentence", "Built ~~old~~ new tools"],
+    ["a link", "[x](http://a.b)"],
+    ["an image", "![x](http://a.b)"],
+    ["an image with a numeric label", "See ![1](http://a.b)"],
+    ["an HTML tag", "<b>x</b>"],
+    ["an HTML tag inside a sentence", "Built <b>tools</b> quickly"],
+    ["a closing tag", "Built tools</b> quickly"],
+    ["an HTML comment", "<!-- x -->"],
+    ["a type parameter, which reads as a tag", "Typed Result<T> values"],
+    ["an autolink", "See <https://example.com>"],
+    ["a leading space", " x"],
+    ["a trailing space", "x "],
+    ["a leading tab", "\tx"],
+    ["a trailing tab", "x\t"],
+    ["a leading no-break space", "\u00a0x"],
+    ["a leading hyphen", "-x"],
+    ["a leading en dash", "– x"],
+    ["a leading bullet glyph", "• x"],
+    ["a leading vertical bar", "| x"],
+    ["a thematic break", "---"],
+    ["a leading at sign", "@robin"],
+    ["a leading full stop before a space", ". x"],
+    ["a leading tilde before a space", "~ x"],
+    ["a hash on its own", "#"],
+    ["a leading comparison before a letter", "<x ms"],
+    ["an asterisk between numbers", "5 * 3"],
+    ["a glob", "Linted the *.ts files"],
+    ["an underscore before a word", "Kept _private fields"],
+    ["an underscore after a word", "Kept trailing_ fields"],
+    ["an underscore on its own", "a _ b"],
+    ["a double underscore inside a word", "Called foo__bar"],
   ]) {
     it(`rejects ${artifact}, naming the field and not the text`, () => {
       assert.throws(
@@ -38,15 +84,46 @@ describe("toPrintableText", () => {
     });
   }
 
+  for (const text of [
+    "C#",
+    "C++",
+    ".NET",
+    "R&D",
+    "50%",
+    "$1.2M",
+    "CI/CD",
+    "Node.js",
+    "(2023)",
+    "max_tokens",
+    "a < b",
+    "<5 ms",
+    "robin@example.com",
+    "~40% faster",
+    "#1 in the region",
+    "+1 415 555 0100",
+    "€5 a head",
+    '"Quoted" praise',
+    "“Quoted” praise",
+    "'Quoted' praise",
+    "Élan and 日本語",
+    "2023. A dry year",
+    "1.5x faster",
+    "",
+  ]) {
+    it(`prints ${JSON.stringify(text)} as it is`, () => {
+      assert.deepEqual(toPrintableText({ sections: [{ bullets: [text] }] }), { sections: [{ bullets: [text] }] });
+    });
+  }
+
   it("leaves ordinary punctuation and technical names alone", () => {
     const fine = [
       "C#, C++, .NET, Node.js and F#",
       "R&D (pilot, 2023) / CI/CD: cut cost by 40% to $1,200; €5 and £3!",
       "Cut latency from <100 ms to <10 ms, so a < b and b > c",
-      "Typed Result<T> and Array<string>",
-      "snake_case_name, robin_example@example.com and *.ts or *.js files",
-      "Ranked 1st, the #2 site, 5 * 3 * 2",
+      "snake_case_name, robin_example@example.com and max_tokens",
+      "Ranked 1st, the #2 site, about ~40% faster - or more",
       "github.com/robin/dry_garden_tools",
+      "Springfield, ST  |  (555) 555-0100  |  robin@example.com",
     ];
     assert.deepEqual(toPrintableText(fine), fine);
   });
@@ -60,6 +137,26 @@ describe("toPrintableText", () => {
   it("still refuses placeholders and control characters in a link field", () => {
     for (const url of ["https://[Company].example", "https://<company>/", "https://{{site}}", "https://a\n.example"]) {
       assert.throws(() => toPrintableText({ links: [{ url }] }), rejected("links[0].url"));
+    }
+  });
+
+  it("takes only an http or https URL without whitespace in a link field", () => {
+    for (const url of ["http://example.com", "https://example.com/robin?tab=1#top"]) {
+      assert.deepEqual(toPrintableText({ linkUrl: url }), { linkUrl: url });
+    }
+    for (const url of [
+      "javascript:alert(1)",
+      "mailto:robin@example.com",
+      "ftp://example.com/robin",
+      "example.com/robin",
+      "https://",
+      "https://exa mple.com",
+      "https://example.com/a\tb",
+      " https://example.com",
+      "https://example.com ",
+      "Robin's site",
+    ]) {
+      assert.throws(() => toPrintableText({ linkUrl: url }), rejected("linkUrl"), url);
     }
   });
 

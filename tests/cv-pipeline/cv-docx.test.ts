@@ -11,7 +11,7 @@ const CV: PrintableCv = {
   contactLine: "Springfield, ST  |  (555) 555-0100  |  robin@example.com",
   links: [
     { label: "example.com/robin", url: "https://example.com/robin" },
-    { label: "bad link", url: "javascript:alert(1)" },
+    { label: "notes.example.org", url: "http://notes.example.org/robin" },
   ],
   summary: "Keeps public gardens healthy through dry summers.",
   sections: [
@@ -73,7 +73,7 @@ describe("buildCvDocx", () => {
       "Robin Example",
       "Head Gardener",
       "Springfield, ST  |  (555) 555-0100  |  robin@example.com",
-      "example.com/robin  |  bad link",
+      "example.com/robin  |  notes.example.org",
       "Keeps public gardens healthy through dry summers.",
       "Experience",
       "Head Gardener, Parkside Trust, Springfield\t2021 – Present",
@@ -139,6 +139,7 @@ describe("buildCvDocx", () => {
     const rels = await part(await buildCvDocx(CV), "word/_rels/document.xml.rels");
     const targets = [...rels.matchAll(/Target="((?:https?|mailto|javascript):[^"]*)"/g)].map((m) => m[1]);
     assert.deepEqual(targets.sort(), [
+      "http://notes.example.org/robin",
       "https://example.com/robin",
       "https://seeds.example.com",
       "mailto:robin@example.com",
@@ -172,6 +173,29 @@ describe("buildCvDocx", () => {
       ],
     ] as [PrintableCv, string][]) {
       await assert.rejects(buildCvDocx(doc), { message: `Could not build .docx: unprintable text at ${path}` });
+    }
+  });
+
+  it("refuses a link target that is not an http or https URL", async () => {
+    const [first] = CV.links;
+    for (const url of ["javascript:alert(1)", "example.com/robin", "https://example.com/ robin"]) {
+      await assert.rejects(buildCvDocx({ ...CV, links: [first, { label: "bad link", url }] }), {
+        message: "Could not build .docx: unprintable text at links[1].url",
+      });
+      const projects = [{ name: "Seed Library", linkLabel: "seeds", linkUrl: url, bullets: [] }];
+      await assert.rejects(buildCvDocx({ ...CV, sections: [{ kind: "projects", projects }] }), {
+        message: "Could not build .docx: unprintable text at sections[0].projects[0].linkUrl",
+      });
+    }
+  });
+
+  it("refuses Markdown list, quote and heading marks at the start of a line", async () => {
+    const role = { title: "Gardener, Parkside", years: "2020", projects: [] };
+    for (const bullet of ["* Built tools", "- Built tools", "> Built tools", "# Built tools", "1. Built tools"]) {
+      await assert.rejects(
+        buildCvDocx({ ...CV, sections: [{ kind: "experience", roles: [{ ...role, bullets: ["Pruned.", bullet] }] }] }),
+        { message: "Could not build .docx: unprintable text at sections[0].roles[0].bullets[1]" }
+      );
     }
   });
 

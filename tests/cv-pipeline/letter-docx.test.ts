@@ -76,6 +76,9 @@ describe("buildLetterDocx", () => {
       [{ ...LETTER, greeting: "Dear [Company]" }, "greeting"],
       [{ ...LETTER, paragraphs: ["I prune.", "Built **tools** [e1.b4]"] }, "paragraphs[1]"],
       [{ ...LETTER, signature: "{{name}}" }, "signature"],
+      [{ ...LETTER, paragraphs: ["- I prune."] }, "paragraphs[0]"],
+      [{ ...LETTER, closing: "> Kind regards," }, "closing"],
+      [{ ...LETTER, links: [{ label: "site", url: "javascript:alert(1)" }] }, "links[0].url"],
     ] as [PrintableLetter, string][]) {
       await assert.rejects(buildLetterDocx(doc), { message: `Could not build .docx: unprintable text at ${path}` });
     }

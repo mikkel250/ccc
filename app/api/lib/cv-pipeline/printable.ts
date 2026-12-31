@@ -66,43 +66,62 @@ export interface PrintableLetter {
   signature: string;
 }
 
-/** Hyperlink targets: characters Markdown also uses are ordinary in a URL. */
+/** Hyperlink targets: checked as URLs, not as text. */
 const LINK_FIELDS = new Set(["url", "linkUrl"]);
 
 // None of these may backtrack: they run over model-written text.
 const CONTROL_EXCEPT_TAB = /[^\P{Cc}\t]/u;
 /** `[...]` and `{...}`: fact ids and placeholders when they hold a letter. */
 const BRACKETED = /\[[^\[\]]*\]|\{[^{}]*\}/g;
-/** `<company>`, but not `Result<T>` or `<100 ms`. */
-const ANGLE_PLACEHOLDER = /(?<![\p{L}\p{N}_])<\/?\p{L}[^<>]*>/u;
-const BACKTICK = /`/;
-const MARKDOWN = [
-  /\*\*/,
-  /(?<![\p{L}\p{N}*])\*(?=[^\s*])[^*]*(?<=[^\s*])\*(?![\p{L}\p{N}*])/u,
-  /(?<![\p{L}\p{N}_])_{1,3}(?=[^\s_])[^_]*(?<=[^\s_])_{1,3}(?![\p{L}\p{N}_])/u,
-  /^\s*#/,
-  /\]\(/,
-];
+/** A letter, digit, currency sign, opening quote or `(`; or `.`, `~`, `#`, `+` before a letter or digit; or `<` before a digit. */
+const ALLOWED_START = /^(?:[\p{L}\p{N}\p{Sc}\p{Pi}"'„‚(]|[.~#+][\p{L}\p{N}]|<\p{N})/u;
+const NUMBERED_ITEM = /^\p{N}{1,3}[.)]\s/u;
+const EDGE_WHITESPACE = /^\s|\s$/u;
+/** Inline Markdown and HTML delimiters. An underscore is legal only between two letters or digits. */
+const INLINE_MARKUP = /[*`]|~~|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|<[\p{L}\/!]|\]\(|!\[/u;
+const HTTP_URL = /^https?:\/\/[^\s<>"{}|\\^`[\]]+$/u;
 
-function isArtifact(value: string, isLink: boolean): boolean {
+function isPrintableText(value: string): boolean {
   return (
-    CONTROL_EXCEPT_TAB.test(value) ||
-    (value.match(BRACKETED) ?? []).some((token) => /\p{L}/u.test(token)) ||
-    ANGLE_PLACEHOLDER.test(value) ||
-    BACKTICK.test(value) ||
-    (!isLink && MARKDOWN.some((pattern) => pattern.test(value)))
+    ALLOWED_START.test(value) &&
+    !NUMBERED_ITEM.test(value) &&
+    !EDGE_WHITESPACE.test(value) &&
+    !INLINE_MARKUP.test(value) &&
+    !(value.match(BRACKETED) ?? []).some((token) => /\p{L}/u.test(token))
   );
 }
 
 /**
- * Copy of `doc` with tabs turned into spaces. Throws on a citation, placeholder,
- * Markdown or control character left in any string: stripping it would hide
- * that the writer failed. The error names the field, never its text.
+ * Copy of `doc` with tabs turned into spaces. Throws when any string in it is
+ * not fit to print as it stands: stripping or trimming would hide that the
+ * writer failed. The error names the field, never its text.
+ *
+ * The contract for a text field (every string except the link fields):
+ * - Empty is fine: nothing is printed.
+ * - No control characters, line breaks included. A tab inside the text becomes a space.
+ * - Start rule. The first character is a letter or digit of any script, an
+ *   opening quote, `(` or a currency sign; or one of `.`, `~`, `#`, `+`
+ *   immediately followed by a letter or digit (`.NET`, `~40%`, `#1`, `+1 415`);
+ *   or `<` immediately followed by a digit (`<5 ms`). Anything else is refused,
+ *   which closes every block-level Markdown form: list marks, block quotes,
+ *   headings, rules, tables and indented code. A start that reads as a numbered
+ *   list item (one to three digits, `.` or `)`, a space) is refused too.
+ * - No whitespace at either end.
+ * - Inline rule. Refused anywhere: `*`, a backtick, `~~`, `__`, an underscore
+ *   that is not between two letters or digits (`_word_`; `max_tokens` is fine),
+ *   `<` followed by a letter, `/` or `!`, `](` and `![`.
+ * - No `[...]` or `{...}` holding a letter: fact ids and placeholders.
+ *
+ * A link field (`url`, `linkUrl`) is empty or an http or https URL with no
+ * whitespace, control character, quote, bracket, brace or angle bracket.
  */
 export function toPrintableText<T>(doc: T): T {
   const visit = (value: unknown, path: string, isLink: boolean): unknown => {
     if (typeof value === "string") {
-      if (isArtifact(value, isLink)) throw new Error(`Could not build .docx: unprintable text at ${path}`);
+      const printable =
+        value === "" ||
+        (!CONTROL_EXCEPT_TAB.test(value) && (isLink ? HTTP_URL.test(value) : isPrintableText(value)));
+      if (!printable) throw new Error(`Could not build .docx: unprintable text at ${path}`);
       return value.replace(/\t+/g, " ");
     }
     if (Array.isArray(value)) return value.map((item, i) => visit(item, `${path}[${i}]`, isLink));
