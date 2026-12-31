@@ -289,6 +289,16 @@ describe("hedgeClassesFor", () => {
     assert.deepEqual(joinedHedges("an estimated $40K and about $20K", 1), ["approximate", "estimate"]);
   });
 
+  it("stays fast on a long list of amounts", () => {
+    for (const item of ["$4K, ", "$4K, 5 clinics, "]) {
+      const text = normaliseText(`about ${item.repeat(600)}`);
+      const numbers = extractNumbers(text);
+      const started = performance.now();
+      numbers.forEach((_, i) => hedgeClassesFor(text, numbers, i, joined));
+      assert.ok(performance.now() - started < 2000, item);
+    }
+  });
+
   it("prefers the longer phrase and skips ignored phrases and distant words", () => {
     assert.deepEqual(hedges("no more than 5 people"), ["upper_bound"]);
     assert.deepEqual(hedges("over the past 2 years"), []);

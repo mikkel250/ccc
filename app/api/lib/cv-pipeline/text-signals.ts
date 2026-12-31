@@ -873,9 +873,39 @@ export function hedgeClassesFor(text: string, numbers: NumberSignal[], index: nu
   return classes;
 }
 
+/** What has been worked out for one list of numbers. Each hedge depends on the one before it, so a long list needs this. */
+interface HedgeMemo {
+  config: HedgeConfig;
+  around: Map<number, { before: Set<string>; after: Set<string> }>;
+  leading: Map<number, Set<string>>;
+  joiner: Map<number, string | undefined>;
+  /** True when a joiner word, not a comma, closes the list this number is in. */
+  closed: Map<number, boolean>;
+}
+
+const hedgeMemos = new WeakMap<NumberSignal[], HedgeMemo>();
+function hedgeMemo(numbers: NumberSignal[], config: HedgeConfig): HedgeMemo {
+  const known = hedgeMemos.get(numbers);
+  if (known?.config === config) return known;
+  const memo: HedgeMemo = { config, around: new Map(), leading: new Map(), joiner: new Map(), closed: new Map() };
+  hedgeMemos.set(numbers, memo);
+  return memo;
+}
+function remember<T>(memo: Map<number, T>, index: number, compute: () => T): T {
+  const known = memo.get(index);
+  if (known !== undefined || memo.has(index)) return known as T;
+  const value = compute();
+  memo.set(index, value);
+  return value;
+}
+
 /** Hedges standing before `numbers[index]`: its own, and those carried to it from the quantities it is joined to. */
 function leadingHedges(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): Set<string> {
-  const classes = hedgesAround(text, numbers, index, config).before;
+  return remember(hedgeMemo(numbers, config).leading, index, () => findLeadingHedges(text, numbers, index, config));
+}
+
+function findLeadingHedges(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): Set<string> {
+  const classes = new Set(hedgesAround(text, numbers, index, config).before);
   if (index === 0) return classes;
   if (numbers[index].continuesRange) {
     for (const id of hedgeClassesFor(text, numbers, index - 1, config)) classes.add(id);
@@ -892,6 +922,10 @@ function leadingHedges(text: string, numbers: NumberSignal[], index: number, con
  * and hired 3 engineers").
  */
 function joinerBefore(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): string | undefined {
+  return remember(hedgeMemo(numbers, config).joiner, index, () => findJoiner(text, numbers, index, config));
+}
+
+function findJoiner(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): string | undefined {
   const rules = hedgeRules(config);
   if (index === 0 || index >= numbers.length || rules.joiners.size === 0) return undefined;
   const gap = text.slice(numbers[index - 1].unitEnd, numbers[index].start);
@@ -913,15 +947,29 @@ function joinerBefore(text: string, numbers: NumberSignal[], index: number, conf
  * word closes the list further on ("30 people, 40 sites and 5 regions").
  */
 function joinsPrevious(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): boolean {
-  let joiner = joinerBefore(text, numbers, index, config);
+  const joiner = joinerBefore(text, numbers, index, config);
   if (joiner !== ",") return joiner !== undefined;
   const { unit } = numbers[index].readings[0];
   if (unit !== "plain" && unit === numbers[index - 1].readings[0].unit) return true;
-  for (let next = index + 1; joiner === ","; next++) joiner = joinerBefore(text, numbers, next, config);
-  return joiner !== undefined;
+  return listIsClosed(text, numbers, index, config);
+}
+
+function listIsClosed(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): boolean {
+  const { closed } = hedgeMemo(numbers, config);
+  let last = index;
+  while (!closed.has(last) && joinerBefore(text, numbers, last, config) === ",") last += 1;
+  const answer = closed.get(last) ?? joinerBefore(text, numbers, last, config) !== undefined;
+  for (let i = index; i <= last; i++) closed.set(i, answer);
+  return answer;
 }
 
 function hedgesAround(
+  text: string, numbers: NumberSignal[], index: number, config: HedgeConfig
+): { before: Set<string>; after: Set<string> } {
+  return remember(hedgeMemo(numbers, config).around, index, () => findHedgesAround(text, numbers, index, config));
+}
+
+function findHedgesAround(
   text: string, numbers: NumberSignal[], index: number, config: HedgeConfig
 ): { before: Set<string>; after: Set<string> } {
   const number = numbers[index];
