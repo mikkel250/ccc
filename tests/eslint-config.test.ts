@@ -120,7 +120,6 @@ describe("eslint flat config (Next.js 15)", () => {
     const result = spawnSync("npm", ["run", "lint"], {
       cwd: root,
       encoding: "utf8",
-      shell: true,
     });
 
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;

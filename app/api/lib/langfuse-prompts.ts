@@ -81,7 +81,7 @@ export async function getPrompt(name: PromptName) {
         __langfusePrompt: lfPrompt,
       };
     } catch (err) {
-      console.warn(`[langfuse-prompts] Failed to fetch "${name}", using local fallback:`, err);
+      console.warn('[langfuse-prompts] Failed to fetch "%s", using local fallback:', name, err);
     }
   }
 
