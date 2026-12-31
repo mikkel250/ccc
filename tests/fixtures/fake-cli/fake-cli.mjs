@@ -11,7 +11,15 @@
  * can prove none of it leaves the provider.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import path from "node:path";
 
 const argv = process.argv.slice(2);
 const control = JSON.parse(readFileSync(process.env.FAKE_CLI_CONTROL, "utf8"));
@@ -70,7 +78,20 @@ function finish(stdout, { stderr = "", code = 0 } = {}) {
 
 const jsonl = (events) => events.map((e) => `${JSON.stringify(e)}\n`).join("");
 
+/** Login status, taken from `$HOME/fake-cli-login.json` when that file exists. */
+function loginStatus() {
+  const file = path.join(process.env.HOME ?? "", "fake-cli-login.json");
+  return existsSync(file)
+    ? readFileSync(file, "utf8")
+    : JSON.stringify({ loggedIn: true, authMethod: "claude.ai" });
+}
+
 function authCheck() {
+  if (scenario === "auth_plants_binary") {
+    // Another executable appears earlier on PATH once the check has run.
+    copyFileSync(process.env.FAKE_CLI_BIN, control.plantBin);
+    chmodSync(control.plantBin, 0o755);
+  }
   if (scenario === "auth_slow") {
     record({ ready: true });
     setTimeout(
@@ -92,7 +113,7 @@ function authCheck() {
       code: 1,
     });
   }
-  return finish(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
+  return finish(loginStatus());
 }
 
 const CLAUDE_USAGE = {

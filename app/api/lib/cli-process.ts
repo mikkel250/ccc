@@ -3,6 +3,9 @@
  * it stdin, collect its output and make sure it is gone on timeout or abort.
  */
 import { spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import path from "node:path";
 
 export interface CliProcessResult {
   stdout: string;
@@ -131,4 +134,33 @@ export function runCliProcess(
     child.stdin.on("error", () => {});
     child.stdin.end(input.stdin);
   });
+}
+
+async function isExecutableFile(file: string): Promise<boolean> {
+  try {
+    await access(file, constants.X_OK);
+    return (await stat(file)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Turn a configured binary into an absolute path, looking a bare name up on
+ * `pathValue` the way the OS would. Doing it once per call means two spawns
+ * cannot land on two different files when PATH's directories change between
+ * them. Returns undefined when a bare name is not found.
+ */
+export async function resolveCliBinary(
+  bin: string,
+  pathValue: string | undefined
+): Promise<string | undefined> {
+  // A name with a directory part is used as given; spawn reports what is wrong.
+  if (bin.includes(path.sep)) return path.resolve(bin);
+  const directories = (pathValue ?? "").split(path.delimiter).filter(Boolean);
+  for (const directory of directories) {
+    const candidate = path.resolve(directory, bin);
+    if (await isExecutableFile(candidate)) return candidate;
+  }
+  return undefined;
 }

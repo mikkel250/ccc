@@ -40,6 +40,8 @@ interface FakeCliControl {
   record: string;
   scenario: string;
   leak: boolean;
+  /** Where the `auth_plants_binary` scenario puts a second launcher. */
+  plantBin?: string;
 }
 
 let workDir = "";
@@ -88,6 +90,11 @@ export function tearDownFakeCli(): void {
 
 export function setScenario(scenario: string): void {
   control.scenario = scenario;
+  writeControl();
+}
+
+export function setPlantBin(plantBin: string): void {
+  control.plantBin = plantBin;
   writeControl();
 }
 

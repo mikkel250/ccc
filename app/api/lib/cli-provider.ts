@@ -18,6 +18,7 @@ import {
   type ReasoningEffort,
 } from "../../../lib/env";
 import {
+  resolveCliBinary,
   runCliProcess,
   type CliProcessInput,
   type CliProcessResult,
@@ -28,7 +29,6 @@ import {
   optionalNumber,
   type CliOutcome,
   type CliTool,
-  type CliToolAdapter,
 } from "./cli-tools";
 import { isProductionLikeDeploy } from "./tailor-auth";
 import type { ChatMessage, ChatOptions, ChatResponse } from "./llm";
@@ -66,7 +66,6 @@ export function isCliUsageLimitError(error: unknown): boolean {
 const DEFAULT_CLI_TIMEOUT_MS = 600_000;
 const DEFAULT_CLI_KILL_GRACE_MS = 5_000;
 const DEFAULT_CLI_AUTH_CHECK_TIMEOUT_MS = 30_000;
-const DEFAULT_CLI_AUTH_CHECK_TTL_MS = 600_000;
 const DEFAULT_CLI_USAGE_LIMIT_PATTERNS =
   "hit your .* limit,usage limit,out of usage,rate limit,quota";
 const DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex";
@@ -223,15 +222,17 @@ function abortError(): DOMException {
   return new DOMException("The operation was aborted", "AbortError");
 }
 
+function notInstalledError(tool: CliTool): CliProviderError {
+  return new CliProviderError(
+    "not_installed",
+    `CLI provider (${tool}): binary not found; set ${CLI_TOOLS[tool].binEnv}`
+  );
+}
+
 /** Throw when the process never started or the caller cancelled it. */
 function assertProcessStarted(tool: CliTool, result: CliProcessResult): void {
   if (result.spawnError) {
-    if (result.spawnError.code === "ENOENT") {
-      throw new CliProviderError(
-        "not_installed",
-        `CLI provider (${tool}): binary not found; set ${CLI_TOOLS[tool].binEnv}`
-      );
-    }
+    if (result.spawnError.code === "ENOENT") throw notInstalledError(tool);
     throw new CliProviderError(
       "failed",
       `CLI provider (${tool}): could not start (${result.spawnError.code ?? "unknown"})`
@@ -347,53 +348,26 @@ function classifyFailure(
   );
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-/** Settle with `work`, or reject as soon as `signal` aborts. `work` keeps running. */
-function untilAborted(
-  work: Promise<void>,
-  signal: AbortSignal | undefined
-): Promise<void> {
-  if (!signal) return work;
-  return new Promise((resolve, reject) => {
-    const onAbort = (): void => reject(abortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-    void work
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
-
-/** One login check: in flight until `passedAt` is set. A failed one is dropped. */
-interface LoginCheck {
-  finished: Promise<void>;
-  passedAt?: number;
-}
-
-/** Per tool and binary, so concurrent callers share a check instead of racing. */
-const loginChecks = new Map<string, LoginCheck>();
-
-function loginCheckKey(tool: CliTool, bin: string): string {
-  return `${tool}:${bin}`;
-}
-
 type LoginProcessInput = Pick<
   CliProcessInput,
-  "cwd" | "env" | "signal" | "killGraceMs"
+  "bin" | "cwd" | "env" | "signal" | "killGraceMs"
 >;
 
-async function runLoginCheck(
+/**
+ * Run the tool's login check, when it has one, and refuse anything that is not
+ * a subscription login. Nothing is remembered between calls: the check runs
+ * before every model run, with the binary and environment that run will use,
+ * so a changed login, HOME or PATH is always seen.
+ */
+async function assertSubscriptionLogin(
   tool: CliTool,
-  bin: string,
-  login: NonNullable<CliToolAdapter["login"]>,
   processInput: LoginProcessInput
 ): Promise<void> {
+  const { login } = CLI_TOOLS[tool];
+  if (!login) return;
   const timeoutMs = getCliAuthCheckTimeoutMs();
   const result = await runCliProcess({
     ...processInput,
-    bin,
     args: login.args,
     stdin: "",
     timeoutMs,
@@ -405,54 +379,6 @@ async function runLoginCheck(
       "auth",
       `CLI provider (${tool}): not logged in with a subscription login`
     );
-  }
-}
-
-async function assertSubscriptionLogin(
-  tool: CliTool,
-  bin: string,
-  processInput: LoginProcessInput
-): Promise<void> {
-  const { login } = CLI_TOOLS[tool];
-  if (!login) return;
-  const { signal } = processInput;
-  const ttlMs = getEnvNumber(
-    "CLI_AUTH_CHECK_TTL_MS",
-    DEFAULT_CLI_AUTH_CHECK_TTL_MS
-  );
-  const key = loginCheckKey(tool, bin);
-  for (;;) {
-    if (signal?.aborted) throw abortError();
-    const current = loginChecks.get(key);
-    const reusable =
-      current !== undefined &&
-      (current.passedAt === undefined || Date.now() - current.passedAt < ttlMs);
-    if (reusable) {
-      try {
-        await untilAborted(current.finished, signal);
-        return;
-      } catch (error) {
-        // The caller that started the shared check aborted it; check afresh.
-        if (isAbortError(error) && !signal?.aborted) continue;
-        throw error;
-      }
-    }
-
-    const started: LoginCheck = {
-      finished: runLoginCheck(tool, bin, login, processInput),
-    };
-    loginChecks.set(key, started);
-    void started.finished.then(
-      () => {
-        started.passedAt = Date.now();
-      },
-      () => {
-        if (loginChecks.get(key) === started) loginChecks.delete(key);
-      }
-    );
-    // Awaited in full: the check runs in this caller's temp directory.
-    await started.finished;
-    return;
   }
 }
 
@@ -496,7 +422,13 @@ export async function callCli(
   if (signal?.aborted) throw abortError();
 
   const adapter = CLI_TOOLS[tool];
-  const bin = getEnvString(adapter.binEnv, adapter.defaultBin)!;
+  const env = buildCliEnv();
+  // Resolved once: the login check and the model run start the same file.
+  const bin = await resolveCliBinary(
+    getEnvString(adapter.binEnv, adapter.defaultBin)!,
+    env.PATH
+  );
+  if (bin === undefined) throw notInstalledError(tool);
   const fixedSystemPrompt = getEnvString(
     "CLI_FIXED_SYSTEM_PROMPT",
     DEFAULT_CLI_FIXED_SYSTEM_PROMPT
@@ -506,19 +438,19 @@ export async function callCli(
     // The caller may have aborted while the directory was being made.
     if (signal?.aborted) throw abortError();
     const processInput = {
+      bin,
       cwd,
-      env: buildCliEnv(),
+      env,
       signal,
       killGraceMs: getCliKillGraceMs(),
     };
-    await assertSubscriptionLogin(tool, bin, processInput);
+    await assertSubscriptionLogin(tool, processInput);
     // The caller may have aborted while the login check was finishing.
     if (signal?.aborted) throw abortError();
 
     const timeoutMs = getCliTimeoutMs();
     const result = await runCliProcess({
       ...processInput,
-      bin,
       args: adapter.args(model, reasoningEffort, fixedSystemPrompt),
       stdin: formatCliPrompt(messages, systemPrompt),
       timeoutMs,
@@ -539,8 +471,6 @@ export async function callCli(
         timeoutMs,
         usageLimitPatterns
       );
-      // The login the check passed is no longer good; check again next time.
-      if (failure.kind === "auth") loginChecks.delete(loginCheckKey(tool, bin));
       throw failure;
     }
     const { promptTokens, completionTokens } = outcome.usage;

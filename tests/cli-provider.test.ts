@@ -5,7 +5,6 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -36,10 +35,12 @@ import {
   modelRuns,
   records,
   setLeak,
+  setPlantBin,
   setScenario,
   setUpFakeCli,
   tearDownFakeCli,
   untilRecorded,
+  writeFakeCliLauncher,
   type FakeCliInvocation,
 } from "./helpers/fake-cli";
 
@@ -67,7 +68,6 @@ beforeEach(() => {
     CLI_CLAUDE_BIN: fakeBin,
     CLI_PI_BIN: fakeBin,
     CLI_CURSOR_BIN: fakeBin,
-    CLI_AUTH_CHECK_TTL_MS: "0",
   });
 });
 
@@ -570,23 +570,17 @@ describe("cli provider login check", () => {
     assert.deepEqual(invocations()[0]!.argv, ["auth", "status"]);
   });
 
-  /** A binary path of its own, so no other test has touched its cache entry. */
-  function cachedLogin(): void {
-    process.env.CLI_AUTH_CHECK_TTL_MS = "60000";
-    const bin = path.join(workDir, "claude");
-    symlinkSync(fakeBin, bin);
-    process.env.CLI_CLAUDE_BIN = bin;
-  }
-
-  it("caches a passing check for CLI_AUTH_CHECK_TTL_MS", async () => {
-    cachedLogin();
+  it("runs the check before every call, never reusing an earlier pass", async () => {
     await run(MODELS.claude);
     await run(MODELS.claude);
-    assert.equal(loginChecks().length, 1);
+    await run(MODELS.claude);
+    assert.deepEqual(
+      invocations().map((i) => (i.argv[0] === "auth" ? "check" : "run")),
+      ["check", "run", "check", "run", "check", "run"]
+    );
   });
 
-  it("shares one check between concurrent first calls", async () => {
-    cachedLogin();
+  it("runs one check per call when calls overlap", async () => {
     setScenario("auth_slow");
     const replies = await Promise.all([
       run(MODELS.claude),
@@ -597,74 +591,72 @@ describe("cli provider login check", () => {
       replies.map((reply) => reply.content),
       ["claude says hi", "claude says hi", "claude says hi"]
     );
-    assert.equal(loginChecks().length, 1);
+    assert.equal(loginChecks().length, 3);
     assert.equal(modelRuns().length, 3);
   });
 
-  it("fails every caller of a shared check that fails, and caches nothing", async () => {
-    cachedLogin();
-    setScenario("api_key_login");
-    const outcomes = await Promise.allSettled([
-      run(MODELS.claude),
-      run(MODELS.claude),
-    ]);
-    for (const outcome of outcomes) {
-      assert.equal(outcome.status, "rejected");
-      assert.equal(getCliErrorKind(outcome.reason), "auth");
-    }
-    assert.equal(loginChecks().length, 1);
-    assert.equal(modelRuns().length, 0);
-
-    setScenario("success");
-    await run(MODELS.claude);
-    assert.equal(loginChecks().length, 2, "the failed check was not reused");
-  });
-
-  it("checks again after a model run is rejected for auth", async () => {
-    cachedLogin();
-    await run(MODELS.claude);
-    setScenario("api_401");
-    await assertFailure(run(MODELS.claude), "auth");
-    assert.equal(loginChecks().length, 1, "the pass was still cached here");
-    setScenario("success");
-    await run(MODELS.claude);
-    assert.equal(loginChecks().length, 2);
-  });
-
-  it("does not fail a caller because the caller that started the check aborted", { timeout: 10_000 }, async () => {
-    cachedLogin();
-    setScenario("auth_slow");
-    const controller = new AbortController();
-    const starter = run(MODELS.claude, { signal: controller.signal });
-    const waiter = run(MODELS.claude);
-    await untilReady();
-    controller.abort();
-    await assert.rejects(starter, { name: "AbortError" });
-    assert.equal((await waiter).content, "claude says hi");
-    assert.equal(modelRuns().length, 1);
-  });
-
-  it("lets a waiting caller abort without stopping the shared check", { timeout: 10_000 }, async () => {
-    cachedLogin();
-    setScenario("auth_slow");
-    const controller = new AbortController();
-    const starter = run(MODELS.claude);
-    const waiter = run(MODELS.claude, { signal: controller.signal });
-    await untilReady();
-    controller.abort();
-    await assert.rejects(waiter, { name: "AbortError" });
-    assert.equal((await starter).content, "claude says hi");
-    assert.equal(loginChecks().length, 1);
-    assert.equal(modelRuns().length, 1);
-  });
-
-  it("repeats the check once the TTL has passed", async () => {
-    await run(MODELS.claude);
-    await run(MODELS.claude);
-    assert.equal(
-      invocations().filter((i) => i.argv[0] === "auth").length,
-      2
+  it("checks the login of the environment the call runs in", async () => {
+    const subscriptionHome = path.join(workDir, "home-subscription");
+    const apiKeyHome = path.join(workDir, "home-api-key");
+    mkdirSync(subscriptionHome);
+    mkdirSync(apiKeyHome);
+    writeFileSync(
+      path.join(apiKeyHome, "fake-cli-login.json"),
+      JSON.stringify({ loggedIn: true, authMethod: "api_key" })
     );
+
+    process.env.HOME = subscriptionHome;
+    await run(MODELS.claude);
+    process.env.HOME = apiKeyHome;
+    await assertFailure(run(MODELS.claude), "auth");
+    process.env.HOME = subscriptionHome;
+    await run(MODELS.claude);
+
+    assert.deepEqual(
+      loginChecks().map((i) => i.home),
+      [subscriptionHome, apiKeyHome, subscriptionHome]
+    );
+    assert.deepEqual(
+      modelRuns().map((i) => i.home),
+      [subscriptionHome, subscriptionHome],
+      "no model run in the API-key environment"
+    );
+  });
+
+  it("gives the check and the run the same environment", async () => {
+    await run(MODELS.claude);
+    const [check, modelCall] = invocations();
+    assert.deepEqual(check!.envKeys, modelCall!.envKeys);
+    assert.equal(check!.home, modelCall!.home);
+  });
+
+  it("runs the model on the very binary the check ran on", async () => {
+    // `claude` is found on PATH. During the check another `claude` appears in
+    // a directory that comes earlier on PATH.
+    const earlier = path.join(workDir, "earlier");
+    const checked = path.join(workDir, "checked");
+    mkdirSync(earlier);
+    mkdirSync(checked);
+    writeFakeCliLauncher(path.join(checked, "claude"));
+    setPlantBin(path.join(earlier, "claude"));
+    setScenario("auth_plants_binary");
+    process.env.CLI_CLAUDE_BIN = "claude";
+    process.env.PATH = [earlier, checked, process.env.PATH].join(path.delimiter);
+
+    await run(MODELS.claude);
+
+    assert.equal(existsSync(path.join(earlier, "claude")), true, "it was planted");
+    assert.deepEqual(
+      invocations().map((i) => i.bin),
+      [path.join(checked, "claude"), path.join(checked, "claude")]
+    );
+  });
+
+  it("reports a binary name that is not on PATH as not installed", async () => {
+    process.env.CLI_CLAUDE_BIN = "no-such-cli-binary-7f3a";
+    const error = await assertFailure(run(MODELS.claude), "not_installed");
+    assert.match(error.message, /CLI_CLAUDE_BIN/);
+    assert.deepEqual(records(), []);
   });
 
   it("does not run a login check for pi or cursor", async () => {
