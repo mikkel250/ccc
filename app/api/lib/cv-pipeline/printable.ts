@@ -80,7 +80,7 @@ const NUMBERED_ITEM = /^\p{N}{1,3}[.)]\s/u;
 const EDGE_WHITESPACE = /^\s|\s$/u;
 /** Inline Markdown and HTML delimiters. An underscore is legal only between two letters or digits. */
 const INLINE_MARKUP = /[*`]|~~|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|<[\p{L}\/!]|\]\(|!\[/u;
-const HTTP_URL = /^https?:\/\/[^\s<>"{}|\\^`[\]]+$/u;
+const HTTP_URL = /^https?:\/\/[^\s<>"{}|\\^`[\]]+$/iu;
 
 function isPrintableText(value: string): boolean {
   return (
@@ -90,6 +90,17 @@ function isPrintableText(value: string): boolean {
     !INLINE_MARKUP.test(value) &&
     !(value.match(BRACKETED) ?? []).some((token) => /\p{L}/u.test(token))
   );
+}
+
+/** The character rule alone passes `https://?` and a port that is no number, so the URL must parse too. */
+function isPrintableLink(value: string): boolean {
+  if (!HTTP_URL.test(value)) return false;
+  try {
+    const { protocol, hostname } = new URL(value);
+    return (protocol === "http:" || protocol === "https:") && hostname !== "";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -113,15 +124,16 @@ function isPrintableText(value: string): boolean {
  *   `<` followed by a letter, `/` or `!`, `](` and `![`.
  * - No `[...]` or `{...}` holding a letter: fact ids and placeholders.
  *
- * A link field (`url`, `linkUrl`) is empty or an http or https URL with no
- * whitespace, control character, quote, bracket, brace or angle bracket.
+ * A link field (`url`, `linkUrl`) is empty or an http or https URL that parses,
+ * names a host and has no whitespace, control character, quote, bracket, brace
+ * or angle bracket.
  */
 export function toPrintableText<T>(doc: T): T {
   const visit = (value: unknown, path: string, isLink: boolean): unknown => {
     if (typeof value === "string") {
       const printable =
         value === "" ||
-        (!CONTROL_EXCEPT_TAB.test(value) && (isLink ? HTTP_URL.test(value) : isPrintableText(value)));
+        (!CONTROL_EXCEPT_TAB.test(value) && (isLink ? isPrintableLink(value) : isPrintableText(value)));
       if (!printable) throw new Error(`Could not build .docx: unprintable text at ${path}`);
       return value.replace(/\t+/g, " ");
     }

@@ -160,6 +160,18 @@ describe("toPrintableText", () => {
     }
   });
 
+  for (const url of ["https://?", "https://#fragment", "https://example.com:invalid", "https://"]) {
+    it(`refuses ${url} in a link field, which is no URL`, () => {
+      assert.throws(() => toPrintableText({ linkUrl: url }), rejected("linkUrl"));
+    });
+  }
+
+  for (const url of ["https://example.com/robin", "HTTP://Example.com", "https://example.com:8443/a?b=c#d"]) {
+    it(`takes ${url} in a link field as it is`, () => {
+      assert.deepEqual(toPrintableText({ linkUrl: url }), { linkUrl: url });
+    });
+  }
+
   it("turns tabs into spaces", () => {
     assert.deepEqual(toPrintableText({ summary: "one\t\ttwo", n: 3 }), { summary: "one two", n: 3 });
   });
