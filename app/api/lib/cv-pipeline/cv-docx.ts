@@ -33,6 +33,8 @@ import {
 /** 10.5 pt: the smallest CV body text allowed, whatever the env says. */
 const MIN_CV_BODY_SIZE = 21;
 const BULLET_LIST = "cv-bullets";
+/** `2023`, `2023 – 2025` or `2025 – Present`, with a hyphen or en dash. */
+const YEARS = /^\d{4}(\s?[-–]\s?(\d{4}|Present))?$/;
 const SEPARATOR = "  |  ";
 
 const SECTION_TITLES: Record<PrintableSection["kind"], string> = {
@@ -277,13 +279,16 @@ function boldLead(text: string, split: string): { lead: string; rest: string } {
 
 function roleLine(role: PrintableRole, layout: CvDocxLayout): Paragraph {
   const { lead, rest } = boldLead(role.title, ", ");
+  if (!YEARS.test(role.years)) throw new Error("Could not build .docx: years are not in a printable form");
   return new Paragraph({
     heading: HeadingLevel.HEADING_2,
     tabStops: [{ type: TabStopType.RIGHT, position: layout.textWidth }],
     children: [
       new TextRun(lead),
       ...(rest ? [new TextRun({ text: rest, bold: false })] : []),
-      new TextRun({ bold: false, children: [new Tab(), role.years] }),
+      new TextRun({ bold: false, children: [new Tab()] }),
+      // Text of its own: docx reads a bare child string such as "CURRENT" as a field.
+      new TextRun({ bold: false, text: role.years }),
     ],
   });
 }

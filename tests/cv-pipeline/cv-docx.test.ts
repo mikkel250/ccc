@@ -123,7 +123,7 @@ describe("buildCvDocx", () => {
     const bold = runs.filter((run) => !run.includes('<w:b w:val="false"/>'));
     assert.equal(bold.length, 1);
     assert.match(bold[0], />Head Gardener<\/w:t>/);
-    assert.equal(runs.length, 3);
+    assert.equal(runs.length, 4);
   });
 
   it("uses real Word bullets with the measured indent", async () => {
@@ -172,6 +172,25 @@ describe("buildCvDocx", () => {
       ],
     ] as [PrintableCv, string][]) {
       await assert.rejects(buildCvDocx(doc), { message: `Could not build .docx: unprintable text at ${path}` });
+    }
+  });
+
+  it("prints the years as literal text", async () => {
+    for (const years of ["2023", "2023 – 2025", "2023 - 2025", "2025 – Present", "2025-Present"]) {
+      const role = { title: "Gardener, Parkside", years, projects: [], bullets: ["Pruned."] };
+      const xml = await part(await buildCvDocx({ ...CV, sections: [{ kind: "experience", roles: [role] }] }), "word/document.xml");
+      assert.ok(xml.includes(`>${years}</w:t>`), years);
+    }
+  });
+
+  it("refuses years that are not years, so none can become a Word field", async () => {
+    for (const years of ["CURRENT", "TOTAL_PAGES", "TOTAL_PAGES_IN_SECTION", "SECTION", "Sep 2023 - May 2025", "2023 – CURRENT", ""]) {
+      const role = { title: "Gardener, Parkside", years, projects: [], bullets: ["Pruned."] };
+      await assert.rejects(
+        buildCvDocx({ ...CV, sections: [{ kind: "experience", roles: [role] }] }),
+        { message: "Could not build .docx: years are not in a printable form" },
+        years
+      );
     }
   });
 });
