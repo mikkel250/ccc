@@ -224,7 +224,7 @@ describe("hedgeClassesFor", () => {
   const joined = {
     ...config,
     abbreviations: ["est", "approx", "ca"],
-    coordination: { joiners: ["and", "or", "plus"], fillers: ["a", "an", "another", "of", "by"] },
+    coordination: { joiners: ["and", "or", "plus", ","], fillers: ["a", "an", "another", "of", "by"] },
     classes: [
       { ...classes[0], before: ["about", "~", "approx", "ca."] },
       { ...classes[1], before: ["estimated", "est"], after: ["estimated", "est"] },
@@ -278,6 +278,13 @@ describe("hedgeClassesFor", () => {
     // A bound belongs to its own number; a trailing hedge does not travel forward.
     assert.deepEqual(joinedHedges("more than 40 clinics and 5 regions", 1), []);
     assert.deepEqual(joinedHedges("40+ clinics and 5 regions", 1), []);
+    // A comma joins amounts of one unit, or items of a list that a joiner word closes.
+    const list = "Estimated savings of $40K annually, $20K quarterly and $10K monthly";
+    assert.deepEqual([0, 1, 2].map((i) => joinedHedges(list, i)), [["estimate"], ["estimate"], ["estimate"]]);
+    assert.deepEqual(joinedHedges("an estimated $40K, $20K, $10K", 2), ["estimate"]);
+    assert.deepEqual(joinedHedges("about 30 people, 40 sites and 5 regions", 1), ["approximate"]);
+    assert.deepEqual(joinedHedges("about 30 people, 40 sites", 1), []);
+    assert.deepEqual(joinedHedges("cut it by about 35%, hired 3 engineers and 4 designers", 1), []);
     // The joined number keeps its own hedge too.
     assert.deepEqual(joinedHedges("an estimated $40K and about $20K", 1), ["approximate", "estimate"]);
   });

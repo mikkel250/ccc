@@ -604,6 +604,26 @@ describe("checkDraft: qualifiers", () => {
     assert.deepEqual(codes("Saved an estimated $20K quarterly and an estimated $40K annually."), []);
   });
 
+  it("keeps a hedge on every amount of a list with commas", () => {
+    const list = packWithFacts({ "e1.b2": "Estimated savings of $40K annually, $20K quarterly and $10K monthly." });
+    const codes = (text: string) => codesAt("bullet", text, ["e1.b2"], {}, list);
+    for (const text of ["Saved $40K annually.", "Saved $20K quarterly.", "Saved $10K monthly."]) {
+      assert.deepEqual(codes(text), ["qualifier_dropped"], text);
+    }
+    assert.deepEqual(codes("Saved an estimated $40K annually, $20K quarterly and $10K monthly."), []);
+    assert.deepEqual(codes("Saved an estimated $20K quarterly."), []);
+  });
+
+  it("does not accept a hedge next to a word that claims precision", () => {
+    catchesPrecision("Exceeded estimated savings and saved exactly $120K.");
+    catchesPrecision("Beat the estimate by saving a full $120K a year.");
+    catchesPrecision("Estimated savings came to precisely $120K.");
+    assert.deepEqual(codesAt("bullet", "Ran bookings for exactly 85 clinics.", ["e1.b0"]), []);
+    function catchesPrecision(text: string) {
+      assert.deepEqual(codesAt("bullet", text, ["e1.b2"]), ["qualifier_dropped"], text);
+    }
+  });
+
   it("treats a trailing plus and a bound as part of the number", () => {
     const draft = cleanDraft();
     draft.cv.roles[2].bullets![0].text = "Answered 30 tickets a day.";

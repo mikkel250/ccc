@@ -787,11 +787,13 @@ export interface HedgeConfig {
   afterWindowTokens: number;
   /** Phrases that contain a hedge word without hedging. */
   ignore: string[];
+  /** Words that claim an exact figure when they stand right before a number, against any hedge near it: `exactly`. */
+  precise?: string[];
   /** Short forms whose full stop does not end the sentence a hedge stands in: `Est. $120K`. */
   abbreviations?: string[];
   /** How a hedge reaches the quantities joined to the one it stands before ("an estimated $40K a year and $20K a quarter"). */
   coordination?: {
-    /** Words that join two quantities. */
+    /** Words that join two quantities, and the comma of a list. */
     joiners: string[];
     /** The only other words allowed between the joiner and the next quantity; anything else starts a new statement. */
     fillers: string[];
@@ -879,24 +881,39 @@ function leadingHedges(text: string, numbers: NumberSignal[], index: number, con
 }
 
 /**
- * True when `numbers[index]` is joined to the number before it: a joiner word
- * stands between them, at most a few words precede the joiner, only fillers
- * follow it, and no sentence end or semicolon intervenes. Any other word after
- * the joiner reads as a new statement ("... and hired 3 engineers").
+ * The word (or comma) that joins `numbers[index]` to the number before it: at
+ * most a few words precede it, only fillers follow it, and no sentence end or
+ * semicolon intervenes. Any other word after it reads as a new statement ("...
+ * and hired 3 engineers").
  */
-function joinsPrevious(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): boolean {
+function joinerBefore(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): string | undefined {
   const rules = hedgeRules(config);
-  if (index === 0 || rules.joiners.size === 0) return false;
+  if (index === 0 || index >= numbers.length || rules.joiners.size === 0) return undefined;
   const gap = text.slice(numbers[index - 1].unitEnd, numbers[index].start);
-  if (rules.endBefore.test(`${gap} `)) return false;
+  if (rules.endBefore.test(`${gap} `)) return undefined;
   const words = gap
     .toLowerCase()
+    .replace(/,/g, " , ")
     .split(/\s+/)
-    .map((word) => word.replace(/^[("'[]+|[,)"'\]:]+$/g, ""))
+    .map((word) => word.replace(/^[("'[]+|[)"'\]:]+$/g, ""))
     .filter(Boolean);
-  const joiner = words.findLastIndex((word) => rules.joiners.has(word));
-  if (joiner < 0 || joiner > config.windowTokens) return false;
-  return words.slice(joiner + 1).every((word) => rules.fillers.has(word));
+  const at = words.findLastIndex((word) => rules.joiners.has(word));
+  if (at < 0 || words.slice(0, at).filter((word) => word !== ",").length > config.windowTokens) return undefined;
+  return words.slice(at + 1).every((word) => rules.fillers.has(word)) ? words[at] : undefined;
+}
+
+/**
+ * True when a hedge before the previous number reaches this one. A comma alone
+ * is a list only between amounts of one unit ("$40K, $20K") or when a joiner
+ * word closes the list further on ("30 people, 40 sites and 5 regions").
+ */
+function joinsPrevious(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): boolean {
+  let joiner = joinerBefore(text, numbers, index, config);
+  if (joiner !== ",") return joiner !== undefined;
+  const { unit } = numbers[index].readings[0];
+  if (unit !== "plain" && unit === numbers[index - 1].readings[0].unit) return true;
+  for (let next = index + 1; joiner === ","; next++) joiner = joinerBefore(text, numbers, next, config);
+  return joiner !== undefined;
 }
 
 function hedgesAround(

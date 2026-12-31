@@ -204,6 +204,7 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
         wideWindowTokens: asCount(h.wideWindowTokens, "qualifiers.json wideWindowTokens"),
         afterWindowTokens: asCount(h.afterWindowTokens, "qualifiers.json afterWindowTokens"),
         ignore: asTexts(h.ignore, "qualifiers.json ignore"),
+        precise: h.precise === undefined ? [] : asTexts(h.precise, "qualifiers.json precise"),
         abbreviations: h.abbreviations === undefined ? [] : asTexts(h.abbreviations, "qualifiers.json abbreviations"),
         ...(coordination === undefined
           ? {}

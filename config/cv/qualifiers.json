@@ -5,8 +5,9 @@
     "afterWindowTokens": 3,
     "ignore": ["over the past", "over the last", "over the next", "over the course", "around the clock"],
     "abbreviations": ["est", "approx", "ca"],
+    "precise": ["exactly", "precisely", "a full", "fully"],
     "coordination": {
-      "joiners": ["and", "or", "plus", "&"],
+      "joiners": ["and", "or", "plus", "&", ","],
       "fillers": ["a", "an", "the", "another", "additional", "further", "extra", "of", "to", "by", "up", "in", "for", "per", "at", "on", "with", "also", "then", "just", "only", "its", "their", "our"]
     },
     "classes": [

@@ -134,8 +134,8 @@ const CANDIDATE_SENTENCE_US = /(?<![\p{L}\p{N}/.])[Uu]s(?![\p{L}\p{N}/]|\.\p{L})
 const COMPANY_SENTENCE = /(?<![\p{L}\p{N}])(?:you|your|yours|yourselves)(?![\p{L}\p{N}])/iu;
 const CANDIDATE_SENTENCE_HINT =
   " A sentence about the candidate may use only the cited facts. If this is the company's detail, give it a sentence of its own that says \"you\" or \"your\" or names the company, and has no \"I\", \"my\", \"we\" or \"our\".";
-/** Characters before a number searched for a duration word such as "over". */
-const DURATION_LOOK_BACK_CHARS = 20;
+/** Characters before a number searched for a word such as "over" or "exactly". */
+const WORD_LOOK_BACK_CHARS = 20;
 const MAX_SUGGESTED_FACTS = 3;
 
 /** Folding would join these to the number: `85²` would read as 852. */
@@ -276,9 +276,13 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const statusTerms = config.qualifiers.status.flatMap((status) => status.terms);
   const abbreviations = [...(config.qualifiers.hedges.abbreviations ?? []), ...(config.terms.abbreviations ?? [])];
 
+  const preciseWords = config.qualifiers.hedges.precise ?? [];
+  const precisePattern =
+    preciseWords.length === 0 ? undefined : compilePattern(`(?:${preciseWords.map(phrasePattern).join("|")})\\s*$`);
   const hedgeWords = new Set(
     config.qualifiers.hedges.classes
       .flatMap((c) => [...c.before, ...(c.wide ?? []), ...c.after])
+      .concat(preciseWords)
       .flatMap((phrase) => phrase.toLowerCase().split(/[^\p{L}]+/u))
   );
 
@@ -517,11 +521,13 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       });
     }
     const classes = config.qualifiers.hedges.classes;
-    for (const hedge of classes.filter((c) => hedgedBy.has(c.id) && !lineHedges.has(c.id))) {
+    const before = text.slice(Math.max(0, number.start - WORD_LOOK_BACK_CHARS), number.start);
+    const precise = precisePattern?.exec(before)?.[0].trim();
+    for (const hedge of classes.filter((c) => hedgedBy.has(c.id) && (precise !== undefined || !lineHedges.has(c.id)))) {
       report(
         "qualifier_dropped",
         place.where,
-        `Fact ${hedgedBy.get(hedge.id)} qualifies "${number.raw}" (as in "${hedge.label}"). Put a qualifier of that kind next to the number.`
+        `Fact ${hedgedBy.get(hedge.id)} qualifies "${number.raw}" (as in "${hedge.label}"). ${precise === undefined ? "" : `Remove "${precise}". `}Put a qualifier of that kind next to the number.`
       );
     }
     // `more than 40` is a different number from the fact's plain `40`.
@@ -536,7 +542,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   }
 
   function isDurationWording(text: string, number: NumberSignal, hedge: HedgeClass): boolean {
-    const before = text.slice(Math.max(0, number.start - DURATION_LOOK_BACK_CHARS), number.start);
+    const before = text.slice(Math.max(0, number.start - WORD_LOOK_BACK_CHARS), number.start);
     return (hedge.durationWords ?? []).some((word) => compilePattern(phrasePattern(word)).test(before));
   }
 
