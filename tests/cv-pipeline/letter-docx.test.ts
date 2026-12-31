@@ -38,7 +38,7 @@ async function headerSizes(buf: Buffer): Promise<string[]> {
 
 describe("buildLetterDocx", () => {
   it("prints header, greeting, paragraphs, closing and signature in order", async () => {
-    assert.deepEqual(docxToText(await buildLetterDocx(LETTER)).split("\n"), [
+    assert.deepEqual((await docxToText(await buildLetterDocx(LETTER))).split("\n"), [
       "Robin Example",
       "Springfield, ST  |  (555) 555-0100  |  robin@example.com",
       "example.com/robin",

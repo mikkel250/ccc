@@ -204,14 +204,14 @@ describe("render and inspect", { skip: binariesMissing }, () => {
     assert.match(text.text, /Robin Example/);
   });
 
-  it("reads the text of a .docx that LibreOffice saved", () => {
+  it("reads the text of a .docx that LibreOffice saved", async () => {
     const dir = mkdtempSync(join(tmpdir(), "render-test-"));
     try {
       writeFileSync(join(dir, "note.txt"), "Robin Example\nHead Gardener\n");
       const profile = `-env:UserInstallation=${pathToFileURL(join(dir, "profile")).href}`;
       const convert = ["--headless", "--infilter=Text (encoded):UTF8", "--convert-to", "docx", "--outdir", dir];
       spawnSync("soffice", [profile, ...convert, join(dir, "note.txt")], { stdio: "ignore" });
-      assert.equal(docxToText(readFileSync(join(dir, "note.docx"))), "Robin Example\nHead Gardener");
+      assert.equal(await docxToText(readFileSync(join(dir, "note.docx"))), "Robin Example\nHead Gardener");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

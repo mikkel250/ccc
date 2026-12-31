@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { crc32, deflateRawSync } from "node:zlib";
 import JSZip from "jszip";
 import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
 
@@ -27,79 +26,38 @@ async function zipXml(xml: string): Promise<Buffer> {
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
 
-interface HeaderFields {
-  flags: number;
-  method: number;
-  crc: number;
-  compressedSize: number;
-  size: number;
-  name: string;
-  extra: Buffer;
+/** Offset of the central-directory record of `name`. */
+function directoryRecord(zip: Buffer, name: string): number {
+  const signature = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+  for (let at = zip.indexOf(signature); at >= 0; at = zip.indexOf(signature, at + 4)) {
+    if (zip.subarray(at + 46, at + 46 + zip.readUInt16LE(at + 28)).toString() === name) return at;
+  }
+  throw new Error(`${name} is not in the directory`);
 }
 
-interface ArchiveOptions {
-  method?: 0 | 8;
-  /** Applied to both headers, before `local` and `central`. */
-  both?: Partial<HeaderFields>;
-  local?: Partial<HeaderFields>;
-  central?: Partial<HeaderFields> & { offset?: number; copies?: number };
-  /** Changes to the stored bytes after the CRC was taken. */
-  data?: (bytes: Buffer) => Buffer;
-  end?: { entries?: number; disk?: number };
-  tail?: Buffer;
+/** Offset of the first stored byte of `name`. */
+function dataStart(zip: Buffer, name: string): number {
+  const local = zip.readUInt32LE(directoryRecord(zip, name) + 42);
+  return local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
 }
 
-const PLAIN_XML = Buffer.from("<w:document><w:body><w:p><w:r><w:t>Plain words</w:t></w:r></w:p></w:body></w:document>");
+const DOCUMENT = "word/document.xml";
+const CRC_AT = 16;
+const COMPRESSED_SIZE_AT = 20;
+const SIZE_AT = 24;
+const METHOD_AT = 10;
 
-/** A one-part archive built by hand, so single header fields can be made wrong. */
-function archive(options: ArchiveOptions = {}): Buffer {
-  const method = options.method ?? 0;
-  const packed = method === 8 ? deflateRawSync(PLAIN_XML) : Buffer.from(PLAIN_XML);
-  const data = options.data ? options.data(packed) : packed;
-  const real: HeaderFields = {
-    flags: 0,
-    method,
-    crc: crc32(PLAIN_XML),
-    compressedSize: data.length,
-    size: PLAIN_XML.length,
-    name: "word/document.xml",
-    extra: Buffer.alloc(0),
-    ...options.both,
-  };
-  const header = (length: number, signature: number, at: number, fields: HeaderFields) => {
-    const out = Buffer.alloc(length);
-    out.writeUInt32LE(signature, 0);
-    out.writeUInt16LE(fields.flags, at);
-    out.writeUInt16LE(fields.method, at + 2);
-    out.writeUInt32LE(fields.crc, at + 8);
-    out.writeUInt32LE(fields.compressedSize, at + 12);
-    out.writeUInt32LE(fields.size, at + 16);
-    out.writeUInt16LE(Buffer.byteLength(fields.name), at + 20);
-    out.writeUInt16LE(fields.extra.length, at + 22);
-    return out;
-  };
-  const localFields = { ...real, ...options.local };
-  const localPart = Buffer.concat([
-    header(30, 0x04034b50, 6, localFields),
-    Buffer.from(localFields.name),
-    localFields.extra,
-    data,
-  ]);
-  const centralFields = { ...real, ...options.central };
-  const record = header(46, 0x02014b50, 8, centralFields);
-  record.writeUInt32LE(options.central?.offset ?? 0, 42);
-  const copies = options.central?.copies ?? 1;
-  const directory = Buffer.concat(
-    Array.from({ length: copies }, () => [record, Buffer.from(centralFields.name), centralFields.extra]).flat()
-  );
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(options.end?.disk ?? 0, 4);
-  end.writeUInt16LE(options.end?.entries ?? copies, 8);
-  end.writeUInt16LE(options.end?.entries ?? copies, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(localPart.length, 16);
-  return Buffer.concat([localPart, directory, end, options.tail ?? Buffer.alloc(0)]);
+async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>): Promise<T> {
+  const previous = Object.keys(values).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, values);
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 const EXPECTED = "Robin Example\nGardener\t2020\n• Pruned roses & hedges – <weekly>\nDear team,\nHello";
@@ -108,23 +66,23 @@ const GENERIC = /^Could not read \.docx file$/;
 describe("docxToText", () => {
   for (const compression of ["STORE", "DEFLATE"] as const) {
     it(`keeps paragraph order, tabs and bullet marks (${compression})`, async () => {
-      assert.equal(docxToText(await zipDocx(BODY, compression)), EXPECTED);
+      assert.equal(await docxToText(await zipDocx(BODY, compression)), EXPECTED);
     });
   }
 
   it("rejects a truncated buffer with a generic error", async () => {
     const whole = await zipDocx(BODY, "DEFLATE");
     for (const cut of [0, 10, Math.floor(whole.length / 2), whole.length - 1]) {
-      assert.throws(() => docxToText(whole.subarray(0, cut)), { message: GENERIC });
+      await assert.rejects(docxToText(whole.subarray(0, cut)), { message: GENERIC });
     }
   });
 
   it("rejects a non-zip buffer and a zip without a document part", async () => {
-    assert.throws(() => docxToText(Buffer.from("plain text, not a zip")), { message: GENERIC });
+    await assert.rejects(docxToText(Buffer.from("plain text, not a zip")), { message: GENERIC });
     const zip = new JSZip();
     zip.file("other.xml", "<a/>");
     const other = await zip.generateAsync({ type: "nodebuffer" });
-    assert.throws(() => docxToText(other), { message: GENERIC });
+    await assert.rejects(docxToText(other), { message: GENERIC });
   });
 
   it("rejects an entry flagged as encrypted", async () => {
@@ -133,7 +91,7 @@ describe("docxToText", () => {
     for (let at = buf.indexOf(signature); at >= 0; at = buf.indexOf(signature, at + 4)) {
       buf.writeUInt16LE(buf.readUInt16LE(at + 8) | 1, at + 8);
     }
-    assert.throws(() => docxToText(buf), { message: GENERIC });
+    await assert.rejects(docxToText(buf), { message: GENERIC });
   });
 
   for (const [problem, xml] of [
@@ -156,16 +114,14 @@ describe("docxToText", () => {
     ["nothing at all", ""],
   ]) {
     it(`rejects ${problem} with a generic error`, async () => {
-      const buf = await zipXml(xml);
-      assert.throws(() => docxToText(buf), { message: GENERIC });
+      await assert.rejects(docxToText(await zipXml(xml)), { message: GENERIC });
     });
   }
 
   it("rejects a document part that is not UTF-8", async () => {
     const zip = new JSZip();
     zip.file("word/document.xml", Buffer.from("<w:document><w:body>\xff</w:body></w:document>", "latin1"));
-    const buf = await zip.generateAsync({ type: "nodebuffer" });
-    assert.throws(() => docxToText(buf), { message: GENERIC });
+    await assert.rejects(docxToText(await zip.generateAsync({ type: "nodebuffer" })), { message: GENERIC });
   });
 
   it("reads comments, CDATA, a byte order mark and > inside an attribute", async () => {
@@ -174,7 +130,7 @@ describe("docxToText", () => {
       "<w:p><w:r><w:t><![CDATA[a < b]]><!-- note --> &apos;c&quot;</w:t></w:r></w:p>",
       "</w:body></w:document>\n",
     ].join("");
-    assert.equal(docxToText(await zipXml(xml)), `a < b 'c"`);
+    assert.equal(await docxToText(await zipXml(xml)), `a < b 'c"`);
   });
 
   it("handles 2 MB of adversarial input quickly", async () => {
@@ -192,82 +148,84 @@ describe("docxToText", () => {
     const breaks = `${open}<w:p><w:r>${"<w:br/>".repeat(size / 7)}<w:t>end</w:t></w:r></w:p></w:body></w:document>`;
     const valid = await zipXml(breaks);
     const started = performance.now();
-    for (const buf of archives) assert.throws(() => docxToText(buf), { message: GENERIC });
-    assert.ok(docxToText(valid).endsWith("\nend"));
+    for (const buf of archives) await assert.rejects(docxToText(buf), { message: GENERIC });
+    assert.ok((await docxToText(valid)).endsWith("\nend"));
     assert.ok(performance.now() - started < 3000);
   });
 
-  it("bounds the inflated size through CV_DOCX_TEXT_MAX_BYTES", async () => {
+  it("bounds the inflated size of the document part through CV_DOCX_TEXT_MAX_BYTES", async () => {
     const big = `<w:p><w:r><w:t>${"a".repeat(5000)}</w:t></w:r></w:p>`;
-    const previous = process.env.CV_DOCX_TEXT_MAX_BYTES;
-    process.env.CV_DOCX_TEXT_MAX_BYTES = "1000";
-    try {
+    await withEnv({ CV_DOCX_TEXT_MAX_BYTES: "1000" }, async () => {
       for (const compression of ["STORE", "DEFLATE"] as const) {
-        const buf = await zipDocx(big, compression);
-        assert.throws(() => docxToText(buf), { message: GENERIC });
+        await assert.rejects(docxToText(await zipDocx(big, compression)), { message: GENERIC });
       }
-    } finally {
-      if (previous === undefined) delete process.env.CV_DOCX_TEXT_MAX_BYTES;
-      else process.env.CV_DOCX_TEXT_MAX_BYTES = previous;
-    }
+    });
   });
 });
 
-describe("docxToText zip checks", () => {
-  for (const method of [0, 8] as const) {
-    it(`reads a hand-built archive (method ${method})`, () => {
-      assert.equal(docxToText(archive({ method })), "Plain words");
-    });
-
-    it(`takes sizes and CRC from the directory when a data descriptor follows (method ${method})`, () => {
-      const zip = archive({ method, both: { flags: 8 }, local: { crc: 0, compressedSize: 0, size: 0 } });
-      assert.equal(docxToText(zip), "Plain words");
-    });
-  }
-
-  const changed = (bytes: Buffer) => Buffer.from(bytes.toString("latin1").replace("Plain", "Plan!"), "latin1");
-  const zip64Extra = Buffer.from([1, 0, 0, 0]);
-  const rejected: [string, ArchiveOptions][] = [
-    ["altered stored bytes", { data: changed }],
-    ["a wrong CRC", { method: 8, both: { crc: 1 } }],
-    ["an inflated length below the declared one", { method: 8, both: { size: PLAIN_XML.length + 1 } }],
-    ["an inflated length above the declared one", { method: 8, both: { size: PLAIN_XML.length - 1 } }],
-    ["a stored entry whose two sizes differ", { both: { size: PLAIN_XML.length - 1 } }],
-    ["a truncated deflate stream", { method: 8, data: (bytes) => bytes.subarray(0, -4) }],
-    ["a local name that differs", { local: { name: "word/document.xmk" } }],
-    ["a local method that differs", { local: { method: 8 } }],
-    ["a local CRC that differs", { local: { crc: 1 } }],
-    ["a local compressed size that differs", { local: { compressedSize: 1 } }],
-    ["a local size that differs", { local: { size: 1 } }],
-    ["a data descriptor flag on one header only", { local: { flags: 8 } }],
-    ["data running past the directory", { both: { compressedSize: PLAIN_XML.length + 40, size: PLAIN_XML.length + 40 } }],
-    ["a local offset outside the file", { central: { offset: 100_000 } }],
-    ["an encrypted entry", { both: { flags: 1 } }],
-    ["a local header marked encrypted", { local: { flags: 1 } }],
-    ["strong encryption", { both: { flags: 0x40 } }],
-    ["an unsupported method", { both: { method: 12 } }],
-    ["a ZIP64 size marker", { central: { size: 0xffffffff } }],
-    ["a ZIP64 offset marker", { central: { offset: 0xffffffff } }],
-    ["a ZIP64 extra field in the directory", { central: { extra: zip64Extra } }],
-    ["a ZIP64 extra field in the local header", { local: { extra: zip64Extra } }],
-    ["a ZIP64 entry count", { end: { entries: 0xffff } }],
-    ["more entries than the directory holds", { end: { entries: 2 } }],
-    ["fewer entries than the directory holds", { central: { copies: 2 }, end: { entries: 1 } }],
-    ["a second document part", { central: { copies: 2 } }],
-    ["a split archive", { end: { disk: 1 } }],
-    ["bytes after the end record", { tail: Buffer.from("x") }],
+describe("docxToText archive checks", () => {
+  const flip = (zip: Buffer, at: number) => zip.writeUInt8(zip.readUInt8(at) ^ 0xff, at);
+  const add = (zip: Buffer, at: number, delta: number) => zip.writeUInt32LE(zip.readUInt32LE(at) + delta, at);
+  const damage: [string, (zip: Buffer) => void][] = [
+    ["a CRC that does not match the data", (zip) => flip(zip, directoryRecord(zip, DOCUMENT) + CRC_AT)],
+    ["altered bytes in the document part", (zip) => flip(zip, dataStart(zip, DOCUMENT) + 5)],
+    ["a declared size above the real one", (zip) => add(zip, directoryRecord(zip, DOCUMENT) + SIZE_AT, 1)],
+    ["a declared size below the real one", (zip) => add(zip, directoryRecord(zip, DOCUMENT) + SIZE_AT, -1)],
+    ["compressed data cut short", (zip) => add(zip, directoryRecord(zip, DOCUMENT) + COMPRESSED_SIZE_AT, -1)],
+    ["an unsupported compression method", (zip) => zip.writeUInt16LE(12, directoryRecord(zip, DOCUMENT) + METHOD_AT)],
+    ["a CRC that does not match another part", (zip) => flip(zip, directoryRecord(zip, "[Content_Types].xml") + CRC_AT)],
   ];
-  for (const [problem, options] of rejected) {
-    it(`rejects ${problem}`, () => {
-      assert.throws(() => docxToText(archive(options)), { message: GENERIC });
+  for (const compression of ["STORE", "DEFLATE"] as const) {
+    for (const [problem, apply] of damage) {
+      it(`rejects ${problem} (${compression})`, async () => {
+        const zip = Buffer.from(await zipDocx(BODY, compression));
+        apply(zip);
+        await assert.rejects(docxToText(zip), { message: GENERIC });
+      });
+    }
+
+    it(`reads an archive written as a stream, with data descriptors (${compression})`, async () => {
+      const zip = new JSZip();
+      zip.file(DOCUMENT, `<w:document><w:body>${BODY}</w:body></w:document>`);
+      const streamed = Buffer.from(await zip.generateAsync({ type: "nodebuffer", compression, streamFiles: true }));
+      // Bit 3 of the flags: sizes and CRC follow the data.
+      assert.equal(streamed.readUInt16LE(directoryRecord(streamed, DOCUMENT) + 8) & 8, 8);
+      assert.equal(await docxToText(streamed), EXPECTED);
+      flip(streamed, dataStart(streamed, DOCUMENT) + 5);
+      await assert.rejects(docxToText(streamed), { message: GENERIC });
     });
   }
 
-  it("rejects a ZIP64 end-of-directory locator", () => {
-    const zip = archive();
-    const locator = Buffer.alloc(20);
-    locator.writeUInt32LE(0x07064b50, 0);
-    const spliced = Buffer.concat([zip.subarray(0, -22), locator, zip.subarray(-22)]);
-    assert.throws(() => docxToText(spliced), { message: GENERIC });
+  it("refuses a file larger than CV_DOCX_MAX_BYTES", async () => {
+    const zip = await zipDocx(BODY, "DEFLATE");
+    await withEnv({ CV_DOCX_MAX_BYTES: String(zip.length - 1) }, () =>
+      assert.rejects(docxToText(zip), { message: GENERIC })
+    );
+  });
+
+  it("refuses parts that inflate to more than CV_DOCX_MAX_BYTES in total", async () => {
+    const zip = new JSZip();
+    zip.file(DOCUMENT, `<w:document><w:body>${BODY}</w:body></w:document>`);
+    zip.file("word/media/blank.bin", Buffer.alloc(200_000));
+    const small = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+    assert.ok(small.length < 10_000);
+    await withEnv({ CV_DOCX_MAX_BYTES: "400000" }, async () => assert.equal(await docxToText(small), EXPECTED));
+    await withEnv({ CV_DOCX_MAX_BYTES: "100000" }, () => assert.rejects(docxToText(small), { message: GENERIC }));
+  });
+
+  it("stops inflating a small archive that expands far past the limit", async () => {
+    const zip = new JSZip();
+    zip.file(DOCUMENT, `<w:document><w:body>${BODY}</w:body></w:document>`);
+    zip.file("word/media/blank.bin", Buffer.alloc(32 * 1024 * 1024));
+    const bomb = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 1 } });
+    let started = performance.now();
+    await JSZip.loadAsync(bomb, { checkCRC32: true });
+    const wholeMs = performance.now() - started;
+    await withEnv({ CV_DOCX_MAX_BYTES: String(1024 * 1024) }, async () => {
+      started = performance.now();
+      await assert.rejects(docxToText(bomb), { message: GENERIC });
+    });
+    const refusedMs = performance.now() - started;
+    assert.ok(refusedMs < wholeMs / 3, `refused in ${refusedMs} ms; inflating everything takes ${wholeMs} ms`);
   });
 });

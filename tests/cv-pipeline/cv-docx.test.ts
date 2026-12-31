@@ -68,7 +68,7 @@ function paragraphWith(xml: string, text: string): string {
 
 describe("buildCvDocx", () => {
   it("prints the CV in order with section headings", async () => {
-    const lines = docxToText(await buildCvDocx(CV)).split("\n");
+    const lines = (await docxToText(await buildCvDocx(CV))).split("\n");
     assert.deepEqual(lines, [
       "Robin Example",
       "Head Gardener",
