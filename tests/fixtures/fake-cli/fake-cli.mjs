@@ -1,21 +1,24 @@
 #!/usr/bin/env node
 /**
- * Stand-in for the `claude`, `pi` and `agent` binaries. Appends one
- * JSON line per invocation to FAKE_CLI_RECORD and prints the canned output
- * picked by FAKE_CLI_SCENARIO. The tool is recognised from argv.
+ * Stand-in for the `claude`, `pi` and `agent` binaries. It is started through
+ * a launcher written by tests/helpers/fake-cli.ts, which names a control file
+ * in FAKE_CLI_CONTROL: `{ record, scenario, leak }`. The fake appends one JSON
+ * line per invocation to `record` and prints the canned output picked by
+ * `scenario`. The tool is recognised from argv.
  *
- * FAKE_CLI_LEAK=1 makes every model run repeat the whole prompt on stderr
- * (also shaped like flag errors) and inside whatever it prints on stdout, so
- * tests can prove none of it leaves the provider.
+ * `leak: true` makes every model run repeat the whole prompt on stderr (also
+ * shaped like flag errors) and inside whatever it prints on stdout, so tests
+ * can prove none of it leaves the provider.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, readdirSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
-const scenario = process.env.FAKE_CLI_SCENARIO ?? "success";
+const control = JSON.parse(readFileSync(process.env.FAKE_CLI_CONTROL, "utf8"));
+const scenario = control.scenario ?? "success";
 
 function record(entry) {
-  appendFileSync(process.env.FAKE_CLI_RECORD, `${JSON.stringify(entry)}\n`);
+  appendFileSync(control.record, `${JSON.stringify(entry)}\n`);
 }
 
 function detectTool() {
@@ -28,7 +31,7 @@ function detectTool() {
 const tool = detectTool();
 const isAuthCheck = argv[0] === "auth";
 
-/** The prompt, when FAKE_CLI_LEAK is on and this is a model run. */
+/** The prompt, when the control file says `leak` and this is a model run. */
 let leak = "";
 
 function leakedStderr() {
@@ -298,7 +301,7 @@ function cursor() {
 
 function run(prompt) {
   if (isAuthCheck) return authCheck();
-  if (process.env.FAKE_CLI_LEAK === "1") leak = prompt;
+  if (control.leak) leak = prompt;
   switch (scenario) {
     case "hang":
     case "hang_ignore_term":
@@ -367,11 +370,14 @@ process.stdin.on("end", () => {
   const prompt = Buffer.concat(chunks).toString("utf8");
   record({
     argv,
-    envKeys: Object.keys(process.env),
+    // The launcher's own two variables are not part of what the provider passed.
+    envKeys: Object.keys(process.env).filter((key) => !key.startsWith("FAKE_CLI_")),
     cwd: process.cwd(),
     cwdEntries: readdirSync(process.cwd()),
     stdin: prompt,
     pid: process.pid,
+    bin: process.env.FAKE_CLI_BIN,
+    home: process.env.HOME,
   });
   run(prompt);
 });

@@ -3,15 +3,11 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
-  readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -33,31 +29,34 @@ import {
   type ChatOptions,
 } from "../app/api/lib/llm";
 import { getTailorModel } from "../lib/env";
+import {
+  invocations,
+  isAlive,
+  loginChecks,
+  modelRuns,
+  records,
+  setLeak,
+  setScenario,
+  setUpFakeCli,
+  tearDownFakeCli,
+  untilRecorded,
+  type FakeCliInvocation,
+} from "./helpers/fake-cli";
 
-const FAKE_CLI = path.join(__dirname, "fixtures", "fake-cli", "fake-cli.mjs");
 const DEFAULT_FIXED_PROMPT =
   "Follow the instructions in the <system> block of the input and reply with the requested output only.";
 const SYSTEM = "PRIVATE_SYSTEM prompt";
 const USER = "PRIVATE_USER asks about quota";
 const MESSAGES = [{ role: "user" as const, content: USER }];
 
-interface Invocation {
-  argv: string[];
-  envKeys: string[];
-  cwd: string;
-  cwdEntries: string[];
-  stdin: string;
-  pid: number;
-}
-
 let originalEnv: NodeJS.ProcessEnv;
 let workDir: string;
-let recordFile: string;
+/** Launcher for the fake CLI; see tests/helpers/fake-cli.ts. */
+let fakeBin: string;
 
 beforeEach(() => {
   originalEnv = { ...process.env };
-  workDir = mkdtempSync(path.join(tmpdir(), "cli-provider-test-"));
-  recordFile = path.join(workDir, "record.jsonl");
+  ({ workDir, bin: fakeBin } = setUpFakeCli());
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("CLI_")) delete process.env[key];
   }
@@ -65,52 +64,26 @@ beforeEach(() => {
   delete process.env.RAILWAY_ENVIRONMENT;
   Object.assign(process.env, {
     CLI_PROVIDERS_ENABLED: "true",
-    CLI_CLAUDE_BIN: FAKE_CLI,
-    CLI_PI_BIN: FAKE_CLI,
-    CLI_CURSOR_BIN: FAKE_CLI,
-    CLI_ENV_PASSTHROUGH: "FAKE_CLI_RECORD,FAKE_CLI_SCENARIO,FAKE_CLI_LEAK",
+    CLI_CLAUDE_BIN: fakeBin,
+    CLI_PI_BIN: fakeBin,
+    CLI_CURSOR_BIN: fakeBin,
     CLI_AUTH_CHECK_TTL_MS: "0",
-    FAKE_CLI_RECORD: recordFile,
-    FAKE_CLI_SCENARIO: "success",
   });
 });
 
 afterEach(() => {
-  rmSync(workDir, { recursive: true, force: true });
+  tearDownFakeCli();
   for (const key of Object.keys(process.env)) {
     if (!(key in originalEnv)) delete process.env[key];
   }
   Object.assign(process.env, originalEnv);
 });
 
-function records(): Array<Record<string, unknown>> {
-  if (!existsSync(recordFile)) return [];
-  return readFileSync(recordFile, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-}
-
-function invocations(): Invocation[] {
-  return records().filter((r) => "argv" in r) as unknown as Invocation[];
-}
-
 /** The last invocation that was a model run rather than a login check. */
-function modelRun(): Invocation {
-  const run = invocations()
-    .filter((i) => i.argv[0] !== "auth")
-    .at(-1);
+function modelRun(): FakeCliInvocation {
+  const run = modelRuns().at(-1);
   assert.ok(run, "expected a model run");
   return run;
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -131,10 +104,8 @@ function grandchildPid(): number {
   return pid as number;
 }
 
-async function untilReady(): Promise<void> {
-  while (!records().some((r) => r.ready)) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
+function untilReady(): Promise<void> {
+  return untilRecorded("ready");
 }
 
 function run(model: string, options: ChatOptions = {}) {
@@ -195,7 +166,7 @@ describe("cli provider routing", () => {
 
   it("refuses the direct Codex CLI before anything is spawned", async () => {
     // A codex binary on PATH must not be reachable through any spelling.
-    process.env.CLI_CODEX_BIN = FAKE_CLI;
+    process.env.CLI_CODEX_BIN = fakeBin;
     for (const model of ["cli/codex/gpt-y", "cli/codex/openai/gpt-y"]) {
       const error = await assertFailure(run(model), "config");
       assert.equal(
@@ -378,7 +349,7 @@ describe("cli provider isolation", () => {
   });
 
   it("removes the temp directory after a failed run", async () => {
-    process.env.FAKE_CLI_SCENARIO = "bad_json";
+    setScenario("bad_json");
     await assertFailure(run(MODELS.claude), "bad_output");
     for (const invocation of invocations()) {
       assert.equal(existsSync(invocation.cwd), false);
@@ -397,12 +368,7 @@ describe("cli provider isolation", () => {
     for (const key of denied) process.env[key] = "secret";
     process.env.UNLISTED_VARIABLE = "x";
     process.env.LISTED_VARIABLE = "x";
-    process.env.CLI_ENV_PASSTHROUGH = [
-      "FAKE_CLI_RECORD",
-      " FAKE_CLI_SCENARIO ",
-      "LISTED_VARIABLE",
-      ...denied,
-    ].join(",");
+    process.env.CLI_ENV_PASSTHROUGH = [" LISTED_VARIABLE ", ...denied].join(",");
 
     await run(MODELS.claude);
     await run(MODELS.pi);
@@ -417,8 +383,6 @@ describe("cli provider isolation", () => {
       "LC_ALL",
       "TMPDIR",
       "TERM",
-      "FAKE_CLI_RECORD",
-      "FAKE_CLI_SCENARIO",
       "LISTED_VARIABLE",
       // Added to every process by macOS itself.
       "__CF_USER_TEXT_ENCODING",
@@ -463,7 +427,7 @@ describe("cli provider temp directory cleanup", () => {
 
   for (const scenario of ["failed", "bad_json", "exit_nonzero_success", "api_key_login"]) {
     it(`removes it after a failure (${scenario})`, async () => {
-      process.env.FAKE_CLI_SCENARIO = scenario;
+      setScenario(scenario);
       await failureOf(run(MODELS.claude));
       assert.ok(invocations().length > 0);
       assertNothingLeft();
@@ -471,13 +435,13 @@ describe("cli provider temp directory cleanup", () => {
   }
 
   it("removes it after a timeout", { timeout: 10_000 }, async () => {
-    process.env.FAKE_CLI_SCENARIO = "hang_ignore_term";
+    setScenario("hang_ignore_term");
     await assertFailure(run(MODELS.pi), "timeout");
     assertNothingLeft();
   });
 
   it("removes it after an abort", { timeout: 10_000 }, async () => {
-    process.env.FAKE_CLI_SCENARIO = "hang";
+    setScenario("hang");
     const controller = new AbortController();
     const pending = run(MODELS.pi, { signal: controller.signal });
     await untilReady();
@@ -537,19 +501,19 @@ describe("cli provider guard", () => {
 describe("cli provider login check", () => {
   for (const scenario of ["logged_out", "api_key_login"]) {
     it(`refuses claude when ${scenario}`, async () => {
-      process.env.FAKE_CLI_SCENARIO = scenario;
+      setScenario(scenario);
       await assertFailure(run(MODELS.claude), "auth");
       assert.equal(invocations().length, 1, "model must not run");
     });
   }
 
   it("refuses claude when the status is not JSON", async () => {
-    process.env.FAKE_CLI_SCENARIO = "auth_garbage";
+    setScenario("auth_garbage");
     await assertFailure(run(MODELS.claude), "auth");
   });
 
   it("refuses claude when the status command fails, whatever it printed", async () => {
-    process.env.FAKE_CLI_SCENARIO = "auth_exit_nonzero";
+    setScenario("auth_exit_nonzero");
     await assertFailure(run(MODELS.claude), "auth");
     assert.equal(invocations().length, 1, "model must not run");
   });
@@ -563,16 +527,8 @@ describe("cli provider login check", () => {
   function cachedLogin(): void {
     process.env.CLI_AUTH_CHECK_TTL_MS = "60000";
     const bin = path.join(workDir, "claude");
-    symlinkSync(FAKE_CLI, bin);
+    symlinkSync(fakeBin, bin);
     process.env.CLI_CLAUDE_BIN = bin;
-  }
-
-  function loginChecks(): Invocation[] {
-    return invocations().filter((i) => i.argv[0] === "auth");
-  }
-
-  function modelRuns(): Invocation[] {
-    return invocations().filter((i) => i.argv[0] !== "auth");
   }
 
   it("caches a passing check for CLI_AUTH_CHECK_TTL_MS", async () => {
@@ -584,7 +540,7 @@ describe("cli provider login check", () => {
 
   it("shares one check between concurrent first calls", async () => {
     cachedLogin();
-    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    setScenario("auth_slow");
     const replies = await Promise.all([
       run(MODELS.claude),
       run(MODELS.claude),
@@ -600,7 +556,7 @@ describe("cli provider login check", () => {
 
   it("fails every caller of a shared check that fails, and caches nothing", async () => {
     cachedLogin();
-    process.env.FAKE_CLI_SCENARIO = "api_key_login";
+    setScenario("api_key_login");
     const outcomes = await Promise.allSettled([
       run(MODELS.claude),
       run(MODELS.claude),
@@ -612,7 +568,7 @@ describe("cli provider login check", () => {
     assert.equal(loginChecks().length, 1);
     assert.equal(modelRuns().length, 0);
 
-    process.env.FAKE_CLI_SCENARIO = "success";
+    setScenario("success");
     await run(MODELS.claude);
     assert.equal(loginChecks().length, 2, "the failed check was not reused");
   });
@@ -620,17 +576,17 @@ describe("cli provider login check", () => {
   it("checks again after a model run is rejected for auth", async () => {
     cachedLogin();
     await run(MODELS.claude);
-    process.env.FAKE_CLI_SCENARIO = "api_401";
+    setScenario("api_401");
     await assertFailure(run(MODELS.claude), "auth");
     assert.equal(loginChecks().length, 1, "the pass was still cached here");
-    process.env.FAKE_CLI_SCENARIO = "success";
+    setScenario("success");
     await run(MODELS.claude);
     assert.equal(loginChecks().length, 2);
   });
 
   it("does not fail a caller because the caller that started the check aborted", { timeout: 10_000 }, async () => {
     cachedLogin();
-    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    setScenario("auth_slow");
     const controller = new AbortController();
     const starter = run(MODELS.claude, { signal: controller.signal });
     const waiter = run(MODELS.claude);
@@ -643,7 +599,7 @@ describe("cli provider login check", () => {
 
   it("lets a waiting caller abort without stopping the shared check", { timeout: 10_000 }, async () => {
     cachedLogin();
-    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    setScenario("auth_slow");
     const controller = new AbortController();
     const starter = run(MODELS.claude);
     const waiter = run(MODELS.claude, { signal: controller.signal });
@@ -715,7 +671,7 @@ describe("cli provider output", () => {
 describe("cli provider errors", () => {
   for (const [tool, model] of Object.entries(MODELS)) {
     it(`classifies a ${tool} usage limit`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "usage_limit";
+      setScenario("usage_limit");
       // The claude login check succeeds in this scenario.
       const error = await assertFailure(run(model), "usage_limit");
       assert.equal(isCliUsageLimitError(error), true);
@@ -723,13 +679,13 @@ describe("cli provider errors", () => {
     });
 
     it(`classifies a ${tool} structured failure without repeating its text`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "failed";
+      setScenario("failed");
       const error = await assertFailure(run(model), "failed");
       assert.equal(isCliUsageLimitError(error), false);
     });
 
     it(`classifies unparseable ${tool} output`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "bad_json";
+      setScenario("bad_json");
       await assertFailure(run(model), "bad_output");
     });
 
@@ -741,26 +697,26 @@ describe("cli provider errors", () => {
 
   for (const [tool, model] of Object.entries(MODELS)) {
     it(`does not return ${tool} text from a run that exited nonzero`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "exit_nonzero_success";
+      setScenario("exit_nonzero_success");
       const error = await assertFailure(run(model), "failed");
       assert.match(error.message, /exit 1/);
     });
 
     it(`does not return ${tool} text from a run that was killed`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "killed_after_output";
+      setScenario("killed_after_output");
       const error = await assertFailure(run(model), "failed");
       assert.match(error.message, /signal SIGKILL/);
     });
 
     it(`rejects truncated ${tool} output`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "truncated";
+      setScenario("truncated");
       await assertFailure(run(model), "bad_output");
     });
   }
 
   for (const tool of ["claude", "cursor"] as const) {
     it(`rejects a ${tool} result that is not a string`, async () => {
-      process.env.FAKE_CLI_SCENARIO = "result_not_string";
+      setScenario("result_not_string");
       await assertFailure(run(MODELS[tool]), "bad_output");
     });
   }
@@ -774,48 +730,48 @@ describe("cli provider errors", () => {
     ["success_then_error", "failed"],
   ] as const) {
     it(`never returns an earlier pi message when the stream is ${scenario}`, async () => {
-      process.env.FAKE_CLI_SCENARIO = scenario;
+      setScenario(scenario);
       await assertFailure(run(MODELS.pi), kind);
     });
   }
 
   it("accepts a pi run that failed, retried and then completed", async () => {
-    process.env.FAKE_CLI_SCENARIO = "retry_then_success";
+    setScenario("retry_then_success");
     assert.equal((await run(MODELS.pi)).content, "pi says hi");
   });
 
   it("classifies a usage limit ahead of the timeout that followed it", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
-    process.env.FAKE_CLI_SCENARIO = "hang_after_limit";
+    setScenario("hang_after_limit");
     await assertFailure(run(MODELS.pi), "usage_limit");
     assert.equal(isAlive(modelRun().pid), false);
   });
 
   it("classifies a claude 401 as auth", async () => {
-    process.env.FAKE_CLI_SCENARIO = "api_401";
+    setScenario("api_401");
     await assertFailure(run(MODELS.claude), "auth");
   });
 
   it("classifies an empty reply and a truncated reply as bad_output", async () => {
-    process.env.FAKE_CLI_SCENARIO = "empty";
+    setScenario("empty");
     await assertFailure(run(MODELS.claude), "bad_output");
-    process.env.FAKE_CLI_SCENARIO = "length";
+    setScenario("length");
     await assertFailure(run(MODELS.pi), "bad_output");
   });
 
   it("does not read a usage limit out of an echoed prompt", async () => {
-    process.env.FAKE_CLI_SCENARIO = "crash_after_echo";
+    setScenario("crash_after_echo");
     await assertFailure(run(MODELS.pi), "failed");
   });
 
   it("classifies a plain-text usage limit", async () => {
-    process.env.FAKE_CLI_SCENARIO = "plain_text_limit";
+    setScenario("plain_text_limit");
     await assertFailure(run(MODELS.cursor), "usage_limit");
   });
 
   it("takes usage-limit patterns from CLI_USAGE_LIMIT_PATTERNS", async () => {
-    process.env.FAKE_CLI_SCENARIO = "custom_limit";
+    setScenario("custom_limit");
     await assertFailure(run(MODELS.pi), "failed");
     process.env.CLI_USAGE_LIMIT_PATTERNS = "nothing, ration .* exhausted|ration exhausted";
     await assertFailure(run(MODELS.pi), "usage_limit");
@@ -825,7 +781,7 @@ describe("cli provider errors", () => {
     it(`refuses invalid CLI_USAGE_LIMIT_PATTERNS ${JSON.stringify(patterns)} before anything is spawned`, async () => {
       process.env.CLI_USAGE_LIMIT_PATTERNS = patterns;
       for (const scenario of ["success", "failed"]) {
-        process.env.FAKE_CLI_SCENARIO = scenario;
+        setScenario(scenario);
         const error = await assertFailure(run(MODELS.pi), "config");
         assert.equal(
           error.message,
@@ -845,7 +801,7 @@ describe("cli provider errors", () => {
   ]) {
     it(`treats "${phrase}" as a usage limit by default`, async () => {
       process.env.CLI_USAGE_LIMIT_PATTERNS = "";
-      process.env.FAKE_CLI_SCENARIO = "custom_limit";
+      setScenario("custom_limit");
       const bin = path.join(workDir, "phrase.sh");
       writeFileSync(bin, `#!/bin/sh\necho 'Error: ${phrase}' >&2\nexit 1\n`, {
         mode: 0o755,
@@ -856,14 +812,14 @@ describe("cli provider errors", () => {
   }
 
   it("describes a flag error without repeating the CLI's words", async () => {
-    process.env.FAKE_CLI_SCENARIO = "flag_error";
+    setScenario("flag_error");
     const error = await assertFailure(run(MODELS.pi), "failed");
     assert.match(error.message, /rejected a command-line option/);
     assert.doesNotMatch(error.message, /nope/);
   });
 
   it("never copies other stderr into the message", async () => {
-    process.env.FAKE_CLI_SCENARIO = "stderr_content";
+    setScenario("stderr_content");
     const error = await assertFailure(
       callCli([{ role: "user", content: "PRIVATE_DRAFT" }], SYSTEM, {
         model: MODELS.cursor,
@@ -946,14 +902,14 @@ describe("cli provider keeps prompt text out of errors and logs", () => {
   ];
 
   beforeEach(() => {
-    process.env.FAKE_CLI_LEAK = "1";
+    setLeak(true);
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
   });
 
   for (const [tool, scenario] of FAILURE_MODES) {
     it(`${tool} ${scenario}: echoed prompt text stays inside the provider`, { timeout: 10_000 }, async () => {
-      process.env.FAKE_CLI_SCENARIO = scenario;
+      setScenario(scenario);
       const direct = await capture(() =>
         callCli(LEAK_MESSAGES, LEAK_SYSTEM, { model: MODELS[tool] })
       );
@@ -985,7 +941,7 @@ describe("cli provider timeout and abort", () => {
   }
 
   async function assertKilled(scenario: string): Promise<void> {
-    process.env.FAKE_CLI_SCENARIO = scenario;
+    setScenario(scenario);
     await assertFailure(run(MODELS.pi), "timeout");
     const { pid, cwd } = modelRun();
     assert.equal(signals().length, 1, "SIGTERM is sent first");
@@ -1012,7 +968,7 @@ describe("cli provider timeout and abort", () => {
 
     it(`kills the CLI's own child on abort (${scenario})`, { timeout: 10_000 }, async () => {
       process.env.CLI_TIMEOUT_MS = "8000";
-      process.env.FAKE_CLI_SCENARIO = scenario;
+      setScenario(scenario);
       const controller = new AbortController();
       const pending = run(MODELS.pi, { signal: controller.signal });
       await untilReady();
@@ -1027,7 +983,7 @@ describe("cli provider timeout and abort", () => {
 
   it("kills the run when the caller aborts", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "8000";
-    process.env.FAKE_CLI_SCENARIO = "hang";
+    setScenario("hang");
     const controller = new AbortController();
     const pending = run(MODELS.pi, { signal: controller.signal });
     await untilReady();
@@ -1048,7 +1004,7 @@ describe("cli provider timeout and abort", () => {
   }
 
   it("does not start the model run when aborted during the login check", { timeout: 10_000 }, async () => {
-    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    setScenario("auth_slow");
     const controller = new AbortController();
     const pending = run(MODELS.claude, { signal: controller.signal });
     await untilReady();
@@ -1095,7 +1051,7 @@ describe("chat() with a cli model", () => {
   it("surfaces the cli timeout kind", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
-    process.env.FAKE_CLI_SCENARIO = "hang_ignore_term";
+    setScenario("hang_ignore_term");
     await assertFailure(
       chat(MESSAGES, SYSTEM, { model: MODELS.pi }),
       "timeout"
