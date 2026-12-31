@@ -419,12 +419,15 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return (position) => spans.some((span) => position >= span.start && position < span.end);
   }
 
+  /** Reports the absolutes no fact states. Returns the spans whose numbers need no further check. */
   function checkAbsolutes(where: string, text: string, facts: Fact[]): Span[] {
-    const unsupported = absoluteClaims(text).filter((claim) => !facts.some((fact) => signalsOf(fact).absolutes.has(claim.key)));
+    const claims = absoluteClaims(text);
+    const unsupported = claims.filter((claim) => !facts.some((fact) => signalsOf(fact).absolutes.has(claim.key)));
     for (const claim of unsupported) {
       report("absolute_unsupported", where, `"${claim.quote}" is an absolute that no cited fact states. Say only what the fact says.`);
     }
-    return unsupported;
+    // `zero errors` from a fact's `no errors` is settled here too; its zero is not looked up as a number.
+    return claims.filter((claim) => unsupported.includes(claim) || /^(?:zero|0)\b/i.test(claim.quote));
   }
 
   /** The number as written, with its period: `$120K a month`. */
@@ -435,10 +438,10 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const isInside = (number: NumberSignal, spans: Span[]) =>
     spans.some((span) => number.start < span.end && number.end > span.start);
 
-  function checkNumbers(place: Place, text: string, facts: Fact[], flagged: Span[], outsideAllowed: OutsideAllowed): void {
+  function checkNumbers(place: Place, text: string, facts: Fact[], settled: Span[], outsideAllowed: OutsideAllowed): void {
     const numbers = extractNumbers(text);
-    // `zero downtime` is already reported as an absolute; a number in the company's name belongs to the name.
-    const skip = [...flagged, ...nameSpans(text, place.requestNames)];
+    // `zero downtime` is already checked as an absolute; a number in the company's name belongs to the name.
+    const skip = [...settled, ...nameSpans(text, place.requestNames)];
     const factsCountOrdinals = facts.some((fact) =>
       signalsOf(fact).numbers.some((n) => n.readings[0].unit === "ordinal" && !n.wordOrdinal)
     );
@@ -628,6 +631,13 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
           `Fact ${id} is longer than the check reads (${limits.maxTextChars} characters, CV_CHECK_MAX_TEXT_CHARS), so it supports nothing here. Shorten the fact or raise the limit.`
         );
         continue;
+      }
+      if (fact.section !== undefined && !isReadable(fact.section)) {
+        report(
+          "structure",
+          place.where,
+          `The section heading of fact ${id} is longer than the check reads (${limits.maxTextChars} characters, CV_CHECK_MAX_TEXT_CHARS), so a status such as "proof of concept" could be missed. Shorten the heading or raise the limit.`
+        );
       }
       const unreadable = unreadableCharacters(fact);
       if (unreadable.length > 0) {

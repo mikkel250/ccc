@@ -419,6 +419,17 @@ describe("checkDraft: terms", () => {
   catches("term_untraced", "bullet", "docker images for the booking service.", ["e1.b0"]);
   catches("term_untraced", "bullet", "Kept zendesk queues short for the booking service.", ["e1.b0"]);
   passes("side", "Weather alerts for hikers, built with typescript and docker.", ["p0.b0"]);
+  // A hyphen inside a tool or job-description name does not hide it.
+  catches("term_untraced", "bullet", "Ran the service on terra-form.", ["e1.b0"]);
+  catches("term_untraced", "bullet", "Ran the service on Terra-Form scripts.", ["e1.b0"]);
+  catches("term_untraced", "bullet", "Ran the service on ku-ber-netes.", ["e1.b0"]);
+  passes("side", "Weather alerts for hikers, built with type-script.", ["p0.b0"]);
+  passes("project", "Rebuilt the portal in Node-js and re-act.", ["e0.s1.b0"]);
+  passes("bullet", "Led a well-run, three-engineer team on a front-end for bookings.", ["e1.b0"]);
+  it("joins hyphens for names only the job description has", () => {
+    const jobDescription = `${JOB}\nWe use Quillboard daily.`;
+    assert.deepEqual(codesAt("bullet", "Ran bookings on quill-board.", ["e1.b0"], { jobDescription }), ["term_untraced"]);
+  });
 
   it("reports a multi-word name once and points at the fact that has it", () => {
     const issues = check(draftWith("letter", "I rebuilt a portal on AWS Lambda.", ["e0.s1.b0"]));
@@ -663,6 +674,26 @@ describe("checkDraft: absolutes", () => {
   catches("absolute_unsupported", "bullet", "Kept flawless records.", ["e1.b0"]);
   passes("project", "Moved carrier records with zero-downtime steps.", ["e0.s1.b1"]);
 
+  for (const claim of [
+    "no service interruptions", "zero service interruptions", "no unplanned outages", "without any customer complaints",
+    "no data loss", "no losses", "without interruption", "no failures", "zero known regressions", "no production incidents",
+    "0 outages", "no error",
+  ]) {
+    catches("absolute_unsupported", "bullet", `Ran the booking service with ${claim}.`, ["e1.b0"]);
+  }
+  passes("project", "Moved carrier records with no downtime.", ["e0.s1.b1"]);
+  passes("project", "Moved carrier records without interruption.", ["e0.s1.b1"]);
+  passes("project", "Moved carrier records with zero service interruptions.", ["e0.s1.b1"]);
+  catches("absolute_unsupported", "project", "Moved carrier records with no data loss.", ["e0.s1.b1"]);
+  it("reads no and zero before the same noun as one claim", () => {
+    const none = packWithFacts({ "e1.b0": "Ran the booking service with no errors or complaints." });
+    assert.deepEqual(codesAt("bullet", "Ran the booking service with zero errors.", ["e1.b0"], {}, none), []);
+    assert.deepEqual(codesAt("bullet", "Ran the booking service with no complaints.", ["e1.b0"], {}, none), []);
+    assert.deepEqual(codesAt("bullet", "Ran the booking service with no defects.", ["e1.b0"], {}, none), ["absolute_unsupported"]);
+    const errors = packWithFacts({ "e1.b0": "Ran the booking service with no errors." });
+    assert.deepEqual(codesAt("bullet", "Ran bookings with no errors or complaints.", ["e1.b0"], {}, errors), ["absolute_unsupported"]);
+  });
+
   it("reports zero downtime once, not also as an untraced number", () => {
     const codes = codesAt("bullet", "Ran the booking service with zero downtime.", ["e1.b0"]);
     assert.deepEqual(codes, ["absolute_unsupported"]);
@@ -799,6 +830,15 @@ describe("checkDraft: limits", () => {
     const codes = codesAt("bullet", "Led three engineers for 85 clinics.", ["e1.b0"], limited({ maxTextChars: 60 }));
     assert.ok(codes.includes("structure"), `${codes}`);
     assert.ok(codes.includes("number_untraced"), `${codes}`);
+  });
+
+  it("reports a cited fact whose section heading is too long to read", () => {
+    const long = packWith((p) => { p.facts["e1.b0"].section = `${"Background ".repeat(40)}proof of concept`; });
+    const issues = check(draftWith("bullet", "Led three engineers.", ["e1.b0"]), limited({ maxTextChars: 300 }), {}, long);
+    const issue = issues.find((i) => i.where === "cv.e1.b0");
+    assert.equal(issue?.code, "structure");
+    assert.match(issue?.message ?? "", /heading.*CV_CHECK_MAX_TEXT_CHARS/);
+    assert.doesNotMatch(issue?.message ?? "", /Background/);
   });
 
   it("reports a job description longer than the limit and takes nothing from it", () => {

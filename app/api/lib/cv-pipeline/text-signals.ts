@@ -1095,6 +1095,38 @@ function knownToolTokens(text: string, tokens: Token[], rules: TermRules): Set<n
   return found;
 }
 
+/** Most hyphen-joined parts read as one name. */
+const MAX_JOINED_PARTS = 12;
+
+/**
+ * Names written with hyphens inside them (`terra-form`, `quill-board`), as one
+ * term each, by the position of their first token. `isName` decides on the
+ * parts run together.
+ */
+function hyphenJoinedNames(text: string, tokens: Token[], isName: (joined: Token) => boolean): Map<number, { token: Token; last: number }> {
+  const found = new Map<number, { token: Token; last: number }>();
+  const joinsNext = (i: number) => i + 1 < tokens.length && text.slice(tokens[i].end, tokens[i + 1].start) === "-";
+  for (let first = 0; first < tokens.length; first++) {
+    let end = first;
+    while (joinsNext(end) && end - first + 1 < MAX_JOINED_PARTS) end += 1;
+    for (let last = end; last > first; last--) {
+      const token: Token = {
+        ...tokens[first],
+        text: text.slice(tokens[first].start, tokens[last].end),
+        key: tokens.slice(first, last + 1).map((part) => part.key).join(""),
+        end: tokens[last].end,
+        strong: true,
+        numeric: false,
+      };
+      if (!isName(token)) continue;
+      found.set(first, { token, last });
+      first = last;
+      break;
+    }
+  }
+  return found;
+}
+
 function toTerm({ text, key, index, start, end, strong }: Token): Term {
   return { text, key, index, start, end, strong };
 }
@@ -1113,9 +1145,19 @@ export function extractTerms(text: string, rules: TermRules, options: TermOption
   const exempt = new Set(rules.exempt.map(termKey));
   const canonical = aliasLookup(rules.aliases);
   const tokens = tokenise(text);
-  const tools = knownToolTokens(normaliseText(text), tokens, rules);
+  const normalised = normaliseText(text);
+  const tools = knownToolTokens(normalised, tokens, rules);
+  const { single, capitalisedOnly } = toolIndex(rules);
+  const joined = hyphenJoinedNames(normalised, tokens, ({ key, capitalised }) =>
+    !exempt.has(key) &&
+    ((single.has(key) && (capitalised || !capitalisedOnly.has(key))) || hasKey(options.watch, canonical(key)))
+  );
+  const inJoined = new Set([...joined].flatMap(([first, { last }]) => tokens.slice(first, last + 1)));
   return tokens
+    .map((token, i) => joined.get(i)?.token ?? token)
     .filter((token, i) => {
+      if (joined.has(i)) return true;
+      if (inJoined.has(token)) return false;
       if (token.numeric || exempt.has(token.key)) return false;
       if (tools.has(i)) return true;
       if (token.strong || (token.capitalised && (!token.initial || options.includeInitial))) return true;
