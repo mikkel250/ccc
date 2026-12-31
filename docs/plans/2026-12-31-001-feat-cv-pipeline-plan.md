@@ -40,10 +40,12 @@ All new pipeline code lives in `app/api/lib/cv-pipeline/`; tests in `tests/cv-pi
 | `cv-pipeline/text-signals.ts` | number, year, term and qualifier extraction | U2 |
 | `cv-pipeline/check.ts` | `checkDraft(draft, plan, pack, ctx): Issue[]` | U2 |
 | `cv-pipeline/role-kinds.ts` | `loadRoleKinds(dir)` | U2 |
-| `cv-pipeline/docx-text.ts` | `docxToText(buffer)` | U3 |
+| `cv-pipeline/docx-text.ts` | `docxToText(buffer)` (async; reads the archive with `jszip`) | U3 |
+| `cv-pipeline/strict-xml.ts` | `readStrictXml(xml, handlers, options)`: `saxes` with every error fatal | U3 |
+| `cv-pipeline/printable.ts` | `PrintableCv`, `PrintableLetter`, `toPrintableText(doc)` (the printable guard) | U3 |
 | `cv-pipeline/cv-docx.ts` | `buildCvDocx(doc)` | U3 |
 | `cv-pipeline/letter-docx.ts` | `buildLetterDocx(doc)` | U3 |
-| `cv-pipeline/render.ts` | `renderPdf(docx)`, `inspectPdf(pdf)` | U3 |
+| `cv-pipeline/render.ts` | `renderPdf(docx)`, `pdfToText(pdf)`, `inspectPdf(pdf)`, `findOrphans(bboxXml, maxChars)` | U3 |
 | `cv-pipeline/prompts.ts` | system and user prompt builders per step | U4 (parent session) |
 | `cv-pipeline/assemble.ts` | draft + pack -> printable document, ids stripped | U4 |
 | `cv-pipeline/step-runner.ts` | model chain with fallback and telemetry | U4 |
@@ -129,13 +131,17 @@ Requirements:
 
 ### U3: documents and rendering (worker, mid tier)
 
-1. `docxToText(buffer): string`: paragraphs in order, tabs kept, bullets marked. Use the `jszip` already installed with `docx`; no new dependency.
+1. `docxToText(buffer): Promise<string>`: paragraphs in order, tabs kept, bullets marked. One generic error for any input that is not a readable `.docx`.
+   - Archive: `jszip` (a direct dependency at the version `docx` already installs), loaded with `checkCRC32: true`, so every entry is checked against the CRC and size in the central directory. Local headers and data descriptors are not consulted. There is no hand-written ZIP code.
+   - Limits: the file may not exceed `CV_DOCX_MAX_BYTES`; a measuring pass stops as soon as the parts together inflate past the same limit, before the CRC check inflates them in full; `word/document.xml` is streamed against `CV_DOCX_TEXT_MAX_BYTES`.
+   - XML: `saxes` (direct dependency) through `strict-xml.ts`, which `render.ts` also uses. Every error the parser reports is fatal, so no partial text is returned. A DOCTYPE is refused (`render.ts` allows poppler's, which has no internal subset), no entity is ever expanded beyond the five predefined ones, and only XML 1.0 in UTF-8 is read. There is no hand-written XML reader (`xml-reader.ts` is gone).
 2. `buildCvDocx(doc: PrintableCv): Promise<Buffer>` and `buildLetterDocx(doc: PrintableLetter): Promise<Buffer>`. Define `PrintableCv` and `PrintableLetter` in `cv-pipeline/printable.ts`:
-   - `PrintableCv`: `name`, `headline`, `contactLine`, `links[]` (`label`, `url`), `summary`, `sections[]` in print order, where a section is experience (`roles[]`: `title`, `years`, `blurb?`, `projects[]` of `{ heading, tech?, bullets[] }`, `bullets[]`), side projects (`{ name, linkLabel?, linkUrl?, bullets[] }[]`), skills (`{ category, items }[]` printed `Category: items`), education (`string[]` on one line joined with ` | `) or certifications.
+   - `PrintableCv`: `name`, `headline`, `contactLine`, `links[]` (`label`, `url`), `summary`, `sections[]` in print order, where a section is experience (optional `heading`, printed in place of `Experience`, so a CV may hold several experience sections; `roles[]`: `title`, `years`, `blurb?`, `projects[]` of `{ heading, tech?, bullets[] }`, `bullets[]`), side projects (`{ name, linkLabel?, linkUrl?, bullets[] }[]`), skills (`{ category, items }[]` printed `Category: items`), education (`string[]` on one line joined with ` | `) or certifications.
    - `PrintableLetter`: `name`, `contactLine`, `links[]`, `greeting`, `paragraphs[]`, `closing`, `signature`.
+   - Both builders pass the whole document through `toPrintableText` first; its doc comment is the contract. A text field must start with a letter, digit, opening quote, `(` or currency sign (or `.`, `~`, `#`, `+` before a letter or digit, or `<` before a digit), may not read as a numbered list item, and may not hold edge whitespace, control characters, `*`, a backtick, `~~`, an underscore outside a word, `<` before a letter, `/` or `!`, a Markdown link or image form, or a bracketed or braced token with a letter in it. Link fields (`url`, `linkUrl`) must be `http` or `https` URLs. A refused field throws with its path, never its text; nothing is stripped or trimmed.
 3. Look: US Letter, single column, no tables, no text boxes, standard headings (`Experience`, `Skills`, `Education`, `Projects`, `Certifications`), Times New Roman throughout, CV body 10.5 pt or larger, letter body 11 to 12 pt, years right-aligned with a right tab stop on the role line. Match the owner's reference files where present: read the XML of the reference example's `cv.docx` and `letter.docx` under `secrets/cv-pack/examples/` (private, local only; the parent session names the folder in the task brief) for font sizes, spacing, margins, heading style and tab position, and reproduce them. Copy no text from those files into code, tests or comments. Record the measured values as constants read through env getters with defaults.
 4. `renderPdf(docx: Buffer, opts?): Promise<{ ok: true; pdf: Buffer } | { ok: false; error: string }>`: LibreOffice headless (`soffice --headless --convert-to pdf`), isolated profile per call (`-env:UserInstallation=file://<tmp>`), temp dir removed afterwards, timeout from env, binary path from env (`SOFFICE_BIN`, default `soffice`). Returns `ok: false` when the binary is missing.
-5. `inspectPdf(pdf: Buffer): Promise<{ ok: true; data: PdfInspection } | { ok: false; error: string }>` using poppler (`pdfinfo` for pages, `pdftotext -bbox-layout` for lines). An orphan is the last line of a block of two or more lines that holds one word of at most `CV_ORPHAN_MAX_CHARS` (default 12) characters.
+5. `inspectPdf(pdf: Buffer): Promise<{ ok: true; data: PdfInspection } | { ok: false; error: string }>` using poppler (`pdfinfo` for pages, `pdftotext -bbox-layout` for lines). The bbox document is read into typed pages (flows, blocks, lines, words) and refused unless it holds only the elements poppler writes, each under its one parent (`html` > `body` > `doc` > `page` > `flow` > `block` > `line` > `word`), every page has a positive size, every block, line and word has ordered decimal coordinates on its page (within `CV_RENDER_BBOX_TOLERANCE_PT`), every word has text and there is at least one word. Inspection also fails on a tool error or a page count that differs from `pdfinfo`. The orphan rule is stated on `findOrphans` in `render.ts`.
 6. Tests: structural tests on the generated `.docx` XML (font, sizes, page size, no tables); render tests that run only when `soffice` and `pdfinfo` are on PATH (skip otherwise) and prove a long invented CV reports 3 pages and a planted single-word last line is reported as an orphan.
 7. Leave `json-docx-builder.ts` and the v1 path untouched.
 
