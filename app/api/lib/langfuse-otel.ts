@@ -3,12 +3,16 @@
  * Started once when LANGFUSE_TRACING=true and keys are set.
  */
 
-import type { LangfuseSpanProcessor } from "@langfuse/otel";
 import { getEnvNumber } from "../../../lib/env";
+
+type FlushableSpanProcessor = {
+  forceFlush: () => Promise<void>;
+};
 
 let otelStarted = false;
 let otelStarting: Promise<void> | null = null;
-let spanProcessor: LangfuseSpanProcessor | null = null;
+let spanProcessor: FlushableSpanProcessor | null = null;
+let otelInitAttempts = 0;
 
 export async function ensureLangfuseOtel(): Promise<void> {
   if (otelStarted) return;
@@ -28,20 +32,22 @@ export async function ensureLangfuseOtel(): Promise<void> {
   }
 
   otelStarting = (async () => {
+    otelInitAttempts += 1;
     try {
       const { NodeSDK } = await import("@opentelemetry/sdk-node");
       const { LangfuseSpanProcessor } = await import("@langfuse/otel");
 
-      spanProcessor = new LangfuseSpanProcessor({
+      const processor = new LangfuseSpanProcessor({
         // Next.js API routes are short-lived — batched export often never flushes
         exportMode: "immediate",
         baseUrl: process.env.LANGFUSE_BASE_URL,
         publicKey: process.env.LANGFUSE_PUBLIC_KEY,
         secretKey: process.env.LANGFUSE_SECRET_KEY,
       });
+      spanProcessor = processor;
 
       const sdk = new NodeSDK({
-        spanProcessors: [spanProcessor],
+        spanProcessors: [processor],
       });
 
       sdk.start();
@@ -66,7 +72,7 @@ export function getLangfuseFlushTimeoutMs(): number {
   );
 }
 
-function flushWithTimeout(processor: LangfuseSpanProcessor, timeoutMs: number): Promise<void> {
+function flushWithTimeout(processor: FlushableSpanProcessor, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error(`Langfuse flush timed out after ${timeoutMs}ms`)),
@@ -87,7 +93,7 @@ function flushWithTimeout(processor: LangfuseSpanProcessor, timeoutMs: number): 
 
 /** Test-only: attach a span processor without bootstrapping OTEL. */
 export function setLangfuseSpanProcessorForTests(
-  processor: LangfuseSpanProcessor | null
+  processor: FlushableSpanProcessor | null
 ): void {
   if (process.env.NODE_ENV !== "test") {
     throw new Error(
@@ -107,6 +113,17 @@ export function resetLangfuseOtelForTests(): void {
   otelStarted = false;
   otelStarting = null;
   spanProcessor = null;
+  otelInitAttempts = 0;
+}
+
+/** Test-only: how many times OTEL bootstrap was attempted since the last reset. */
+export function getLangfuseOtelInitAttemptsForTests(): number {
+  if (process.env.NODE_ENV !== "test") {
+    throw new Error(
+      "getLangfuseOtelInitAttemptsForTests is only available in the test environment"
+    );
+  }
+  return otelInitAttempts;
 }
 
 /** Flush pending spans so they appear in Langfuse before the request ends. */

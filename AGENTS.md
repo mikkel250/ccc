@@ -6,7 +6,7 @@ Canonical instructions for AI coding agents working in this repository. Pi loads
 
 - Name: CCC (Career Command Center)
 - Purpose: Personal in-field job-search tool. `POST /api/tailor-cv` curates a JD-specific CV. The product adds recruiter reply text on the strict path (M8.1) and an inbox worker in this process that scans a Gmail label and creates a reply draft with the CV attached. No product UI in this repo; the paste-a-JD page and job board live in the companion repo `mikkel250/ccc-frontend` (`~/coding/ccc-frontend`).
-- Primary stack: Node.js 22, TypeScript 5, Next.js 15 (App Router, API + inbox worker, no product UI), npm; SQLite planned post-MVP (stateless tailor today), Upstash Redis for rate limiting and processed Gmail message ids.
+- Primary stack: Node.js 22, TypeScript 5, Next.js 16 (App Router, API + inbox worker, no product UI), npm; SQLite planned post-MVP (stateless tailor today), Upstash Redis for rate limiting and processed Gmail message ids.
 - Both repos are public.
 
 ## Operating mode: autonomous
@@ -290,3 +290,13 @@ Install with:
   pi install npm:pi-subagents
   pi install npm:pi-ask-user
 <!-- END COMPOUND PI TOOL MAP -->
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
