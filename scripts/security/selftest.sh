@@ -184,8 +184,8 @@ echo "selftest: every floor failed when forced"
 
 [[ -z $(git status --porcelain) ]] || fail "the clone is not clean before planting"
 
-# rand <length>
-rand() { LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$1" || true; }
+# rand <length> [characters]
+rand() { LC_ALL=C tr -dc "${2:-A-Za-z0-9}" < /dev/urandom | head -c "$1" || true; }
 # A GitHub token shape, put together here so that this file holds no match for
 # any scanner or for push protection.
 token() {
@@ -194,6 +194,9 @@ token() {
   printf '%s%s' "$t" "$(rand 36)"
 }
 t_commit=$(token) t_merge=$(token) t_example=$(token) t_trivy=$(token) t_ignored=$(token)
+# A key value for generic-api-key. That rule skips a value containing a word on
+# its stoplist, which these characters cannot spell.
+t_key=$(rand 40 'QXZJKV0-9')
 
 mkdir zz-selftest
 # Gitleaks: a token added only while resolving a merge conflict.
@@ -210,10 +213,18 @@ git merge -q zz-side > /dev/null 2>&1 || true
 printf 'GITHUB_TOKEN=%s\n' "$t_merge" > zz-selftest/merge.txt
 git add zz-selftest/merge.txt
 git commit -q --no-edit
-# Gitleaks: a token in an ordinary commit, and one in .env.example that the
-# allowlist for its placeholder line must not hide.
+# Gitleaks: a token in an ordinary commit, and two credentials in .env.example
+# that the allowlist for its placeholder must not hide: a token on the
+# placeholder line itself, and a key on the line after a placeholder.
 printf 'GITHUB_TOKEN=%s\n' "$t_commit" > zz-selftest/gitleaks.env
-printf 'ZZ_SELFTEST_TOKEN=%s\n' "$t_example" >> .env.example
+placeholder='Authorization: Bearer <TAILOR_API_KEY>'
+placeholder_line=$(grep -nF -- "$placeholder" .env.example | cut -d: -f1)
+[[ $placeholder_line =~ ^[0-9]+$ ]] || fail ".env.example does not have exactly one placeholder line"
+awk -v n="$placeholder_line" -v add=" GITHUB_TOKEN=$t_example" 'NR == n { $0 = $0 add } { print }' \
+  .env.example > "$tmp/env.example"
+cp "$tmp/env.example" .env.example
+printf '# Clients must send: %s\nTAILOR_API_KEY=%s\n' "$placeholder" "$t_key" >> .env.example
+key_line=$(wc -l < .env.example | tr -d ' ')
 
 # ShellCheck: unquoted variable in rm -rf (SC2115), in a *.sh file and in an
 # extensionless file with a bash shebang.
@@ -258,7 +269,7 @@ rc=0
 scan all > "$planted" 2>&1 || rc=$?
 log=$planted
 
-for t in "$t_commit" "$t_merge" "$t_example" "$t_trivy" "$t_ignored"; do
+for t in "$t_commit" "$t_merge" "$t_example" "$t_key" "$t_trivy" "$t_ignored"; do
   if grep -Fq -- "$t" "$planted"; then
     log=/dev/null
     fail "the scan printed a planted secret"
@@ -280,7 +291,9 @@ expect shellcheck '^  warning scripts/zz-selftest-tool:3 SC2115$'
 expect shellcheck '^  warning scripts/zz-selftest-untracked\.sh:3 SC2115$'
 expect gitleaks '^  github-pat zz-selftest/gitleaks\.env:1 commit [0-9a-f]{40}$'
 expect gitleaks '^  github-pat zz-selftest/merge\.txt:1 commit [0-9a-f]{40}$'
-expect gitleaks '^  github-pat \.env\.example:[0-9]+ commit [0-9a-f]{40}$'
+expect gitleaks "^  github-pat \.env\.example:$placeholder_line commit [0-9a-f]{40}\$"
+# The finding starts on the placeholder line above the key.
+expect gitleaks "^  generic-api-key \.env\.example:($((key_line - 1))|$key_line) commit [0-9a-f]{40}\$"
 expect trivy '^  CRITICAL zz-selftest/vuln/package-lock\.json CVE-2021-44906 minimist 1\.2\.5 '
 expect trivy '^  HIGH zz-selftest/vuln-dev/package-lock\.json CVE-2024-21538 cross-spawn 7\.0\.3 '
 expect trivy '^  HIGH zz-selftest/Dockerfile:2 DS-0002$'

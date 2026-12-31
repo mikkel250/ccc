@@ -90,7 +90,7 @@ After any pin change: read the diff, `brew upgrade` the tool so your local versi
 
 1. Runs every scanner on the clean clone. If one already fails there, each plant must still add a finding the clean run did not have.
 2. Forces every floor: a tree with too few shell scripts, Trivy targets, files and workflows; a clean lockfile that is not the repo's own; source files with no `tests/`; a file Semgrep cannot parse; a workflow zizmor cannot parse; a repository with no commits; a shallow clone; a tracked `.env` and `secrets/` file; each tool missing from `PATH`; a tool at an unpinned version with `CI=true`.
-3. Plants one problem per scanner (four for Trivy: a vulnerable lockfile entry, a vulnerable development dependency, a Dockerfile that runs as root, a secret) and requires each scanner to fail and name its plant. The Semgrep plant is under `tests/`. One gitleaks plant exists only in a merge resolution, and one is in `.env.example` to prove the allowlist below hides nothing else. It also checks that no planted secret and no ignored private file appears in the output.
+3. Plants one problem per scanner (four for Trivy: a vulnerable lockfile entry, a vulnerable development dependency, a Dockerfile that runs as root, a secret) and requires each scanner to fail and name its plant. The Semgrep plant is under `tests/`. One gitleaks plant exists only in a merge resolution, and two are in `.env.example` (a token on the placeholder line, and a key on the line after a placeholder) to prove the allowlist below hides nothing else. It also checks that no planted secret and no ignored private file appears in the output.
 
 Planted secrets are random and assembled at run time, so the script itself contains nothing a scanner or GitHub push protection would match.
 
@@ -104,6 +104,6 @@ A real secret in git history is not printed, allowlisted or rewritten away. Repo
 
 | Date | Where | What is excepted | Why it is a false positive |
 | --- | --- | --- | --- |
-| 2026-12-31 | `.gitleaks.toml` | Rule `generic-api-key` on lines of `.env.example` that contain `Authorization: Bearer <TAILOR_API_KEY>` (path and line regex must both match) | The line is a comment showing the header format with a placeholder in angle brackets, above an empty `TAILOR_API_KEY=`. Found at commit `dd287bdfbb`, line 77; the file at that commit holds no value. |
+| 2026-12-31 | `.gitleaks.toml` | Rule `generic-api-key` only, in `.env.example` only, when the captured value is exactly the variable name and `=` with nothing after it (`^TAILOR_API_KEY=$`) | A comment shows the header format with a placeholder in angle brackets, above an empty `TAILOR_API_KEY=`, and the rule reads that empty assignment as the value. Found at commit `dd287bdfbb`, line 77; the file at that commit holds no value. |
 
 `.trivyignore.yaml` has no entries, `.semgrepignore` excludes nothing, and no workflow carries a zizmor ignore.

@@ -9,9 +9,12 @@ useDefault = true
 # "TAILOR_API_KEY=" line. generic-api-key reads the variable name on the second
 # line as the value of the first (commit dd287bdfbb, line 77). Verified by
 # reading the file at that commit: no value is present.
+# The exception is for that rule and that captured value only, so a credential
+# on the same line, or a key on the line below, is still reported.
 [[allowlists]]
 description = "Placeholder <TAILOR_API_KEY> in the .env.example header comment"
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^\.env\.example$''']
-regexTarget = "line"
-regexes = ['''Authorization: Bearer <TAILOR_API_KEY>''']
+regexTarget = "secret"
+regexes = ['''^TAILOR_API_KEY=$''']
