@@ -598,6 +598,47 @@ function assertCliAllowed(): void {
 }
 
 /**
+ * Variables that hosting platforms and CI runners set. With any of them set to
+ * a non-empty value this is not the owner's own machine, and a subscription
+ * login must not be used there. CLI_EXTRA_HOSTED_ENV_MARKERS can add names;
+ * nothing can take one of these away.
+ */
+const HOSTED_ENV_MARKERS = [
+  "CI",
+  "GITHUB_ACTIONS",
+  "VERCEL",
+  "VERCEL_ENV",
+  "RAILWAY_ENVIRONMENT",
+  "RAILWAY_PROJECT_ID",
+  "RENDER",
+  "FLY_APP_NAME",
+  "K_SERVICE",
+  "AWS_LAMBDA_FUNCTION_NAME",
+  "DYNO",
+  "NETLIFY",
+  "CODESPACES",
+] as const;
+
+function getHostedEnvMarkers(): string[] {
+  const extra = (getEnvString("CLI_EXTRA_HOSTED_ENV_MARKERS", "") ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return [...HOSTED_ENV_MARKERS, ...extra];
+}
+
+/** The message names the variable, never its value. */
+function assertNotHosted(): void {
+  const marker = getHostedEnvMarkers().find((name) => process.env[name]);
+  if (marker !== undefined) {
+    throw new CliProviderError(
+      "config",
+      `CLI provider: refused on a hosted or CI machine (${marker} is set); it runs on the owner's own machine only`
+    );
+  }
+}
+
+/**
  * Run one completion through a local CLI. `options.model` is the full
  * `cli/<tool>/<model>` string. Temperature and max tokens have no CLI flag.
  */
@@ -607,6 +648,7 @@ export async function callCli(
   options: ChatOptions = {}
 ): Promise<ChatResponse> {
   assertCliAllowed();
+  assertNotHosted();
   assertNoEnvPassthrough();
   const { model: requestedModel, reasoningEffort, signal } = options;
   if (!requestedModel) throw new Error("model is required for callCli");

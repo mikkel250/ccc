@@ -48,6 +48,46 @@ interface FakeCliControl {
   say?: string;
 }
 
+/**
+ * Variables that mark a hosted or CI machine, where the provider refuses to
+ * run. GitHub Actions sets CI and GITHUB_ACTIONS for this repo's own test run,
+ * so they are cleared while a CLI test runs and put back afterwards: the suite
+ * then behaves the same on the owner's machine and in CI.
+ */
+const HOSTED_ENV_MARKERS = [
+  "CI",
+  "GITHUB_ACTIONS",
+  "VERCEL",
+  "VERCEL_ENV",
+  "RAILWAY_ENVIRONMENT",
+  "RAILWAY_PROJECT_ID",
+  "RENDER",
+  "FLY_APP_NAME",
+  "K_SERVICE",
+  "AWS_LAMBDA_FUNCTION_NAME",
+  "DYNO",
+  "NETLIFY",
+  "CODESPACES",
+];
+
+let clearedMarkers = new Map<string, string>();
+
+function clearHostedEnvMarkers(): void {
+  clearedMarkers = new Map();
+  for (const name of HOSTED_ENV_MARKERS) {
+    const value = process.env[name];
+    if (value === undefined) continue;
+    clearedMarkers.set(name, value);
+    delete process.env[name];
+  }
+}
+
+function restoreHostedEnvMarkers(): void {
+  for (const name of HOSTED_ENV_MARKERS) delete process.env[name];
+  for (const [name, value] of clearedMarkers) process.env[name] = value;
+  clearedMarkers = new Map();
+}
+
 let workDir = "";
 let control: FakeCliControl = { record: "", scenario: "success", leak: false };
 
@@ -75,8 +115,12 @@ export function writeFakeCliLauncher(binPath: string): void {
   );
 }
 
-/** Make a work directory with a launcher in it. Returns both paths. */
+/**
+ * Make a work directory with a launcher in it and clear the hosted and CI
+ * markers. Returns both paths.
+ */
 export function setUpFakeCli(): { workDir: string; bin: string } {
+  clearHostedEnvMarkers();
   workDir = mkdtempSync(path.join(tmpdir(), "fake-cli-test-"));
   control = {
     record: path.join(workDir, "record.jsonl"),
@@ -91,6 +135,7 @@ export function setUpFakeCli(): { workDir: string; bin: string } {
 
 export function tearDownFakeCli(): void {
   rmSync(workDir, { recursive: true, force: true });
+  restoreHostedEnvMarkers();
 }
 
 export function setScenario(scenario: string): void {

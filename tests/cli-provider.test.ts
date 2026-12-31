@@ -67,8 +67,6 @@ beforeEach(() => {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("CLI_")) delete process.env[key];
   }
-  delete process.env.VERCEL_ENV;
-  delete process.env.RAILWAY_ENVIRONMENT;
   Object.assign(process.env, {
     CLI_PROVIDERS_ENABLED: "true",
     CLI_CLAUDE_BIN: fakeBin,
@@ -614,6 +612,78 @@ describe("cli provider guard", () => {
       assert.deepEqual(records(), []);
     });
   }
+});
+
+describe("cli provider hosted and CI machines", () => {
+  const BUILT_IN_MARKERS = [
+    "CI",
+    "GITHUB_ACTIONS",
+    "VERCEL",
+    "VERCEL_ENV",
+    "RAILWAY_ENVIRONMENT",
+    "RAILWAY_PROJECT_ID",
+    "RENDER",
+    "FLY_APP_NAME",
+    "K_SERVICE",
+    "AWS_LAMBDA_FUNCTION_NAME",
+    "DYNO",
+    "NETLIFY",
+    "CODESPACES",
+  ];
+  const refusal = (marker: string): string =>
+    `CLI provider: refused on a hosted or CI machine (${marker} is set); it runs on the owner's own machine only`;
+
+  for (const marker of BUILT_IN_MARKERS) {
+    it(`refuses to run where ${marker} is set, before anything is spawned`, async () => {
+      // Not "production": that value has its own, older guard.
+      process.env[marker] = "PRIVATE_value";
+      for (const model of Object.values(MODELS)) {
+        const error = await assertFailure(run(model), "config");
+        assert.equal(error.message, refusal(marker));
+      }
+      assert.deepEqual(records(), []);
+    });
+  }
+
+  it("refuses for any value that is not empty, false and 0 included", async () => {
+    for (const value of ["true", "1", "false", "0", " "]) {
+      process.env.CI = value;
+      await assertFailure(run(MODELS.pi), "config");
+    }
+    assert.deepEqual(records(), []);
+  });
+
+  it("runs where a marker is set to the empty string", async () => {
+    for (const marker of BUILT_IN_MARKERS) process.env[marker] = "";
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+  });
+
+  it("refuses for a name added in CLI_EXTRA_HOSTED_ENV_MARKERS", async () => {
+    process.env.MY_HOST_MARKER = "1";
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+    process.env.CLI_EXTRA_HOSTED_ENV_MARKERS = " OTHER_MARKER , MY_HOST_MARKER,";
+    const error = await assertFailure(run(MODELS.pi), "config");
+    assert.equal(error.message, refusal("MY_HOST_MARKER"));
+    assert.equal(modelRuns().length, 1, "only the run before the marker was listed");
+  });
+
+  it("cannot remove a built-in marker through CLI_EXTRA_HOSTED_ENV_MARKERS", async () => {
+    for (const value of ["", "-CI", "!CI", "MY_HOST_MARKER"]) {
+      process.env.CLI_EXTRA_HOSTED_ENV_MARKERS = value;
+      process.env.CI = "true";
+      await assertFailure(run(MODELS.pi), "config");
+    }
+    assert.deepEqual(records(), []);
+  });
+
+  it("is refused through chat() as well", async () => {
+    process.env.GITHUB_ACTIONS = "true";
+    await assert.rejects(
+      chat(MESSAGES, SYSTEM, { model: MODELS.claude }),
+      (error: unknown) => getCliErrorKind(error) === "config"
+    );
+    assert.deepEqual(records(), []);
+  });
 });
 
 describe("cli provider process listing binary", () => {
