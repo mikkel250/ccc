@@ -11,7 +11,7 @@ Canonical instructions for AI coding agents working in this repository. Pi loads
 
 ## Operating mode: autonomous
 
-The owner hands over a goal and is away until the final report. One session takes it from plan to open pull requests without check-ins.
+The owner hands over a goal and is away until the final report. One session takes it from plan to merged pull requests without check-ins.
 
 - **Work until the goal is met.** Plan it, build it, verify it and report once at the end. Don't end a turn on a progress note, to announce the next step, or to wait for "proceed".
 - **Decide and continue.** When several reasonable options exist, pick the simplest one that meets the goal, record it in the Decisions table of [`docs/plans/PROGRESS.md`](docs/plans/PROGRESS.md), and keep going. This covers architecture, data model, product and content choices too. If the owner might disagree, also list it for the final report. For questions about a third-party library, API or public spec, read its current official docs or search the web.
@@ -26,7 +26,7 @@ The owner hands over a goal and is away until the final report. One session take
 
 Only these are off-limits or need the owner. Finish everything else, then report them once.
 
-1. **`main` and production.** Never merge to `main` or push to it, in either repo. Don't deploy, change Railway services or variables, or change repository settings, rulesets or branch protection. The owner merges and deploys.
+1. **Repository settings and production.** The session merges its own PRs (see Git and pull requests), but never pushes to `main` directly, never merges with `--admin` or any other bypass, and never changes repository settings, rulesets or branch protection. Don't deploy by hand or change Railway services or variables; list the variables the owner must set.
 2. **Outbound actions.** Never send email or submit a job application. Don't run the inbox worker against the owner's real mailbox unless the goal asks for it.
 3. **Spending.** API spending for a goal stays within the cap the owner set for it (current goal: $25 in total, tracked in `PROGRESS.md`). At the cap, continue on subscriptions or invented responses. No paid plans, overage, new providers, new API keys or paid dependencies. No `*-fast` models or other premium speed modes.
 4. **Subscription logins.** They are for the owner's own machine: never in Railway, CI or anything another person can reach. Use the Codex accounts as configured and never switch accounts to get around a usage limit. Check that a CLI is on its subscription login before a batch; a stray API key in the environment can switch it to paid usage.
@@ -47,10 +47,16 @@ Only these are off-limits or need the owner. Finish everything else, then report
 `main` is PR-only at the remote. Locally:
 
 - Never write files or run a git write operation (`commit`, `push`, `merge`, `rebase`) while checked out on `main`. Run `git branch --show-current` before any git write. If it prints `main`, create a feature branch first without asking.
-- **One integration branch per repo per goal** (now `feature/cv-pipeline`). Commit in small steps and push often (`git push -u origin HEAD`).
-- Parallel units are built in worktrees on their own branches, one writer per worktree. The session merges a unit into the integration branch itself once its tests pass and its review is done (see Reviews). Remove a worktree and its branch when its unit is merged.
-- Open one PR per repo from the integration branch to `main` early, as a draft, and mark it ready at the end. Don't merge it.
-- A PR is ready for the owner when: lint, tests and build pass on the final head locally and CI is green; the review is done and every valid P0 to P2 finding is fixed or declined with a recorded reason; every CodeRabbit thread on the final head is answered; it merges cleanly onto current `main`; and the PR body says what changed, how it was verified and what the owner should check before merging.
+- Work on short-lived branches from up-to-date `main`. Commit in small steps and push often (`git push -u origin HEAD`). Prefer one PR per coherent change that works on its own, so reviews stay small and `main` keeps moving. Use an integration branch (now `feature/cv-pipeline`) only for work that makes sense only together, and merge it as soon as it is ready instead of holding it for the end of the goal.
+- Parallel units are built in worktrees on their own branches, one writer per worktree. The session merges a unit into its parent branch itself once its tests pass and its review is done (see Reviews). Remove a worktree and its branch when its unit is merged.
+- **Merge your own PRs** (owner, December 31, 2026), in both repos, once they're ready. Then update from `main` and carry on with the goal. A merge is not a reason to end the turn or report. A PR is ready when:
+  - lint, tests and build pass locally on the final head, and every GitHub check on that head has finished without a failure;
+  - its review is done per Reviews (docs-only PRs skip review): every valid P0 to P2 finding fixed or declined with a recorded reason, the recheck passed if one was needed, and every CodeRabbit thread on the final head answered;
+  - the privacy check on the whole PR diff is clean;
+  - the PR body says what changed and how it was verified.
+- **How to merge.** `main` has no rule requiring an up-to-date branch, so check it yourself: `git fetch origin`, then `git merge-base --is-ancestor origin/main <reviewed head SHA>`. If that fails, merge `origin/main` into the branch, rerun the checks, and rerun the review only if resolving a conflict changed behavior. Then `gh pr merge <N> --merge --match-head-commit <reviewed head SHA>`. Afterwards confirm CI passes on `main`; if the merge broke it, open a revert PR and merge it the same way.
+- **A merge to `main` may deploy to Railway.** So merged code must run with production's variables as they are today: every new environment variable has a default that keeps current behavior, and new behavior that needs setup the session can't do (new variables, a second service, local tools such as LibreOffice or a CLI login) stays off until it's there. Subscription CLI providers stay refused on production-like deploys. Switch a production default only when the goal says to and its own success bar is met, and say so in the PR and the final report.
+- **PRs the session didn't open** (the older Cursor automation and Dependabot PRs): merge one only if the goal needs it and it meets the same readiness bar. List the rest for the owner. Don't delete branches another session or the owner may be using.
 - Preserve uncommitted work you didn't make. Commit it separately with an accurate message, or leave it alone.
 
 ## Models and routing
@@ -67,7 +73,7 @@ Owner's choice for this repo (December 31, 2026): **Fable runs the session and d
 ## Reviews
 
 - **Each unit, before it merges into the integration branch:** one fresh `reviewer` agent on the review model, given the requirements, the unit's exact diff and the test results, not the author's reasoning. Units on a security boundary (CLI and provider adapters, auth, queues, redaction and logging of private text, the fact checks) also get one `adversarial-reviewer` pass on the same model.
-- **The integration PR, once the goal's code is in:** `~/.pi/agent/bin/review-pr <PR> --full --author-family claude --skip grok --background` from the checkout, and keep working. CodeRabbit reviews PRs on this repo; if it hasn't, comment `@coderabbitai review`.
+- **Each PR to `main` that changes code, scripts or configuration:** `~/.pi/agent/bin/review-pr <PR> --author-family claude --skip grok --background` from the checkout, and keep working. Add `--full` when it touches a security boundary or the fact checks, or brings in an integration branch; add `--adversarial` to any other PR where a failure would have material consequences (private data exposed, unwanted email or spending, data loss). The Astra pass must complete before such a PR merges; if it is pending on quota, work on something else until the reset. CodeRabbit reviews PRs on this repo; if it hasn't, comment `@coderabbitai review`.
 - **Triage.** Verify each finding against the code. Fix every valid P0 to P2 in the same branch (CodeRabbit critical→P0, major→P1, minor→P2, trivial→P3); fix a P3 if it takes a few lines, otherwise list it in the PR. Decline only for a concrete reason and record it. After P0 or P1 fixes, run one recheck on the fix diff only. If a recheck finds new gaps in the same contract, rethink the design instead of patching again. A reviewer that failed is noted, not retried in a loop.
 - **Log** each review in `PROGRESS.md`: what was reviewed, by which model, findings by severity, how many fixed.
 - **Product output is reviewed separately** from code: generated documents are judged by a different model family that doesn't know which version is which, and the owner makes the final call. Treat your own read of them as evidence, not proof.
@@ -75,7 +81,7 @@ Owner's choice for this repo (December 31, 2026): **Fable runs the session and d
 ## Verification and final report
 
 - Verify with real checks before claiming something works: `npm run lint`, `npm test`, `npm run build`, and an end-to-end run of the changed path. Say which of proposed, implemented, tested and deployed applies.
-- Final report, one page, written with the `ce-noslop` skill: what works, how to run it, results with failures included, cost and time, decisions the owner might disagree with, what isn't done, and exactly what the owner needs to do next (PRs to merge, deploy steps, things to check).
+- Final report, one page, written with the `ce-noslop` skill: what works, how to run it, results with failures included, cost and time, decisions the owner might disagree with, what isn't done, and each PR merged, and exactly what the owner needs to do next (variables to set, deploy steps, things to check).
 
 ## Communication
 
