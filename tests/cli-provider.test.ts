@@ -1106,6 +1106,8 @@ describe("cli provider timeout and abort", () => {
   for (const scenario of [
     "hang_with_grandchild",
     "hang_with_stubborn_grandchild",
+    // The grandchild is in a process group of its own.
+    "hang_with_detached_grandchild",
   ]) {
     it(`kills the CLI's own child on timeout (${scenario})`, { timeout: 10_000 }, async () => {
       await assertKilled(scenario);

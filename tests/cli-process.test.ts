@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  descendantsIn,
   resolveCliBinary,
   runCliProcess,
   type CliProcessInput,
@@ -43,6 +44,7 @@ function run(bin: string, overrides: Partial<CliProcessInput> = {}) {
     timeoutMs: 8_000,
     killGraceMs: 200,
     maxOutputBytes: 1 << 20,
+    treeSnapshotTimeoutMs: 2_000,
     signal: undefined,
     ...overrides,
   });
@@ -177,6 +179,112 @@ describe("runCliProcess timeout and abort", () => {
     assert.equal(result.timedOut, true);
     assert.equal(result.killedBy, "SIGKILL");
     assert.equal(isAlive(pidIn(pidFile)), false);
+  });
+});
+
+describe("runCliProcess process tree", () => {
+  /**
+   * A node process that starts a helper which ignores SIGTERM, writes the
+   * helper's pid to `pidFile` once the helper is up, and then hangs.
+   */
+  function parentOfHelper(pidFile: string, detached: boolean): string[] {
+    const helper =
+      "process.on('SIGTERM', () => {}); console.log('up'); setTimeout(() => {}, 20000)";
+    return [
+      "-e",
+      `const { spawn } = require("node:child_process");
+       const helper = spawn(process.execPath, ["-e", ${JSON.stringify(helper)}], {
+         stdio: ["ignore", "pipe", "ignore"],
+         detached: ${detached},
+       });
+       helper.stdout.once("data", () =>
+         require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(helper.pid))
+       );
+       setInterval(() => {}, 1000);`,
+    ];
+  }
+
+  async function untilExists(file: string): Promise<void> {
+    while (!existsSync(file)) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  /** A killed helper stays visible until init reaps it; wait a bounded moment. */
+  async function assertDead(pid: number): Promise<void> {
+    const giveUpAt = Date.now() + 2_000;
+    while (isAlive(pid) && Date.now() < giveUpAt) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(isAlive(pid), false, `helper ${pid} is still running`);
+  }
+
+  for (const detached of [false, true]) {
+    const where = detached ? "its own process group" : "the CLI's process group";
+
+    it(`kills a helper in ${where} when the caller aborts`, { timeout: 10_000 }, async () => {
+      const pidFile = path.join(workDir, "helper-pid");
+      const controller = new AbortController();
+      const pending = run(process.execPath, {
+        args: parentOfHelper(pidFile, detached),
+        signal: controller.signal,
+      });
+      await untilExists(pidFile);
+      controller.abort();
+      const result = await pending;
+      assert.equal(result.aborted, true);
+      await assertDead(pidIn(pidFile));
+    });
+  }
+
+  it("kills a helper in its own process group at the timeout, after the CLI has already gone", { timeout: 10_000 }, async () => {
+    const pidFile = path.join(workDir, "helper-pid");
+    // The parent exits on SIGTERM at once, long before the grace period ends.
+    const result = await run(process.execPath, {
+      args: parentOfHelper(pidFile, true),
+      timeoutMs: 1_500,
+      killGraceMs: 5_000,
+    });
+    assert.equal(result.timedOut, true);
+    assert.equal(result.killedBy, "SIGTERM");
+    await assertDead(pidIn(pidFile));
+  });
+});
+
+describe("descendantsIn", () => {
+  const LISTING = [
+    "    1     0",
+    "  100     1",
+    "  200   100",
+    "  201   100",
+    "  300   200",
+    "  400   300",
+    "  900     1",
+    "  901   900",
+    "",
+    "garbage line",
+    "  950",
+  ].join("\n");
+
+  it("lists children, grandchildren and deeper, and nothing else", () => {
+    assert.deepEqual(
+      descendantsIn(LISTING, 100).sort((a, b) => a - b),
+      [200, 201, 300, 400]
+    );
+    assert.deepEqual(descendantsIn(LISTING, 300), [400]);
+  });
+
+  it("is empty for a process with no children or one that is not listed", () => {
+    assert.deepEqual(descendantsIn(LISTING, 400), []);
+    assert.deepEqual(descendantsIn(LISTING, 12345), []);
+    assert.deepEqual(descendantsIn("", 100), []);
+  });
+
+  it("ends on a listing in which two processes name each other as parent", () => {
+    assert.deepEqual(
+      descendantsIn("10 20\n20 10\n30 20", 10).sort((a, b) => a - b),
+      [20, 30]
+    );
   });
 });
 

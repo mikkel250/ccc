@@ -67,6 +67,7 @@ const DEFAULT_CLI_TIMEOUT_MS = 600_000;
 const DEFAULT_CLI_KILL_GRACE_MS = 5_000;
 const DEFAULT_CLI_AUTH_CHECK_TIMEOUT_MS = 30_000;
 const DEFAULT_CLI_MAX_OUTPUT_BYTES = 8_388_608;
+const DEFAULT_CLI_TREE_SNAPSHOT_TIMEOUT_MS = 2_000;
 const DEFAULT_CLI_USAGE_LIMIT_PATTERNS =
   "hit your .* limit,usage limit,out of usage,rate limit,quota";
 const DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex";
@@ -88,6 +89,16 @@ function getCliMaxOutputBytes(): number {
   return Math.max(
     1,
     getEnvNumber("CLI_MAX_OUTPUT_BYTES", DEFAULT_CLI_MAX_OUTPUT_BYTES)
+  );
+}
+
+function getCliTreeSnapshotTimeoutMs(): number {
+  return Math.max(
+    1,
+    getEnvNumber(
+      "CLI_TREE_SNAPSHOT_TIMEOUT_MS",
+      DEFAULT_CLI_TREE_SNAPSHOT_TIMEOUT_MS
+    )
   );
 }
 
@@ -381,7 +392,13 @@ function classifyFailure(
 
 type LoginProcessInput = Pick<
   CliProcessInput,
-  "bin" | "cwd" | "env" | "signal" | "killGraceMs" | "maxOutputBytes"
+  | "bin"
+  | "cwd"
+  | "env"
+  | "signal"
+  | "killGraceMs"
+  | "maxOutputBytes"
+  | "treeSnapshotTimeoutMs"
 >;
 
 /**
@@ -475,6 +492,7 @@ export async function callCli(
       signal,
       killGraceMs: getCliKillGraceMs(),
       maxOutputBytes: getCliMaxOutputBytes(),
+      treeSnapshotTimeoutMs: getCliTreeSnapshotTimeoutMs(),
     };
     await assertSubscriptionLogin(tool, processInput);
     // The caller may have aborted while the login check was finishing.

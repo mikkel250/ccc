@@ -370,6 +370,7 @@ function run(prompt) {
     case "hang_ignore_term":
     case "hang_with_grandchild":
     case "hang_with_stubborn_grandchild":
+    case "hang_with_detached_grandchild":
     case "hang_after_limit": {
       if (scenario === "hang_after_limit") {
         process.stderr.write("Error: usage limit reached\n");
@@ -390,16 +391,23 @@ function run(prompt) {
         );
         record({ grandchildPid: child.pid });
         ready();
-      } else if (scenario === "hang_with_stubborn_grandchild") {
+      } else if (
+        scenario === "hang_with_stubborn_grandchild" ||
+        scenario === "hang_with_detached_grandchild"
+      ) {
         // Ignores SIGTERM and holds none of this process's pipes, so nothing
-        // but a signal to the whole process group reaches it.
+        // but a signal reaches it. Detached, it also leaves this process's
+        // group, so a signal to that group does not reach it either.
         const child = spawn(
           process.execPath,
           [
             "-e",
             "process.on('SIGTERM', () => {}); console.log('up'); setTimeout(() => {}, 20000)",
           ],
-          { stdio: ["ignore", "pipe", "ignore"] }
+          {
+            stdio: ["ignore", "pipe", "ignore"],
+            detached: scenario === "hang_with_detached_grandchild",
+          }
         );
         record({ grandchildPid: child.pid });
         child.stdout.once("data", ready);

@@ -2,7 +2,7 @@
  * Process control for the `cli` provider: spawn one CLI without a shell, feed
  * it stdin, collect its output and make sure it is gone on timeout or abort.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
@@ -37,7 +37,53 @@ export interface CliProcessInput {
   killGraceMs: number;
   /** Most bytes of stdout and stderr, together, a run may print. */
   maxOutputBytes: number;
+  /** Longest the one process listing taken before a kill may run. */
+  treeSnapshotTimeoutMs: number;
   signal: AbortSignal | undefined;
+}
+
+/** Lists every process as `<pid> <parent pid>`; the same on macOS and Linux. */
+const PROCESS_LIST_COMMAND = "ps";
+const PROCESS_LIST_ARGS = ["-A", "-o", "pid=,ppid="];
+
+/** Every pid below `rootPid` in a `ps -A -o pid=,ppid=` listing. */
+export function descendantsIn(processList: string, rootPid: number): number[] {
+  const childrenOf = new Map<number, number[]>();
+  for (const line of processList.split("\n")) {
+    const [pid, parentPid] = line.trim().split(/\s+/).map(Number);
+    if (!Number.isInteger(pid) || !Number.isInteger(parentPid)) continue;
+    childrenOf.set(parentPid!, [...(childrenOf.get(parentPid!) ?? []), pid!]);
+  }
+  const descendants: number[] = [];
+  const seen = new Set([rootPid]);
+  for (let queue = [rootPid]; queue.length > 0; ) {
+    for (const child of childrenOf.get(queue.shift()!) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      descendants.push(child);
+      queue.push(child);
+    }
+  }
+  return descendants;
+}
+
+/**
+ * The processes below `rootPid` right now, from one process listing run
+ * without a shell and killed at `timeoutMs`. Empty when the listing fails:
+ * the process group is still signalled then.
+ */
+function snapshotDescendants(
+  rootPid: number,
+  timeoutMs: number
+): Promise<number[]> {
+  return new Promise((resolve) => {
+    execFile(
+      PROCESS_LIST_COMMAND,
+      PROCESS_LIST_ARGS,
+      { timeout: timeoutMs, killSignal: "SIGKILL" },
+      (error, stdout) => resolve(error ? [] : descendantsIn(stdout, rootPid))
+    );
+  });
 }
 
 /** Process groups exist on POSIX only; elsewhere only the CLI itself is signalled. */
@@ -45,9 +91,18 @@ const HAS_PROCESS_GROUPS = process.platform !== "win32";
 
 /**
  * Spawn without a shell and collect output. The promise settles only once the
- * process has gone. On POSIX the CLI leads its own process group, so timeout,
- * abort or too much output reaches everything it started: SIGTERM to the
- * group, then SIGKILL after the grace period.
+ * process has gone.
+ *
+ * On timeout, abort or too much output the whole tree is stopped. The CLI
+ * leads its own process group (POSIX), and its descendants are listed once,
+ * before any signal. SIGTERM goes to the group. After the grace period, or as
+ * soon as the CLI itself has gone, SIGKILL goes to the group and to every
+ * listed descendant, which also reaches a helper that moved to a process
+ * group of its own.
+ *
+ * Known limit: a helper that detached itself from the tree before the listing
+ * (a double fork, so its parent is no longer a descendant of the CLI) and also
+ * left the process group cannot be found and is not killed.
  */
 export function runCliProcess(
   input: CliProcessInput
@@ -86,9 +141,13 @@ export function runCliProcess(
     let stdinFinished = false;
     let stdinFailed = false;
     let terminating = false;
+    let closed = false;
     let killTimer: NodeJS.Timeout | undefined;
+    /** Settles when the descendants have been listed and SIGTERM was sent. */
+    let termination: Promise<void> | undefined;
+    let descendants: number[] = [];
 
-    const signalProcessTree = (signal: NodeJS.Signals): void => {
+    const signalGroup = (signal: NodeJS.Signals): void => {
       // No pid means the spawn itself failed.
       if (child.pid === undefined) return;
       if (!HAS_PROCESS_GROUPS) {
@@ -102,16 +161,37 @@ export function runCliProcess(
         child.kill(signal);
       }
     };
+    const killTree = (): void => {
+      signalGroup("SIGKILL");
+      // Listed moments ago and killed within the grace period, so a pid has
+      // had no real chance of being reused by an unrelated process.
+      for (const pid of descendants) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    };
     const terminate = (): void => {
-      if (terminating) return;
+      if (terminating || child.pid === undefined) return;
       terminating = true;
-      signalProcessTree("SIGTERM");
-      killTimer = setTimeout(() => {
-        signalProcessTree("SIGKILL");
-        // A process that left the group can still hold the pipes open.
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, input.killGraceMs);
+      // Listed before any signal: once the CLI dies its children get a new
+      // parent and can no longer be traced back to it.
+      termination = snapshotDescendants(
+        child.pid,
+        input.treeSnapshotTimeoutMs
+      ).then((pids) => {
+        descendants = pids;
+        if (closed) return;
+        signalGroup("SIGTERM");
+        killTimer = setTimeout(() => {
+          killTree();
+          // Whatever still holds the pipes open must not hold this call open.
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }, input.killGraceMs);
+      });
     };
     const onAbort = (): void => {
       aborted = true;
@@ -123,16 +203,22 @@ export function runCliProcess(
     }, input.timeoutMs);
     input.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const finish = (
+    const finish = async (
       exitCode: number | null,
       killedBy: NodeJS.Signals | null,
       spawnError?: NodeJS.ErrnoException
-    ): void => {
+    ): Promise<void> => {
+      if (closed) return;
+      closed = true;
       clearTimeout(timer);
-      clearTimeout(killTimer);
       input.signal?.removeEventListener("abort", onAbort);
-      // The CLI has gone; anything of its group that ignored SIGTERM goes now.
-      if (terminating) signalProcessTree("SIGKILL");
+      if (termination) {
+        // The CLI has gone; whatever it left behind goes now, without waiting
+        // out the grace period.
+        await termination;
+        clearTimeout(killTimer);
+        killTree();
+      }
       resolve({
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: Buffer.concat(stderr).toString("utf8"),
@@ -172,10 +258,12 @@ export function runCliProcess(
       if (!overflowed) stderrBytes += chunk.length;
       keep(stderr, chunk);
     });
-    child.on("error", (error: NodeJS.ErrnoException) =>
-      finish(null, null, error)
-    );
-    child.on("close", (exitCode, killedBy) => finish(exitCode, killedBy));
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      void finish(null, null, error);
+    });
+    child.on("close", (exitCode, killedBy) => {
+      void finish(exitCode, killedBy);
+    });
     // A CLI that stops reading stdin (EPIPE) must not crash this process, but
     // whatever it then prints was not produced from the whole prompt.
     child.stdin.on("error", () => {
