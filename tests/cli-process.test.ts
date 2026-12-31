@@ -45,6 +45,7 @@ function run(bin: string, overrides: Partial<CliProcessInput> = {}) {
     killGraceMs: 200,
     maxOutputBytes: 1 << 20,
     treeSnapshotTimeoutMs: 2_000,
+    processListBin: "/bin/ps",
     signal: undefined,
     ...overrides,
   });
@@ -248,6 +249,102 @@ describe("runCliProcess process tree", () => {
     assert.equal(result.timedOut, true);
     assert.equal(result.killedBy, "SIGTERM");
     await assertDead(pidIn(pidFile));
+  });
+});
+
+describe("runCliProcess process listing", () => {
+  let originalEnv: NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    originalEnv = { ...process.env };
+  });
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in originalEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, originalEnv);
+  });
+
+  it("does not run a ps that comes earlier on the server's PATH", { timeout: 10_000 }, async () => {
+    const planted = path.join(workDir, "planted");
+    const marker = path.join(workDir, "planted-ps-ran");
+    mkdirSync(planted);
+    writeFileSync(
+      path.join(planted, "ps"),
+      `#!/bin/sh\necho ran > ${marker}\nexec /bin/ps "$@"\n`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = [planted, process.env.PATH].join(path.delimiter);
+
+    const result = await run(script("sleeps", "exec sleep 30"), { timeoutMs: 300 });
+
+    assert.equal(result.timedOut, true);
+    assert.equal(existsSync(marker), false, "the planted ps was run");
+  });
+
+  it("gives the listing a fixed environment, never the server's", { timeout: 10_000 }, async () => {
+    const dump = path.join(workDir, "listing-env");
+    const listing = script("listing", `env > ${dump}\nexec /bin/ps "$@"`);
+    process.env.PRIVATE_API_KEY = "secret-value";
+    process.env.LC_ALL = "tr_TR.UTF-8";
+
+    const result = await run(script("sleeps", "exec sleep 30"), {
+      timeoutMs: 300,
+      processListBin: listing,
+    });
+
+    assert.equal(result.timedOut, true);
+    const seen = new Map(
+      readFileSync(dump, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line): [string, string] => {
+          const at = line.indexOf("=");
+          return [line.slice(0, at), line.slice(at + 1)];
+        })
+    );
+    assert.equal(seen.get("PATH"), "/usr/bin:/bin");
+    assert.equal(seen.get("LC_ALL"), "C");
+    // What /bin/sh and macOS add to every process by themselves.
+    const addedBySystem = new Set(["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"]);
+    assert.deepEqual(
+      [...seen.keys()].filter((key) => !addedBySystem.has(key)).sort(),
+      ["LC_ALL", "PATH"]
+    );
+  });
+
+  it("still kills a helper in its own process group through the given listing binary", { timeout: 10_000 }, async () => {
+    const pidFile = path.join(workDir, "helper-pid");
+    const helper =
+      "process.on('SIGTERM', () => {}); console.log('up'); setTimeout(() => {}, 20000)";
+    const controller = new AbortController();
+    const pending = run(process.execPath, {
+      args: [
+        "-e",
+        `const { spawn } = require("node:child_process");
+         const helper = spawn(process.execPath, ["-e", ${JSON.stringify(helper)}], {
+           stdio: ["ignore", "pipe", "ignore"],
+           detached: true,
+         });
+         helper.stdout.once("data", () =>
+           require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(helper.pid))
+         );
+         setInterval(() => {}, 1000);`,
+      ],
+      processListBin: script("listing", 'exec /bin/ps "$@"'),
+      signal: controller.signal,
+    });
+    while (!existsSync(pidFile)) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    controller.abort();
+    assert.equal((await pending).aborted, true);
+    const giveUpAt = Date.now() + 2_000;
+    while (isAlive(pidIn(pidFile)) && Date.now() < giveUpAt) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(isAlive(pidIn(pidFile)), false);
   });
 });
 

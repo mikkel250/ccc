@@ -39,12 +39,23 @@ export interface CliProcessInput {
   maxOutputBytes: number;
   /** Longest the one process listing taken before a kill may run. */
   treeSnapshotTimeoutMs: number;
+  /** Absolute path of the `ps` binary that lists processes for a kill. */
+  processListBin: string;
   signal: AbortSignal | undefined;
 }
 
 /** Lists every process as `<pid> <parent pid>`; the same on macOS and Linux. */
-const PROCESS_LIST_COMMAND = "ps";
 const PROCESS_LIST_ARGS = ["-A", "-o", "pid=,ppid="];
+
+/**
+ * All the listing gets. It runs while a kill is under way, from an absolute
+ * path, and must neither be picked from the server's PATH nor see the
+ * server's variables, API keys among them.
+ */
+const PROCESS_LIST_ENV: Record<string, string> = {
+  PATH: "/usr/bin:/bin",
+  LC_ALL: "C",
+};
 
 /** Every pid below `rootPid` in a `ps -A -o pid=,ppid=` listing. */
 export function descendantsIn(processList: string, rootPid: number): number[] {
@@ -73,14 +84,20 @@ export function descendantsIn(processList: string, rootPid: number): number[] {
  * the process group is still signalled then.
  */
 function snapshotDescendants(
+  processListBin: string,
   rootPid: number,
   timeoutMs: number
 ): Promise<number[]> {
   return new Promise((resolve) => {
     execFile(
-      PROCESS_LIST_COMMAND,
+      processListBin,
       PROCESS_LIST_ARGS,
-      { timeout: timeoutMs, killSignal: "SIGKILL" },
+      {
+        // Next's types require NODE_ENV on ProcessEnv; the listing gets none.
+        env: PROCESS_LIST_ENV as NodeJS.ProcessEnv,
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+      },
       (error, stdout) => resolve(error ? [] : descendantsIn(stdout, rootPid))
     );
   });
@@ -179,6 +196,7 @@ export function runCliProcess(
       // Listed before any signal: once the CLI dies its children get a new
       // parent and can no longer be traced back to it.
       termination = snapshotDescendants(
+        input.processListBin,
         child.pid,
         input.treeSnapshotTimeoutMs
       ).then((pids) => {

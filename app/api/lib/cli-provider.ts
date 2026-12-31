@@ -69,6 +69,7 @@ const DEFAULT_CLI_KILL_GRACE_MS = 5_000;
 const DEFAULT_CLI_AUTH_CHECK_TIMEOUT_MS = 30_000;
 const DEFAULT_CLI_MAX_OUTPUT_BYTES = 8_388_608;
 const DEFAULT_CLI_TREE_SNAPSHOT_TIMEOUT_MS = 2_000;
+const DEFAULT_CLI_PS_BIN = "/bin/ps";
 const DEFAULT_CLI_DIAGNOSTIC_MAX_CHARS = 300;
 /**
  * The default usage-limit patterns. Each must match a tool's whole one-line
@@ -130,6 +131,21 @@ function getCliTreeSnapshotTimeoutMs(): number {
       DEFAULT_CLI_TREE_SNAPSHOT_TIMEOUT_MS
     )
   );
+}
+
+/**
+ * The `ps` that lists processes when a run has to be killed. Absolute, so it
+ * is never looked up on a PATH that something else could have changed.
+ */
+function getCliPsBin(): string {
+  const bin = getEnvString("CLI_PS_BIN", DEFAULT_CLI_PS_BIN)!;
+  if (!path.isAbsolute(bin)) {
+    throw new CliProviderError(
+      "config",
+      "CLI provider: CLI_PS_BIN must be an absolute path"
+    );
+  }
+  return bin;
 }
 
 /** Longest text that is still read as a tool's one-line diagnostic. */
@@ -528,6 +544,7 @@ type LoginProcessInput = Pick<
   | "killGraceMs"
   | "maxOutputBytes"
   | "treeSnapshotTimeoutMs"
+  | "processListBin"
 >;
 
 /**
@@ -596,6 +613,7 @@ export async function callCli(
   const { tool, model } = parseCliModel(requestedModel);
   assertCliEffort(reasoningEffort);
   const usageLimitPatterns = compileUsageLimitPatterns();
+  const processListBin = getCliPsBin();
   if (signal?.aborted) throw abortError();
 
   const adapter = CLI_TOOLS[tool];
@@ -622,6 +640,7 @@ export async function callCli(
       killGraceMs: getCliKillGraceMs(),
       maxOutputBytes: getCliMaxOutputBytes(),
       treeSnapshotTimeoutMs: getCliTreeSnapshotTimeoutMs(),
+      processListBin,
     };
     await assertSubscriptionLogin(tool, processInput);
     // The caller may have aborted while the login check was finishing.

@@ -613,6 +613,55 @@ describe("cli provider guard", () => {
   }
 });
 
+describe("cli provider process listing binary", () => {
+  for (const value of ["ps", "./ps", "bin/ps", "../bin/ps"]) {
+    it(`refuses the relative CLI_PS_BIN ${JSON.stringify(value)} before anything is spawned`, async () => {
+      process.env.CLI_PS_BIN = value;
+      for (const model of Object.values(MODELS)) {
+        const error = await assertFailure(run(model), "config");
+        assert.equal(
+          error.message,
+          "CLI provider: CLI_PS_BIN must be an absolute path"
+        );
+      }
+      assert.deepEqual(records(), []);
+    });
+  }
+
+  it("lists processes with the binary named in CLI_PS_BIN", { timeout: 10_000 }, async () => {
+    const marker = path.join(workDir, "listing-ran");
+    const listing = path.join(workDir, "listing.sh");
+    writeFileSync(listing, `#!/bin/sh\necho ran > ${marker}\nexec /bin/ps "$@"\n`, {
+      mode: 0o755,
+    });
+    process.env.CLI_PS_BIN = listing;
+    process.env.CLI_TIMEOUT_MS = "1500";
+    process.env.CLI_KILL_GRACE_MS = "200";
+    setScenario("hang_with_detached_grandchild");
+    await assertFailure(run(MODELS.pi), "timeout");
+    assert.equal(existsSync(marker), true, "the configured binary was not used");
+    await assertDead(grandchildPid(), "grandchild");
+  });
+
+  it("does not run a ps planted earlier on PATH when a run is killed", { timeout: 10_000 }, async () => {
+    const planted = path.join(workDir, "planted");
+    const marker = path.join(workDir, "planted-ps-ran");
+    mkdirSync(planted);
+    writeFileSync(
+      path.join(planted, "ps"),
+      `#!/bin/sh\necho ran > ${marker}\nexec /bin/ps "$@"\n`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = [planted, process.env.PATH].join(path.delimiter);
+    process.env.CLI_TIMEOUT_MS = "1500";
+    process.env.CLI_KILL_GRACE_MS = "200";
+    setScenario("hang_with_detached_grandchild");
+    await assertFailure(run(MODELS.pi), "timeout");
+    assert.equal(existsSync(marker), false, "the planted ps was run");
+    await assertDead(grandchildPid(), "grandchild");
+  });
+});
+
 describe("cli provider login check", () => {
   for (const scenario of ["logged_out", "api_key_login"]) {
     it(`refuses claude when ${scenario}`, async () => {
