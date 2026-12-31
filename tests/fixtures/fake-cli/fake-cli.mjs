@@ -3,6 +3,10 @@
  * Stand-in for the `claude`, `pi` and `agent` binaries. Appends one
  * JSON line per invocation to FAKE_CLI_RECORD and prints the canned output
  * picked by FAKE_CLI_SCENARIO. The tool is recognised from argv.
+ *
+ * FAKE_CLI_LEAK=1 makes every model run repeat the whole prompt on stderr
+ * (also shaped like flag errors) and inside whatever it prints on stdout, so
+ * tests can prove none of it leaves the provider.
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, readdirSync } from "node:fs";
@@ -24,8 +28,25 @@ function detectTool() {
 const tool = detectTool();
 const isAuthCheck = argv[0] === "auth";
 
+/** The prompt, when FAKE_CLI_LEAK is on and this is a model run. */
+let leak = "";
+
+function leakedStderr() {
+  if (!leak) return "";
+  // Content lines only: the role tags carry nothing private.
+  const lines = leak.split("\n").filter((line) => line && !/^<\/?\w+>$/.test(line));
+  return [
+    ...lines.map((line) => `error: unknown option '${line}'`),
+    ...lines.map((line) => `invalid argument ${line}`),
+    leak,
+  ].join("\n");
+}
+
+/** Text a tool reports, with the prompt appended when leaking. */
+const said = (text) => (leak ? `${text} ${leak}` : text);
+
 function finish(stdout, { stderr = "", code = 0 } = {}) {
-  process.stderr.write(stderr);
+  process.stderr.write(stderr + leakedStderr());
   process.stdout.write(stdout);
   process.exitCode = code;
 }
@@ -58,18 +79,22 @@ function claude() {
       return finish(
         reply({
           is_error: true,
-          result: "You've hit your session limit · resets 5pm",
+          result: said("You've hit your session limit · resets 5pm"),
         }),
         { code: 1 }
       );
     case "api_401":
       return finish(
-        reply({ is_error: true, api_error_status: 401, result: "denied" }),
+        reply({
+          is_error: true,
+          api_error_status: 401,
+          result: said("denied"),
+        }),
         { code: 1 }
       );
     case "failed":
       return finish(
-        reply({ is_error: true, result: "PRIVATE_OUTPUT broke" }),
+        reply({ is_error: true, result: said("PRIVATE_OUTPUT broke") }),
         { code: 1 }
       );
     case "empty":
@@ -120,7 +145,7 @@ function pi(prompt) {
           assistant({
             content: [],
             stopReason: "error",
-            errorMessage: "You have hit your ChatGPT usage limit",
+            errorMessage: said("You have hit your ChatGPT usage limit"),
           }),
         ]),
         { code: 1 }
@@ -133,7 +158,7 @@ function pi(prompt) {
           assistant({
             content: [],
             stopReason: "error",
-            errorMessage: "PRIVATE_OUTPUT broke",
+            errorMessage: said("PRIVATE_OUTPUT broke"),
           }),
         ]),
         { code: 1 }
@@ -160,12 +185,12 @@ function cursor() {
   switch (scenario) {
     case "usage_limit":
       return finish(
-        JSON.stringify({ type: "error", message: "You're out of usage" }),
+        JSON.stringify({ type: "error", message: said("You're out of usage") }),
         { code: 1 }
       );
     case "failed":
       return finish(
-        JSON.stringify({ type: "error", message: "PRIVATE_OUTPUT broke" }),
+        JSON.stringify({ type: "error", message: said("PRIVATE_OUTPUT broke") }),
         { code: 1 }
       );
     default:
@@ -182,6 +207,7 @@ function cursor() {
 
 function run(prompt) {
   if (isAuthCheck) return authCheck();
+  if (process.env.FAKE_CLI_LEAK === "1") leak = prompt;
   switch (scenario) {
     case "hang":
     case "hang_ignore_term":
@@ -199,12 +225,14 @@ function run(prompt) {
         );
         record({ grandchildPid: child.pid });
       }
+      process.stdout.write(leak);
+      process.stderr.write(leakedStderr());
       record({ ready: true });
       setInterval(() => {}, 1000);
       return undefined;
     }
     case "bad_json":
-      return finish("PRIVATE_OUTPUT {not json");
+      return finish(said("PRIVATE_OUTPUT {not json"));
     case "flag_error":
       return finish("", {
         stderr: "error: unknown option '--nope'\n",
@@ -213,7 +241,7 @@ function run(prompt) {
     case "stderr_content":
       return finish("", { stderr: `crash while reading ${prompt}\n`, code: 2 });
     case "plain_text_limit":
-      return finish("You have hit your weekly limit\n", { code: 1 });
+      return finish(said("You have hit your weekly limit\n"), { code: 1 });
     case "custom_limit":
       return finish("", { stderr: "ration exhausted\n", code: 1 });
     default:

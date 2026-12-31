@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { inspect } from "node:util";
 import type Anthropic from "@anthropic-ai/sdk";
 import {
   callCli,
@@ -64,7 +65,7 @@ beforeEach(() => {
     CLI_CLAUDE_BIN: FAKE_CLI,
     CLI_PI_BIN: FAKE_CLI,
     CLI_CURSOR_BIN: FAKE_CLI,
-    CLI_ENV_PASSTHROUGH: "FAKE_CLI_RECORD,FAKE_CLI_SCENARIO",
+    CLI_ENV_PASSTHROUGH: "FAKE_CLI_RECORD,FAKE_CLI_SCENARIO,FAKE_CLI_LEAK",
     CLI_AUTH_CHECK_TTL_MS: "0",
     FAKE_CLI_RECORD: recordFile,
     FAKE_CLI_SCENARIO: "success",
@@ -551,10 +552,11 @@ describe("cli provider errors", () => {
     });
   }
 
-  it("keeps a flag error's detail", async () => {
+  it("describes a flag error without repeating the CLI's words", async () => {
     process.env.FAKE_CLI_SCENARIO = "flag_error";
     const error = await assertFailure(run(MODELS.pi), "failed");
-    assert.match(error.message, /unknown option '--nope'/);
+    assert.match(error.message, /rejected a command-line option/);
+    assert.doesNotMatch(error.message, /nope/);
   });
 
   it("never copies other stderr into the message", async () => {
@@ -572,6 +574,101 @@ describe("cli provider errors", () => {
     assert.equal(getCliErrorKind(new Error("usage limit")), undefined);
     assert.equal(isCliUsageLimitError(undefined), false);
   });
+});
+
+describe("cli provider keeps prompt text out of errors and logs", () => {
+  const MARKER = "LEAKMARK7f3a";
+  const LEAK_SYSTEM = `${MARKER} system line`;
+  const LEAK_MESSAGES = [
+    { role: "user" as const, content: `${MARKER} first line\n${MARKER} second` },
+  ];
+  const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
+
+  /** Run `work` and return what it threw plus everything written to console. */
+  async function capture(
+    work: () => Promise<unknown>
+  ): Promise<{ error: unknown; logged: string }> {
+    const logged: string[] = [];
+    const original = CONSOLE_METHODS.map((name) => console[name]);
+    for (const name of CONSOLE_METHODS) {
+      console[name] = (...args: unknown[]) => {
+        logged.push(args.map((arg) => inspect(arg, { depth: null })).join(" "));
+      };
+    }
+    try {
+      await work();
+    } catch (error) {
+      return { error, logged: logged.join("\n") };
+    } finally {
+      CONSOLE_METHODS.forEach((name, index) => {
+        console[name] = original[index]!;
+      });
+    }
+    assert.fail("expected the run to fail");
+  }
+
+  /** Every string reachable from the error: message, stack, cause, properties. */
+  function errorText(error: unknown): string {
+    assert.ok(error instanceof Error, String(error));
+    const own = Object.getOwnPropertyNames(error).map((name) =>
+      inspect(Reflect.get(error, name), { depth: null, showHidden: true })
+    );
+    return [
+      String(error),
+      error.message,
+      error.stack ?? "",
+      inspect(error.cause, { depth: null, showHidden: true }),
+      inspect(error, { depth: null, showHidden: true, getters: true }),
+      ...own,
+    ].join("\n");
+  }
+
+  const FAILURE_MODES: Array<[keyof typeof MODELS, string]> = [
+    ["claude", "usage_limit"],
+    ["claude", "api_401"],
+    ["claude", "failed"],
+    ["claude", "bad_json"],
+    ["pi", "usage_limit"],
+    ["pi", "failed"],
+    ["pi", "crash_after_echo"],
+    ["pi", "bad_json"],
+    ["cursor", "usage_limit"],
+    ["cursor", "failed"],
+    ["cursor", "bad_json"],
+    ["cursor", "plain_text_limit"],
+    ["cursor", "stderr_content"],
+    ["pi", "flag_error"],
+    ["pi", "custom_limit"],
+    ["pi", "hang"],
+  ];
+
+  beforeEach(() => {
+    process.env.FAKE_CLI_LEAK = "1";
+    process.env.CLI_TIMEOUT_MS = "1500";
+    process.env.CLI_KILL_GRACE_MS = "200";
+  });
+
+  for (const [tool, scenario] of FAILURE_MODES) {
+    it(`${tool} ${scenario}: echoed prompt text stays inside the provider`, { timeout: 10_000 }, async () => {
+      process.env.FAKE_CLI_SCENARIO = scenario;
+      const direct = await capture(() =>
+        callCli(LEAK_MESSAGES, LEAK_SYSTEM, { model: MODELS[tool] })
+      );
+      // The fake really did see and echo the marker.
+      assert.match(modelRun().stdin, new RegExp(MARKER));
+      assert.ok(direct.error instanceof CliProviderError, String(direct.error));
+      assert.doesNotMatch(errorText(direct.error), new RegExp(MARKER));
+      assert.doesNotMatch(direct.logged, new RegExp(MARKER));
+
+      const viaChat = await capture(() =>
+        chat(LEAK_MESSAGES, LEAK_SYSTEM, { model: MODELS[tool] })
+      );
+      assert.ok(viaChat.error instanceof CliProviderError, String(viaChat.error));
+      assert.doesNotMatch(errorText(viaChat.error), new RegExp(MARKER));
+      assert.doesNotMatch(viaChat.logged, new RegExp(MARKER));
+      assert.match(viaChat.logged, /cli failed:/, "chat() logged the failure");
+    });
+  }
 });
 
 describe("cli provider timeout and abort", () => {

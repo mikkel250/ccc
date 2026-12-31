@@ -16,7 +16,6 @@ import path from "node:path";
 import {
   getEnvNumber,
   getEnvString,
-  truncateSafeLogDetail,
   type ReasoningEffort,
 } from "../../../lib/env";
 import { isProductionLikeDeploy } from "./tailor-auth";
@@ -525,9 +524,18 @@ function matchesUsageLimit(text: string): boolean {
   return patterns.some((pattern) => new RegExp(pattern, "i").test(text));
 }
 
-/** The only stderr line safe to repeat: the CLI rejecting one of our flags. */
+/**
+ * A CLI rejecting one of our flags. It only picks which fixed description is
+ * used: the line may be an echoed prompt line, so it is never repeated.
+ */
 const CLI_FLAG_ERROR_LINE =
-  /^(error: option |(error: )?(unknown|unrecognized|unexpected|invalid) (option|argument|flag)\b).*$/im;
+  /^(error: option |(error: )?(unknown|unrecognized|unexpected|invalid) (option|argument|flag)\b)/im;
+
+/** Facts about a finished process that are safe in a message or a log line. */
+function describeProcess(result: ProcessResult): string {
+  const bytes = (text: string): number => Buffer.byteLength(text, "utf8");
+  return `exit ${result.exitCode}; stdout ${bytes(result.stdout)} bytes, stderr ${bytes(result.stderr)} bytes`;
+}
 
 function classifyFailure(
   tool: CliTool,
@@ -563,14 +571,12 @@ function classifyFailure(
       `CLI provider (${tool}): unusable output`
     );
   }
-  const flagError = result.stdout.trim()
-    ? undefined
-    : CLI_FLAG_ERROR_LINE.exec(stderr)?.[0];
+  const rejectedFlag = !result.stdout.trim() && CLI_FLAG_ERROR_LINE.test(stderr);
   return new CliProviderError(
     "failed",
-    `CLI provider (${tool}): run failed (exit ${result.exitCode})${
-      flagError ? `: ${truncateSafeLogDetail(flagError)}` : ""
-    }`
+    `CLI provider (${tool}): ${
+      rejectedFlag ? "the CLI rejected a command-line option" : "run failed"
+    } (${describeProcess(result)})`
   );
 }
 
