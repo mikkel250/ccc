@@ -1094,3 +1094,33 @@ describe("checkDraft: honest rewordings are not flagged", () => {
     assert.deepEqual(found(draft), []);
   });
 });
+
+// The same promise for the tracing rules: periods, counted nouns, shares, hedged lists, zero claims, the character
+// set, request names and sentences about the company.
+describe("checkDraft: honest rewordings under the tracing rules are not flagged", () => {
+  const rewordings: [LineName, string, string[]][] = [
+    ["bullet", "Estimated annual savings: $120K, from ending a vendor contract.", ["e1.b2"]],
+    ["bullet", "Ended a vendor contract worth an estimated $120K per annum.", ["e1.b2"]],
+    ["bullet", "Yearly savings of roughly $120K (estimated) after retiring a vendor contract.", ["e1.b2"]],
+    ["bullet", "Three engineers, a booking service, 85 clinics.", ["e1.b0"]],
+    ["bullet", "Ran a crew of 3 engineers; the booking service they built is used at 85 clinics.", ["e1.b0"]],
+    ["bullet", "Took about 35% off page load times.", ["e1.b1"]],
+    ["bullet", "Pages now load in about 35% less time, thanks to server-side caching.", ["e1.b1"]],
+    ["bullet", "Led \u201Cbookings\u201D \u2013 three engineers\u2019 work, used by 85\u00A0clinics.", ["e1.b0"]],
+    ["project", "Moved 1,200 carrier records to PostgreSQL with no service interruption.", ["e0.s1.b1"]],
+    ["project", "Setup for carriers now takes 4 hours rather than 3 days.", ["e0.s1.b0"]],
+    ["project", "Rebuilt the carrier portal in React and Node.js: 3 days of setup became 4 hours.", ["e0.s1.b0"]],
+    ["side", "Weather alerts for hikers: a TypeScript side project, packaged with Docker.", ["p0.b0"]],
+    ["summary", "Engineer who led a three-person team, cut page load time by about 35% and saved an estimated $120K a year.", ["e1.b0", "e1.b1", "e1.b2"]],
+    ["letter", "I led three engineers on a booking service. The Product Engineer role at Fernhollow Freight asks for the same steady work.", ["e1.b0"]],
+    ["letter", "We were a team of three, and our service reached 85 clinics. You run 500 depots, so reliability matters to you too.", ["e1.b0"]],
+    ["letter", "At Bramblewick Health we cut page load time by about 35%, and I would enjoy doing the same for you.", ["e1.b1"]],
+    ["reply", "Thank you for the note. My CV is attached: I rebuilt a portal in React and cut carrier setup from 3 days to 4 hours.", ["e0.s1.b0"]],
+  ];
+  for (const [name, text, factIds] of rewordings) {
+    it(`allows ${name}: ${text}`, () => {
+      const issues = check(draftWith(name, text, factIds)).map((issue) => `${issue.code} at ${issue.where}: ${issue.message}`);
+      assert.deepEqual(issues, []);
+    });
+  }
+});

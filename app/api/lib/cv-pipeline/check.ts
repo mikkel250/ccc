@@ -2,6 +2,26 @@
  * Code check of a draft against its cited facts (plan section "Rules the code
  * check enforces"). Pure: no I/O, no logging, no model.
  *
+ * The contract: a tracing check over a closed character set. It answers three
+ * questions and no others.
+ * 1. Does every number, year, employer, title, tool and link in a printable
+ *    string occur in a source that place may use?
+ * 2. Is every hedge and status the source attaches to a number still attached
+ *    in the line?
+ * 3. Does any banned rule match?
+ *
+ * It does not judge meaning: which of two nouns a number counts when the
+ * wording is free, whether a verb is stronger than the fact, whether a
+ * paraphrase amounts to an absolute. The pipeline's `verify` model step judges
+ * that line by line. The rules that tie a number to what it counts (counted
+ * noun, team size, a shared word for a percentage or multiple) and the reach of
+ * a hedge are best effort: extra protection, not a guarantee.
+ *
+ * Characters: a printable string holds only tab, printable ASCII, Latin letters
+ * and `config/cv/characters.json`. Anything else is an error naming the code
+ * point. Sources are compared in their plain form (`normaliseText`); a cited
+ * fact that still has another character then is an error at the citing line.
+ *
  * `Issue.where` is safe to log, so ids that do not resolve appear by position
  * (`cv.roles.2`), never as the text the model wrote. Positions are 0-based.
  *
@@ -14,16 +34,23 @@
  *   for nothing: a cited fact from that entry has to name the tool.
  * - Letter and reply are read sentence by sentence. A sentence may also
  *   restate the job description and the research only when it addresses the
- *   company ("you", "your") or names it (the request's company, or the plan's
- *   when the job description has that name), and has no
- *   "I", "my" or "me". Every other sentence, a subjectless one included, is a
+ *   company ("you", "your") or names it in full (the request's company, or the
+ *   plan's when the job description has that name), and has no first person,
+ *   singular or plural. Every other sentence, a subjectless one included, is a
  *   statement about the candidate and is supported only by the cited facts.
- * - The company and role named in the request are accepted in the letter and
- *   reply. `plan.company` and `plan.jobTitle` are model-written, so they are
- *   accepted only when the job description has them.
+ * - The company and role named in the request need no source in the letter and
+ *   reply (the role in the headline too), but only where the full name stands:
+ *   the role "Terraform Engineer" does not free "Terraform". `plan.company` and
+ *   `plan.jobTitle` are model-written, so they count only when the job
+ *   description has them.
+ * - Text that cites nothing (headline, skill category and items, greeting,
+ *   closing) states no number and no absolute, unless all of it is the value
+ *   the pack or the request has for that field.
  *
- * Banned rules run over `printableStrings`: every string that can reach a
- * document, whether the model wrote it or the assembler copies it from the pack.
+ * Banned rules, characters, fact ids and placeholders are checked over
+ * `printableStrings`: every string that can reach a document, whether the model
+ * wrote it or the assembler copies it from the pack. A rule with a `scope`
+ * applies only to lines citing a fact of that scope.
  */
 import type { CheckConfig } from "./check-config";
 import {

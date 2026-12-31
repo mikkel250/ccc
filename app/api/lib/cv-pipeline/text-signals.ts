@@ -4,6 +4,11 @@
  *
  * Bias: when a comparison is unclear these functions report "no match". A
  * false alarm costs one revision; a miss ships an untrue claim.
+ *
+ * Declined: `unsafePatternReason` does not reject repeated alternatives that
+ * overlap (`(?:a|aa)+`). Patterns come from this repo's config and the owner's
+ * own manifest, never from a job description or a model, so the screen is best
+ * effort against typing mistakes.
  */
 
 // ---------------------------------------------------------------------------
