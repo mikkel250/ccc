@@ -8,8 +8,9 @@
 //   scan-report.mjs semgrep <report.json>
 //   scan-report.mjs zizmor <report.json> <workflows>
 //
-// Exits 1 on any finding, any scanner error, an unreadable report, or a scan
-// that covered less than the repo is known to contain (FLOORS).
+// Exits 1 on any finding, any scanner error, an unreadable report, a report
+// with a field missing or of the wrong type, or a scan that covered less than
+// the repo is known to contain (FLOORS).
 //
 // CI logs are public, so a finding is printed as rule id, severity, file and
 // line only. Matched text, code lines, scanner messages and the raw JSON are
@@ -52,6 +53,48 @@ function record(value) {
  */
 function list(value) {
   return Array.isArray(value) ? value : [];
+}
+
+/**
+ * The objects in a list the report must have. A list that is missing or
+ * mistyped must not read as "nothing found", so its name is added to
+ * `malformed`, as is a list holding something other than an object.
+ * @param {unknown} value
+ * @param {string} name
+ * @param {Set<string>} malformed
+ * @returns {Record<string, unknown>[]}
+ */
+function records(value, name, malformed) {
+  if (!Array.isArray(value)) malformed.add(name);
+  return list(value).map((item) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) malformed.add(`${name}[]`);
+    return record(item);
+  });
+}
+
+/**
+ * The same for a list the scanner leaves out when it is empty.
+ * @param {unknown} value
+ * @param {string} name
+ * @param {Set<string>} malformed
+ * @returns {Record<string, unknown>[]}
+ */
+function optionalRecords(value, name, malformed) {
+  return value === undefined ? [] : records(value, name, malformed);
+}
+
+/**
+ * Adds a line for each malformed field. Only field names are printed, never
+ * their values.
+ * @param {string} kind
+ * @param {string[]} lines
+ * @param {Set<string>} malformed
+ * @param {boolean} failed whether findings or a floor already failed the scan
+ * @returns {ScanReport}
+ */
+function verdict(kind, lines, malformed, failed) {
+  for (const name of malformed) lines.push(`${kind}: malformed report: ${name}`);
+  return { lines, failed: failed || malformed.size > 0 };
 }
 
 /**
@@ -106,14 +149,16 @@ export function reportExport(paths) {
  * @returns {ScanReport}
  */
 export function reportShellcheck(doc, fileCount) {
-  const comments = list(record(doc).comments).map(record);
+  /** @type {Set<string>} */
+  const malformed = new Set();
+  const comments = records(record(doc).comments, "comments", malformed);
   const lines = [`shellcheck: ${fileCount} files, ${comments.length} findings`];
   for (const c of comments) {
     lines.push(`  ${field(c.level)} ${field(c.file)}${lineSuffix(c.line)} SC${field(c.code)}`);
   }
   const tooFew = fileCount < FLOORS.shellcheckFiles;
   if (tooFew) lines.push(`shellcheck: expected at least ${FLOORS.shellcheckFiles} files`);
-  return { lines, failed: comments.length > 0 || tooFew };
+  return verdict("shellcheck", lines, malformed, comments.length > 0 || tooFew);
 }
 
 /**
@@ -131,14 +176,16 @@ export function parseGitleaksCommitCount(log) {
  * @returns {ScanReport}
  */
 export function reportGitleaks(doc, commitsScanned) {
-  const findings = list(doc).map(record);
+  /** @type {Set<string>} */
+  const malformed = new Set();
+  const findings = records(doc, "findings", malformed);
   const lines = [`gitleaks: ${commitsScanned} commits scanned, ${findings.length} findings`];
   for (const f of findings) {
     lines.push(`  ${field(f.RuleID)} ${field(f.File)}${lineSuffix(f.StartLine)} commit ${field(f.Commit)}`);
   }
   const noCommits = commitsScanned <= 0;
   if (noCommits) lines.push("gitleaks: scanned no commits");
-  return { lines, failed: findings.length > 0 || noCommits };
+  return verdict("gitleaks", lines, malformed, findings.length > 0 || noCommits);
 }
 
 /**
@@ -146,12 +193,15 @@ export function reportGitleaks(doc, commitsScanned) {
  * @returns {ScanReport}
  */
 export function reportTrivy(doc) {
-  const results = list(record(doc).Results).map(record);
+  /** @type {Set<string>} */
+  const malformed = new Set();
+  const results = records(record(doc).Results, "Results", malformed);
   /** @type {string[]} */
   const findings = [];
   for (const r of results) {
+    if (typeof r.Target !== "string") malformed.add("Results[].Target");
     const target = field(r.Target);
-    for (const v of list(r.Vulnerabilities).map(record)) {
+    for (const v of optionalRecords(r.Vulnerabilities, "Vulnerabilities", malformed)) {
       const fixed =
         typeof v.FixedVersion === "string" && v.FixedVersion !== ""
           ? v.FixedVersion.split(",").map((version) => field(version.trim())).join(", ")
@@ -160,13 +210,14 @@ export function reportTrivy(doc) {
         `${field(v.Severity)} ${target} ${field(v.VulnerabilityID)} ${field(v.PkgName)} ${field(v.InstalledVersion)} (fixed in ${fixed})`
       );
     }
-    for (const m of list(r.Misconfigurations).map(record)) {
+    for (const m of optionalRecords(r.Misconfigurations, "Misconfigurations", malformed)) {
+      if (typeof m.Status !== "string") malformed.add("Misconfigurations[].Status");
       // Trivy reports passed checks too.
       if (m.Status !== "FAIL") continue;
       const line = lineSuffix(record(m.CauseMetadata).StartLine);
       findings.push(`${field(m.Severity)} ${target}${line} ${field(m.ID)}`);
     }
-    for (const s of list(r.Secrets).map(record)) {
+    for (const s of optionalRecords(r.Secrets, "Secrets", malformed)) {
       findings.push(`${field(s.Severity)} ${target}${lineSuffix(s.StartLine)} ${field(s.RuleID)}`);
     }
   }
@@ -176,7 +227,7 @@ export function reportTrivy(doc) {
   if (tooFew) lines.push(`trivy: expected at least ${FLOORS.trivyTargets} targets`);
   const noLockfile = !results.some((r) => r.Target === TRIVY_REQUIRED_TARGET);
   if (noLockfile) lines.push(`trivy: ${TRIVY_REQUIRED_TARGET} was not scanned`);
-  return { lines, failed: findings.length > 0 || tooFew || noLockfile };
+  return verdict("trivy", lines, malformed, findings.length > 0 || tooFew || noLockfile);
 }
 
 /**
@@ -197,10 +248,15 @@ function semgrepErrorLine(error) {
  * @returns {ScanReport}
  */
 export function reportSemgrep(doc) {
+  /** @type {Set<string>} */
+  const malformed = new Set();
   const root = record(doc);
-  const scanned = list(record(root.paths).scanned).filter((p) => typeof p === "string");
-  const results = list(root.results).map(record);
-  const errors = list(root.errors).map(record);
+  const paths = record(root.paths).scanned;
+  if (!Array.isArray(paths)) malformed.add("paths.scanned");
+  const scanned = list(paths).filter((p) => typeof p === "string");
+  if (scanned.length !== list(paths).length) malformed.add("paths.scanned[]");
+  const results = records(root.results, "results", malformed);
+  const errors = records(root.errors, "errors", malformed);
   const underTests = scanned.filter((p) => p.startsWith(SEMGREP_REQUIRED_DIR)).length;
   const lines = [
     `semgrep: ${scanned.length} files (${underTests} under ${SEMGREP_REQUIRED_DIR}), ${results.length} findings, ${errors.length} errors`,
@@ -215,7 +271,7 @@ export function reportSemgrep(doc) {
   if (tooFew) lines.push(`semgrep: expected at least ${FLOORS.semgrepFiles} files`);
   const noTests = underTests === 0;
   if (noTests) lines.push(`semgrep: ${SEMGREP_REQUIRED_DIR} was not scanned`);
-  return { lines, failed: results.length > 0 || errors.length > 0 || tooFew || noTests };
+  return verdict("semgrep", lines, malformed, results.length > 0 || errors.length > 0 || tooFew || noTests);
 }
 
 /**
@@ -224,7 +280,10 @@ export function reportSemgrep(doc) {
  * @returns {ScanReport}
  */
 export function reportZizmor(doc, workflowCount) {
-  const all = list(doc).map(record);
+  /** @type {Set<string>} */
+  const malformed = new Set();
+  const all = records(doc, "findings", malformed);
+  if (all.some((f) => typeof f.ignored !== "boolean")) malformed.add("findings[].ignored");
   const findings = all.filter((f) => f.ignored !== true);
   const ignored = all.length - findings.length;
   const lines = [
@@ -240,7 +299,7 @@ export function reportZizmor(doc, workflowCount) {
   }
   const tooFew = workflowCount < FLOORS.zizmorWorkflows;
   if (tooFew) lines.push(`zizmor: expected at least ${FLOORS.zizmorWorkflows} workflow files`);
-  return { lines, failed: findings.length > 0 || tooFew };
+  return verdict("zizmor", lines, malformed, findings.length > 0 || tooFew);
 }
 
 const USAGE = `usage: scan-report.mjs export <paths-file>

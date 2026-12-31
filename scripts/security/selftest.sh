@@ -177,6 +177,34 @@ must_fail 'symlinked file' '^export: refusing to scan symlinked path: zz-selftes
 ! grep -Eq '^shellcheck: [0-9]+ ' "$log" || fail "shellcheck ran on a tree with a symlinked file"
 restore
 
+# A report missing a field it must have, or with one of the wrong type, fails
+# instead of counting as nothing found. First through scan.sh, with a semgrep
+# stub whose report covers enough files and says nothing else.
+bad=$tmp/bad
+mkdir "$bad"
+semgrep_version=$(sed -n 's/^semgrep==\([0-9.]*\).*/\1/p' scripts/security/requirements/semgrep.txt)
+{
+  printf '{"paths":{"scanned":["tests/a.ts"'
+  for i in {1..120}; do printf ',"app/file-%s.ts"' "$i"; done
+  printf ']}}\n'
+} > "$bad/semgrep.json"
+# shellcheck disable=SC2016 # the stub's own variable, not expanded here
+printf '#!/bin/sh\nif [ "$1" = --version ]; then echo %s; else cat "%s"; fi\n' \
+  "$semgrep_version" "$bad/semgrep.json" > "$bad/semgrep"
+chmod +x "$bad/semgrep"
+must_fail 'semgrep report without results or errors' '^semgrep: malformed report: results$' \
+  env PATH="$bad:$PATH" bash scripts/security/scan.sh semgrep
+grep -Fxq 'semgrep: malformed report: errors' "$log" || fail 'semgrep report: the missing errors field was not reported'
+# Then the report helper on its own, for the other scanners.
+helper() { node scripts/security/scan-report.mjs "$@"; }
+echo '{}' > "$bad/empty.json"
+echo '1 commits scanned' > "$bad/gitleaks.log"
+echo '{"Results":[{"Target":"package-lock.json","Vulnerabilities":{}}]}' > "$bad/trivy.json"
+must_fail 'malformed shellcheck report' '^shellcheck: malformed report: comments$' helper shellcheck "$bad/empty.json" 5
+must_fail 'malformed gitleaks report' '^gitleaks: malformed report: findings$' helper gitleaks "$bad/empty.json" "$bad/gitleaks.log"
+must_fail 'malformed trivy report' '^trivy: malformed report: Vulnerabilities$' helper trivy "$bad/trivy.json"
+must_fail 'malformed zizmor report' '^zizmor: malformed report: findings$' helper zizmor "$bad/empty.json" 2
+
 # A missing tool stops its scan with that one message, and in CI so does a
 # version other than the pinned one. Neither may go on to scan.
 bin=$tmp/bin
@@ -316,6 +344,7 @@ done
 ! grep -Eq '(^|[ /])secrets/|(^|[ /])\.env([: ]|$)' "$planted" || fail "the scan read an ignored private path"
 
 ((rc != 0)) || fail "the scan passed on planted problems"
+! grep -Eq ': malformed report: ' "$clean" "$planted" || fail "a real scanner report was read as malformed"
 grep -Fxq "failed: $scanners" "$planted" || fail "not every scanner failed ($scanners)"
 
 # expect <scanner> <regex>: the regex must appear in that scanner's part of the

@@ -348,3 +348,52 @@ describe("reportZizmor", () => {
     assert.match(output(report), /zizmor: expected at least \d+ workflow files/);
   });
 });
+
+describe("a malformed report", () => {
+  const scanned = [...manyPaths(FLOORS.semgrepFiles, "app"), "tests/route.test.ts"];
+  const lockfile = { Target: "package-lock.json" };
+  const files = FLOORS.shellcheckFiles;
+  const workflows = FLOORS.zizmorWorkflows;
+
+  const cases: [string, () => { lines: string[]; failed: boolean }, string][] = [
+    ["shellcheck without comments", () => reportShellcheck({}, files), "shellcheck: malformed report: comments"],
+    ["shellcheck with a non-object comment", () => reportShellcheck({ comments: ["x"] }, files), "shellcheck: malformed report: comments[]"],
+    ["gitleaks that is not an array", () => reportGitleaks({}, 3), "gitleaks: malformed report: findings"],
+    ["gitleaks that is null", () => reportGitleaks(null, 3), "gitleaks: malformed report: findings"],
+    ["trivy without Results", () => reportTrivy({}), "trivy: malformed report: Results"],
+    ["trivy with a result without a Target", () => reportTrivy({ Results: [lockfile, {}] }), "trivy: malformed report: Results[].Target"],
+    [
+      "trivy with Vulnerabilities of the wrong type",
+      () => reportTrivy({ Results: [{ ...lockfile, Vulnerabilities: {} }] }),
+      "trivy: malformed report: Vulnerabilities",
+    ],
+    [
+      "trivy with Secrets of the wrong type",
+      () => reportTrivy({ Results: [{ ...lockfile, Secrets: "x" }] }),
+      "trivy: malformed report: Secrets",
+    ],
+    [
+      "trivy with a misconfiguration without a Status",
+      () => reportTrivy({ Results: [{ ...lockfile, Misconfigurations: [{ ID: "DS-0002" }] }] }),
+      "trivy: malformed report: Misconfigurations[].Status",
+    ],
+    ["semgrep without results", () => reportSemgrep({ paths: { scanned }, errors: [] }), "semgrep: malformed report: results"],
+    ["semgrep without errors", () => reportSemgrep({ paths: { scanned }, results: [] }), "semgrep: malformed report: errors"],
+    [
+      "semgrep with a scanned path that is not a string",
+      () => reportSemgrep(semgrepDoc([...scanned, 1 as unknown as string])),
+      "semgrep: malformed report: paths.scanned[]",
+    ],
+    ["semgrep without paths", () => reportSemgrep({ results: [], errors: [] }), "semgrep: malformed report: paths.scanned"],
+    ["zizmor that is not an array", () => reportZizmor({}, workflows), "zizmor: malformed report: findings"],
+    ["zizmor with a finding without ignored", () => reportZizmor([{ ident: "x" }], workflows), "zizmor: malformed report: findings[].ignored"],
+  ];
+
+  for (const [name, build, line] of cases) {
+    it(`fails: ${name}`, () => {
+      const report = build();
+      assert.equal(report.failed, true);
+      assert.ok(report.lines.includes(line), output(report));
+    });
+  }
+});
