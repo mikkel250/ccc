@@ -72,11 +72,11 @@ const LINK_FIELDS = new Set(["url", "linkUrl"]);
 
 // None of these may backtrack: they run over model-written text.
 const CONTROL_EXCEPT_TAB = /[^\P{Cc}\t]/u;
-/** `[...]` and `{...}`: fact ids and placeholders when they hold a letter. */
-const BRACKETED = /\[[^\[\]]*\]|\{[^{}]*\}/g;
+/** Square brackets and braces mark fact ids and placeholders; nested or unpaired ones do too. */
+const BRACKET_OR_BRACE = /[[\]{}]/u;
 /** A letter, digit, currency sign, opening quote or `(`; or `.`, `~`, `#`, `+` before a letter or digit; or `<` before a digit. */
 const ALLOWED_START = /^(?:[\p{L}\p{N}\p{Sc}\p{Pi}"'„‚(]|[.~#+][\p{L}\p{N}]|<\p{N})/u;
-const NUMBERED_ITEM = /^\p{N}{1,3}[.)]\s/u;
+const NUMBERED_ITEM = /^\p{N}+[.)]\s/u;
 const EDGE_WHITESPACE = /^\s|\s$/u;
 /** Inline Markdown and HTML delimiters. An underscore is legal only between two letters or digits. */
 const INLINE_MARKUP = /[*`]|~~|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|<[\p{L}\/!]|\]\(|!\[/u;
@@ -88,7 +88,7 @@ function isPrintableText(value: string): boolean {
     !NUMBERED_ITEM.test(value) &&
     !EDGE_WHITESPACE.test(value) &&
     !INLINE_MARKUP.test(value) &&
-    !(value.match(BRACKETED) ?? []).some((token) => /\p{L}/u.test(token))
+    !BRACKET_OR_BRACE.test(value)
   );
 }
 
@@ -117,12 +117,13 @@ function isPrintableLink(value: string): boolean {
  *   or `<` immediately followed by a digit (`<5 ms`). Anything else is refused,
  *   which closes every block-level Markdown form: list marks, block quotes,
  *   headings, rules, tables and indented code. A start that reads as a numbered
- *   list item (one to three digits, `.` or `)`, a space) is refused too.
+ *   list item (digits, `.` or `)`, a space) is refused too, a year included
+ *   (`2019. Moved`; `3.5 years` is fine).
  * - No whitespace at either end.
  * - Inline rule. Refused anywhere: `*`, a backtick, `~~`, `__`, an underscore
  *   that is not between two letters or digits (`_word_`; `max_tokens` is fine),
  *   `<` followed by a letter, `/` or `!`, `](` and `![`.
- * - No `[...]` or `{...}` holding a letter: fact ids and placeholders.
+ * - No `[`, `]`, `{` or `}` anywhere: fact ids and placeholders.
  *
  * A link field (`url`, `linkUrl`) is empty or an http or https URL that parses,
  * names a host and has no whitespace, control character, quote, bracket, brace
