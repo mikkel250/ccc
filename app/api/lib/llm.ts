@@ -14,7 +14,7 @@ import { toTraceOptions, type TracePayload } from './tracers/tracer';
 import { getDeepSeekBaseUrl, getEnvBoolean, getEnvNumber, getLLMConfig, getDefaultLlmModel, getLlmTimeoutMs, truncateSafeLogDetail } from '../../../lib/env';
 import type { ReasoningEffort } from '../../../lib/env';
 import { parseNamespacedProvider, KNOWN_PROVIDERS, type Provider } from '../../../lib/providers';
-import { callCli, getCliCallDeadlineMs } from './cli-provider';
+import { callCli } from './cli-provider';
 import anthropicModels from '../../../config/anthropic-models.json';
 
 // Re-exported for backward compatibility — llm.ts was the historical home of
@@ -955,7 +955,8 @@ async function raceWithLlmDeadline<T>(
  * Central entry for all LLM chat completions. Resolves model from options or AI_MODEL,
  * dispatches to the correct provider integration, and records traces for observability.
  * Every dispatch is bounded by `LLM_TIMEOUT_MS` (default 5 min), except `cli`,
- * which is bounded by its own `CLI_TIMEOUT_MS`-based deadline. The awaited
+ * which is awaited until `callCli` settles: it applies `CLI_TIMEOUT_MS` itself
+ * and returns only once its process is gone. The awaited
  * Langfuse record that follows is separately bounded by `LANGFUSE_FLUSH_TIMEOUT_MS`.
  */
 export async function chat(
@@ -966,28 +967,40 @@ export async function chat(
   const model = options.model || getDefaultLlmModel();
   const provider = detectProvider(model);
   const startTime = Date.now();
-  const timeoutMs = provider === 'cli' ? getCliCallDeadlineMs() : getLlmTimeoutMs();
-  const deadline = llmAbortAfter(timeoutMs);
   const callerSignal = options.signal;
-  const combined = callerSignal
-    ? combineAbortSignals(callerSignal, deadline.signal)
-    : { signal: deadline.signal, dispose: () => {} };
-  const signal = combined.signal;
+  const dispatch = (signal: AbortSignal | undefined): Promise<ChatResponse> =>
+    dispatchProvider(provider, messages, systemPrompt, {
+      ...options,
+      model,
+      signal,
+    });
+  let disposeSignals = (): void => {};
 
   console.log(`LLM dispatch: ${model} (${provider})`);
 
   try {
-    const response = await raceWithLlmDeadline(
-      dispatchProvider(provider, messages, systemPrompt, {
-        ...options,
-        model,
-        signal,
-      }),
-      deadline,
-      timeoutMs,
-      callerSignal,
-      signal
-    );
+    let response: ChatResponse;
+    if (provider === 'cli') {
+      // Awaited to the end, never raced: callCli owns its deadline, abort
+      // handling and kill grace, and settles only after its process is dead
+      // and its temp directory removed. Settling a cancellation earlier would
+      // let a retry overlap a CLI that is still running.
+      response = await dispatch(callerSignal);
+    } else {
+      const timeoutMs = getLlmTimeoutMs();
+      const deadline = llmAbortAfter(timeoutMs);
+      const combined = callerSignal
+        ? combineAbortSignals(callerSignal, deadline.signal)
+        : { signal: deadline.signal, dispose: () => {} };
+      disposeSignals = combined.dispose;
+      response = await raceWithLlmDeadline(
+        dispatch(combined.signal),
+        deadline,
+        timeoutMs,
+        callerSignal,
+        combined.signal
+      );
+    }
 
     const tracePayload = buildLlmTracePayload({
       provider,
@@ -1038,6 +1051,6 @@ export async function chat(
 
     throw error;
   } finally {
-    combined.dispose();
+    disposeSignals();
   }
 }

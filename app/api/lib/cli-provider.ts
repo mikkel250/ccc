@@ -113,13 +113,16 @@ function getCliAuthCheckTimeoutMs(): number {
 }
 
 /**
- * Deadline `chat()` applies to a cli call. It sits above the provider's own
- * timers so a slow run is reported with kind `timeout` after its process has
- * been killed, rather than cut off by the generic LLM deadline.
+ * The longest one cli call can take by this provider's own timers: the login
+ * check, the model run, and for each of the two a process listing and a kill
+ * grace period. `chat()` applies no deadline of its own to a cli call; this is
+ * for callers that need to size a deadline around one.
  */
 export function getCliCallDeadlineMs(): number {
   return (
-    getCliAuthCheckTimeoutMs() + getCliTimeoutMs() + 2 * getCliKillGraceMs()
+    getCliAuthCheckTimeoutMs() +
+    getCliTimeoutMs() +
+    2 * (getCliTreeSnapshotTimeoutMs() + getCliKillGraceMs())
   );
 }
 

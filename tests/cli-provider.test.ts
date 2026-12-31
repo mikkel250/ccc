@@ -1206,6 +1206,39 @@ describe("chat() with a cli model", () => {
     );
   });
 
+  it("settles a cancelled call only once the CLI is dead and its temp directory is gone", { timeout: 10_000 }, async () => {
+    process.env.CLI_TIMEOUT_MS = "8000";
+    // Long enough that settling at the abort itself would be caught below.
+    process.env.CLI_KILL_GRACE_MS = "1000";
+    setScenario("hang_ignore_term");
+    const controller = new AbortController();
+    const pending = chat(MESSAGES, SYSTEM, {
+      model: MODELS.pi,
+      signal: controller.signal,
+    });
+    await untilReady();
+    const { pid, cwd } = modelRun();
+    assert.equal(existsSync(cwd), true);
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    // Checked at once: nothing is left to finish behind the caller's back.
+    assert.equal(isAlive(pid), false, "the CLI is still running");
+    assert.equal(existsSync(cwd), false, "the temp directory is still there");
+    assert.equal(
+      records().filter((r) => r.signal === "SIGTERM").length,
+      1,
+      "the CLI got SIGTERM and ignored it"
+    );
+  });
+
+  it("does not put a deadline of its own on a cli call", async () => {
+    // Every timer chat() could apply is far shorter than this run takes.
+    process.env.LLM_TIMEOUT_MS = "1";
+    setScenario("auth_slow");
+    const response = await chat(MESSAGES, SYSTEM, { model: MODELS.claude });
+    assert.equal(response.content, "claude says hi");
+  });
+
   it("defaults the run timeout to ten minutes and leaves room above it", () => {
     assert.ok(getCliCallDeadlineMs() > 600_000);
   });
