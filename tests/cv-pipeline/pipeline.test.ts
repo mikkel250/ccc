@@ -1,0 +1,651 @@
+import { afterEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  getPipelineConfig,
+  runCvPipeline,
+  type BuiltDocuments,
+  type CvPipelineDeps,
+  type LayoutResult,
+  type PipelineConfig,
+} from "../../app/api/lib/cv-pipeline/pipeline";
+import { listDraftLines, type StepPrompt } from "../../app/api/lib/cv-pipeline/prompts";
+import type { StepFailureReason, StepRequest, StepResult } from "../../app/api/lib/cv-pipeline/step-runner";
+import type {
+  CvPipelineInput,
+  CvPipelineSuccess,
+  Draft,
+  Fact,
+  Issue,
+  Pack,
+  PipelineStepName,
+  RoleKind,
+} from "../../app/api/lib/cv-pipeline/types";
+
+// ---------------------------------------------------------------------------
+// Invented pack
+// ---------------------------------------------------------------------------
+
+function fact(id: string, scope: string, text: string): Fact {
+  return { id, scope, text, kind: "bullet" };
+}
+
+const FACTS: Fact[] = [
+  fact("e0.b0", "role:e0", "Cut invoice export time from about 40 minutes to 6."),
+  fact("e0.b1", "role:e0", "Ran the weekly on-call handover for a team of 5."),
+  fact("e1.b0", "role:e1", "Answered around 30 customer tickets a day."),
+];
+
+const PACK: Pack = {
+  name: "Wren Okafor",
+  contact: { location: "Lisbon", phone: "555 0100", email: "wren@example.com", links: [] },
+  roles: [
+    { id: "e0", title: "Software Engineer, Crumbline", dates: "2021 - Present", years: "2021 – Present", factIds: ["e0.b0", "e0.b1"], subroles: [] },
+    { id: "e1", title: "Support Agent, Pennywhistle", dates: "2018 - 2021", years: "2018 – 2021", factIds: ["e1.b0"], subroles: [] },
+  ],
+  sideProjects: [],
+  skills: [{ id: "sk0", category: "Languages", items: ["TypeScript"] }],
+  education: [{ id: "ed0", text: "BSc Geography, Harrowgate College" }],
+  certifications: [],
+  facts: Object.fromEntries(FACTS.map((entry) => [entry.id, entry])),
+  guides: { voice: "Short sentences.", story: "A builder who talks to customers.", avoid: [] },
+  banned: [],
+  examples: [
+    { name: "alder", cvText: "ALDER-CV-MARKER", letterText: "ALDER-LETTER", jdText: "Alder posting" },
+    { name: "birch", cvText: "BIRCH-CV-MARKER", letterText: "BIRCH-LETTER", jdText: "Birch posting" },
+  ],
+};
+
+const KIND: RoleKind = {
+  id: "software-engineering",
+  label: "Software engineering",
+  describes: "Builds software.",
+  lead: "Recent engineering work.",
+  condense: "Support roles shrink.",
+  omitSections: [],
+  sectionOrder: ["summary", "experience", "skills", "education"],
+  maxCvPages: 2,
+  targetCvWords: 900,
+  targetLetterWords: 350,
+};
+
+const HOURLY: RoleKind = { ...KIND, id: "field-hourly", label: "Hourly work", maxCvPages: 1 };
+
+// ---------------------------------------------------------------------------
+// Model answers
+// ---------------------------------------------------------------------------
+
+function planJson(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    roleKind: "software-engineering",
+    company: "Fernhollow Freight",
+    jobTitle: "Product Engineer",
+    headline: "Product Engineer",
+    needs: [{ need: "faster exports", factIds: ["e0.b0"] }],
+    leadWith: "Exports.",
+    roles: [
+      { roleId: "e0", treatment: "full" },
+      { roleId: "e1", treatment: "condensed" },
+    ],
+    sideProjectIds: [],
+    factIds: ["e0.b0", "e0.b1", "e1.b0"],
+    leaveOut: [],
+    gaps: ["no Terraform"],
+    jdAsksForAiCoding: false,
+    example: { name: "alder", close: true },
+    letterAngle: "The export story.",
+    ...overrides,
+  });
+}
+
+type Bullet = [text: string, priority?: number];
+
+interface DraftSpec {
+  e0?: Bullet[];
+  e1?: Bullet[];
+  summary?: string;
+  letter?: string[] | null;
+  reply?: string;
+}
+
+function bullets(roleId: string, list: Bullet[]) {
+  return list.map(([text, priority]) => ({ text, factIds: [`${roleId}.b0`], ...(priority ? { priority } : {}) }));
+}
+
+function draftJson(spec: DraftSpec = {}): string {
+  const letter = spec.letter === undefined ? ["Opening paragraph.", "Closing paragraph."] : spec.letter;
+  return JSON.stringify({
+    cv: {
+      headline: "Product Engineer",
+      summary: { text: spec.summary ?? "I build tools for small teams.", factIds: ["e0.b0"] },
+      roles: [
+        { roleId: "e0", bullets: bullets("e0", spec.e0 ?? [["E0-A", 5], ["E0-B", 3]]) },
+        { roleId: "e1", bullets: bullets("e1", spec.e1 ?? [["E1-A", 2]]) },
+      ],
+      sideProjects: [],
+      skills: [{ category: "Languages", items: ["TypeScript"] }],
+      educationIds: ["ed0"],
+      certificationIds: [],
+    },
+    ...(letter ? { letter: { greeting: "Dear team,", paragraphs: letter.map((text) => ({ text, factIds: ["e0.b0"] })), closing: "Regards," } } : {}),
+    ...(spec.reply ? { reply: { text: spec.reply, factIds: [] } } : {}),
+  });
+}
+
+function reviewJson(problems: Record<string, string>[] = []): string {
+  return JSON.stringify({ problems });
+}
+
+// ---------------------------------------------------------------------------
+// Fakes
+// ---------------------------------------------------------------------------
+
+type Scripted = string | { fail: StepFailureReason };
+type Script = Partial<Record<PipelineStepName, Scripted[]>>;
+
+const CONFIG: PipelineConfig = {
+  steps: {
+    plan: { models: ["x/planner"], maxTokens: 100, temperature: 0 },
+    write: { models: ["x/writer"], effort: "low", maxTokens: 100, temperature: 0 },
+    review: { models: ["y/reviewer"], maxTokens: 100, temperature: 0 },
+    revise: { models: ["x/reviser"], maxTokens: 100, temperature: 0 },
+  },
+  maxTrims: 8,
+  trimBatch: 3,
+  requireLayout: true,
+  craftExample: "birch",
+  blockingReviewKinds: ["overclaim", "avoid_list", "mismatch"],
+  maxLetterPages: 1,
+};
+
+function bulletTexts(draft: Draft): string[] {
+  return draft.cv.roles.flatMap((role) => (role.bullets ?? []).map((bullet) => bullet.text));
+}
+
+function letterWords(draft: Draft): number {
+  const text = (draft.letter?.paragraphs ?? []).map((paragraph) => paragraph.text).join(" ").trim();
+  return text === "" ? 0 : text.split(/\s+/).length;
+}
+
+/** Flags lines by marker so each test decides what the code check finds. */
+function markerCheck(draft: Draft): Issue[] {
+  const issues: Issue[] = [];
+  for (const line of listDraftLines(draft)) {
+    if (line.text.includes("ZERO-DOWNTIME")) issues.push({ code: "absolute_unsupported", severity: "error", where: line.where, message: "unsupported absolute" });
+    if (line.text.includes("INVENTED-42")) issues.push({ code: "number_untraced", severity: "error", where: line.where, message: "untraced number" });
+    if (line.text.includes("WARNME")) issues.push({ code: "first_person_in_bullet", severity: "warn", where: line.where, message: "first person" });
+  }
+  return issues;
+}
+
+interface HarnessOptions {
+  config?: Partial<PipelineConfig>;
+  check?: (draft: Draft) => Issue[];
+  /** CV bullets that fit on one page. */
+  bulletsPerPage?: number;
+  /** Letter words that fit on one page. */
+  letterWordsPerPage?: number;
+  layoutFails?: boolean;
+  orphan?: boolean;
+  buildThrows?: boolean;
+  roleKinds?: RoleKind[];
+}
+
+function harness(script: Script, options: HarnessOptions = {}) {
+  const requests: { step: PipelineStepName; models: string[]; effort?: string; prompt: StepPrompt }[] = [];
+  const layouts: string[] = [];
+  const perPage = options.bulletsPerPage ?? 4;
+  const lettersPerPage = options.letterWordsPerPage ?? 50;
+  let clock = 0;
+
+  const runStep = async <T>(request: StepRequest<T>): Promise<StepResult<T>> => {
+    requests.push({ step: request.step, models: request.models, effort: request.effort, prompt: request.prompt });
+    const next = script[request.step]?.shift();
+    if (next === undefined) throw new Error(`unexpected ${request.step} call`);
+    clock += 10;
+    const row = { step: request.step, model: request.models[0], attempt: 1, ms: 10, promptTokens: 100, completionTokens: 20, estCostUsd: 0.01 };
+    if (typeof next !== "string") return { ok: false, reason: next.fail, telemetry: [{ ...row, outcome: "error" }] };
+    const parsed = request.parse(next);
+    if (!parsed.ok) return { ok: false, reason: "bad_output", telemetry: [{ ...row, outcome: "bad_output" }] };
+    return { ok: true, data: parsed.data, model: request.models[0], telemetry: [{ ...row, outcome: "ok" }] };
+  };
+
+  const build = async (draft: Draft): Promise<BuiltDocuments> => {
+    if (options.buildThrows) throw new Error("Could not build .docx: unprintable text at summary");
+    return {
+      cvDocx: Buffer.from(`cv:${bulletTexts(draft).length}`),
+      ...(draft.letter ? { letterDocx: Buffer.from(`letter:${letterWords(draft)}`), letterText: draft.letter.paragraphs.map((p) => p.text).join("\n\n") } : {}),
+      curatedJson: { bullets: bulletTexts(draft) },
+    };
+  };
+
+  const layout = async (docx: Buffer): Promise<LayoutResult> => {
+    const [kind, raw] = docx.toString().split(":");
+    layouts.push(docx.toString());
+    if (options.layoutFails) return { ok: false, error: "PDF rendering failed" };
+    const count = Number(raw);
+    const pages = kind === "cv" ? Math.max(1, Math.ceil(count / perPage)) : count > lettersPerPage ? 2 : 1;
+    const lastPageLines = kind === "cv" ? (((count - 1) % perPage) + 1) * 2 : 10;
+    return {
+      ok: true,
+      pdf: Buffer.from(`pdf-of-${docx.toString()}`),
+      inspection: { pages, lastPageLines, orphans: options.orphan ? [{ page: 1, text: "teams." }] : [] },
+    };
+  };
+
+  const deps: CvPipelineDeps = {
+    pack: PACK,
+    roleKinds: options.roleKinds ?? [KIND, HOURLY],
+    config: { ...CONFIG, ...options.config },
+    runStep,
+    check: (draft) => (options.check ?? markerCheck)(draft),
+    build,
+    layout,
+    nonce: () => "n7q2",
+    now: () => clock,
+  };
+  return { deps, requests, layouts, script };
+}
+
+const INPUT: CvPipelineInput = {
+  jobDescription: "JD-MARKER We need a product engineer.",
+  company: "Fernhollow Freight",
+  role: "Product Engineer",
+  wantLetter: true,
+  wantReply: false,
+  wantPdf: false,
+};
+
+function succeeded(result: Awaited<ReturnType<typeof runCvPipeline>>): CvPipelineSuccess {
+  assert.ok(result.ok, result.ok ? "" : result.error);
+  return result;
+}
+
+function codes(result: CvPipelineSuccess, severity: Issue["severity"] = "error"): string[] {
+  return result.issues.filter((issue) => issue.severity === severity).map((issue) => `${issue.code}@${issue.where}`);
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe("runCvPipeline: clean run", () => {
+  it("plans, writes, reviews and renders, and skips the revision when nothing was found", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review"]);
+    assert.deepEqual(requests.map((request) => request.models[0]), ["x/planner", "x/writer", "y/reviewer"]);
+    assert.equal(requests[1].effort, "low");
+    assert.equal(result.roleKind, "software-engineering");
+    assert.equal(result.exampleUsed, "alder");
+    assert.deepEqual(result.gaps, ["no Terraform"]);
+    assert.equal(result.cv.docxBase64, Buffer.from("cv:3").toString("base64"));
+    assert.equal(result.cv.pages, 1);
+    assert.equal(result.cv.pdfBase64, undefined, "no PDF unless asked");
+    assert.equal(result.letter?.pages, 1);
+    assert.equal(result.letterText, "Opening paragraph.\n\nClosing paragraph.");
+    assert.deepEqual(result.curatedJson, { bullets: ["E0-A", "E0-B", "E1-A"] });
+    assert.equal(result.steps.length, 3);
+    assert.deepEqual(result.totals, { ms: 30, promptTokens: 300, completionTokens: 60, estCostUsd: 0.03 });
+  });
+
+  it("returns PDFs when asked, and the reply when asked", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [draftJson({ reply: "Thanks for writing." })], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, { ...INPUT, wantPdf: true, wantReply: true }));
+    assert.equal(result.cv.pdfBase64, Buffer.from("pdf-of-cv:3").toString("base64"));
+    assert.equal(result.letter?.pdfBase64, Buffer.from("pdf-of-letter:4").toString("base64"));
+    assert.equal(result.replyText, "Thanks for writing.");
+  });
+
+  it("writes no letter when none is wanted", async () => {
+    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson({ letter: null })], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, { ...INPUT, wantLetter: false }));
+    assert.equal(result.letter, undefined);
+    assert.equal(result.letterText, undefined);
+    assert.deepEqual(layouts, ["cv:3"]);
+  });
+});
+
+describe("runCvPipeline: examples", () => {
+  it("gives the writer the planner's example and never a withheld one", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, { ...INPUT, excludeExamples: ["Alder"] }));
+    const [plan, write] = requests;
+    assert.ok(!plan.prompt.user.includes("alder") && !plan.prompt.system.includes("alder"));
+    assert.ok(!`${write.prompt.system}${write.prompt.user}`.includes("ALDER-CV-MARKER"));
+    assert.equal(result.exampleUsed, "birch", "falls back to the craft example");
+    assert.ok(result.reviewerNotes.some((note) => note.includes("craft only")));
+  });
+
+  it("says so when the example is not close to the job", async () => {
+    const { deps, requests } = harness({ plan: [planJson({ example: { name: "alder", close: false } })], write: [draftJson()], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.exampleUsed, "alder");
+    assert.ok(`${requests[1].prompt.system}${requests[1].prompt.user}`.includes("ALDER-CV-MARKER"));
+    assert.ok(result.reviewerNotes.some((note) => note.includes("craft only")));
+  });
+
+  it("runs without an example when none is left", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, { ...INPUT, excludeExamples: ["alder", "birch"] }));
+    assert.equal(result.exampleUsed, null);
+    assert.equal(result.status, "ready");
+  });
+});
+
+describe("runCvPipeline: role kind", () => {
+  it("uses a forced role kind whatever the planner answers", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, { ...INPUT, roleKind: "field-hourly" }));
+    assert.equal(result.roleKind, "field-hourly");
+    assert.ok(requests[1].prompt.system.includes("Hourly work") || requests[1].prompt.user.includes("Hourly work"));
+  });
+
+  it("refuses an unknown forced role kind before calling any model", async () => {
+    const { deps, requests } = harness({});
+    const result = await runCvPipeline(deps, { ...INPUT, roleKind: "astronaut" });
+    assert.ok(!result.ok);
+    assert.equal(result.status, 422);
+    assert.equal(requests.length, 0);
+  });
+});
+
+describe("runCvPipeline: check, review, one revision", () => {
+  it("revises once when the code check finds something, and is ready when the recheck is clean", async () => {
+    const { deps, requests } = harness({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["E0-A with ZERO-DOWNTIME", 5], ["E0-B", 3]] })],
+      review: [reviewJson()],
+      revise: [draftJson()],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise"]);
+    assert.ok(requests[3].prompt.user.includes("absolute_unsupported") || requests[3].prompt.user.includes("unsupported absolute"));
+    assert.deepEqual(result.curatedJson, { bullets: ["E0-A", "E0-B", "E1-A"] });
+  });
+
+  it("revises for reviewer problems alone, and lists none that the revision removed", async () => {
+    const { deps, requests } = harness({
+      plan: [planJson()],
+      write: [draftJson({ summary: "I am a results-driven engineer." })],
+      review: [reviewJson([{ where: "cv.summary", kind: "generic", quote: "results-driven engineer", problem: "Any candidate could say this." }])],
+      revise: [draftJson()],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.ok(requests[3].prompt.user.includes("Any candidate could say this."));
+    assert.deepEqual(result.reviewerNotes, []);
+  });
+
+  it("marks the draft needs_review when an error survives the one revision, and does not revise again", async () => {
+    const stubborn = draftJson({ e0: [["E0-A with INVENTED-42", 5], ["E0-B", 3]] });
+    const { deps, requests } = harness({ plan: [planJson()], write: [stubborn], review: [reviewJson()], revise: [stubborn] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["number_untraced@cv.e0.b0"]);
+    assert.equal(requests.filter((request) => request.step === "revise").length, 1);
+  });
+
+  it("is ready with warnings only", async () => {
+    const warned = draftJson({ e0: [["E0-A WARNME", 5], ["E0-B", 3]] });
+    const { deps } = harness({ plan: [planJson()], write: [warned], review: [reviewJson()], revise: [warned] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result, "warn"), ["first_person_in_bullet@cv.e0.b0"]);
+  });
+
+  it("keeps the first draft when the revision has more errors", async () => {
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["E0-A WARNME", 5], ["E0-B", 3]] })],
+      review: [reviewJson()],
+      revise: [draftJson({ e0: [["E0-A with INVENTED-42", 5], ["E0-B", 3]] })],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(result.curatedJson, { bullets: ["E0-A WARNME", "E0-B", "E1-A"] });
+    assert.deepEqual(codes(result), []);
+    assert.ok(result.reviewerNotes.some((note) => note.includes("revision was not kept")));
+  });
+
+  it("flags a reviewer problem whose words are still there: blocking kinds as errors, others as warnings", async () => {
+    const draft = draftJson({ summary: "I led the migration and I am a results-driven engineer." });
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draft],
+      review: [
+        reviewJson([
+          { where: "cv.summary", kind: "overclaim", quote: "led the  Migration", problem: "The facts say he helped, not led." },
+          { where: "cv.summary", kind: "generic", quote: "results-driven engineer", problem: "Generic." },
+          { where: "cv.e0.b0", kind: "voice", quote: "words that are not in the draft", problem: "Stiff." },
+        ]),
+      ],
+      revise: [draft],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["review_unresolved@cv.summary"]);
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.summary"]);
+    assert.equal(result.reviewerNotes.length, 2);
+    assert.ok(result.reviewerNotes[0].includes("The facts say he helped, not led."));
+  });
+
+  it("does not send the plan to the reviewer", async () => {
+    const { deps, requests } = harness({ plan: [planJson({ leadWith: "LEADWITH-MARKER", letterAngle: "ANGLE-MARKER" })], write: [draftJson()], review: [reviewJson()] });
+    succeeded(await runCvPipeline(deps, INPUT));
+    const review = `${requests[2].prompt.system}${requests[2].prompt.user}`;
+    assert.ok(!review.includes("LEADWITH-MARKER") && !review.includes("ANGLE-MARKER"));
+    assert.ok(review.includes("JD-MARKER"));
+  });
+});
+
+describe("runCvPipeline: step failures", () => {
+  it("fails with 422 when the plan or the draft never became usable, 503 when no model was available", async () => {
+    const badPlan = await runCvPipeline(harness({ plan: ["not json"] }).deps, INPUT);
+    assert.ok(!badPlan.ok);
+    assert.equal(badPlan.status, 422);
+    assert.equal(badPlan.steps.length, 1);
+
+    const noModel = await runCvPipeline(harness({ plan: [{ fail: "usage_limit" }] }).deps, INPUT);
+    assert.ok(!noModel.ok);
+    assert.equal(noModel.status, 503);
+
+    const badDraft = await runCvPipeline(harness({ plan: [planJson()], write: ["{}"] }).deps, INPUT);
+    assert.ok(!badDraft.ok);
+    assert.equal(badDraft.status, 422);
+    assert.equal(badDraft.steps.length, 2);
+  });
+
+  it("returns the draft as needs_review when the review could not run, and still revises code issues", async () => {
+    const { deps, requests } = harness({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["E0-A with ZERO-DOWNTIME", 5], ["E0-B", 3]] })],
+      review: [{ fail: "timeout" }],
+      revise: [draftJson()],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["step_failed@review"]);
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise"]);
+  });
+
+  it("returns the first draft as needs_review when the revision could not run", async () => {
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["E0-A with ZERO-DOWNTIME", 5], ["E0-B", 3]] })],
+      review: [reviewJson([{ where: "cv.e0.b1", kind: "voice", quote: "", problem: "Stiff." }])],
+      revise: [{ fail: "bad_output" }],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result).sort(), ["absolute_unsupported@cv.e0.b0", "step_failed@revise"]);
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.e0.b1"], "nothing was revised, so every problem remains");
+  });
+
+  it("stops with a failure when the caller aborts during any step", async () => {
+    for (const script of [
+      { plan: [{ fail: "aborted" as const }] },
+      { plan: [planJson()], write: [draftJson()], review: [{ fail: "aborted" as const }] },
+      { plan: [planJson()], write: [draftJson({ summary: "WARNME" })], review: [reviewJson()], revise: [{ fail: "aborted" as const }] },
+    ]) {
+      const result = await runCvPipeline(harness(script).deps, INPUT);
+      assert.ok(!result.ok);
+      assert.equal(result.status, 503);
+    }
+  });
+
+  it("stops with a failure when the caller aborts while the letter is being cut", async () => {
+    const { deps } = harness(
+      { plan: [planJson()], write: [draftJson({ letter: ["one two three four five six"] })], review: [reviewJson()], trim: [{ fail: "aborted" }] },
+      { letterWordsPerPage: 5 }
+    );
+    const result = await runCvPipeline(deps, INPUT);
+    assert.ok(!result.ok);
+    assert.equal(result.status, 503);
+  });
+
+  it("fails with 422 when the documents cannot be built", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] }, { buildThrows: true });
+    const result = await runCvPipeline(deps, INPUT);
+    assert.ok(!result.ok);
+    assert.equal(result.status, 422);
+    assert.ok(!result.error.includes("summary"), "the error does not pass builder detail through");
+  });
+});
+
+describe("runCvPipeline: layout", () => {
+  const ten: Bullet[] = [["A5", 5], ["B1", 1], ["C4", 4], ["D2", 2], ["E3", 3], ["F3", 3], ["G5", 5]];
+
+  it("drops the weakest bullets, later ones first on a tie, until the CV fits", async () => {
+    // 7 + 3 = 10 bullets at 4 a page is 3 pages with 2 bullets on the last.
+    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson({ e0: ten, e1: [["H2", 2], ["I4", 4], ["J1", 1]] })], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.equal(result.cv.pages, 2);
+    assert.deepEqual(result.curatedJson, { bullets: ["A5", "C4", "D2", "E3", "F3", "G5", "H2", "I4"] });
+    assert.deepEqual(layouts.filter((entry) => entry.startsWith("cv")), ["cv:10", "cv:8"]);
+  });
+
+  it("cuts a batch at a time when the CV is more than a page over", async () => {
+    const many: Bullet[] = Array.from({ length: 13 }, (_, i): Bullet => [`M${i}`, 3]);
+    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson({ e0: many })], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.cv.pages, 2);
+    assert.deepEqual(layouts.filter((entry) => entry.startsWith("cv")), ["cv:14", "cv:11", "cv:8"]);
+  });
+
+  it("never removes a role's only bullet; a CV that cannot be cut further needs review", async () => {
+    const { deps } = harness(
+      { plan: [planJson({ roleKind: "field-hourly" })], write: [draftJson({ e0: [["ONLY-0", 1]], e1: [["ONLY-1", 1]] })], review: [reviewJson()] },
+      { bulletsPerPage: 1 }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["cv_over_page_limit@layout.cv"]);
+    assert.deepEqual(result.curatedJson, { bullets: ["ONLY-0", "ONLY-1"] });
+  });
+
+  it("stops after the configured number of cuts and reports the overrun", async () => {
+    const many: Bullet[] = Array.from({ length: 13 }, (_, i): Bullet => [`M${i}`, 3]);
+    const { deps } = harness({ plan: [planJson()], write: [draftJson({ e0: many })], review: [reviewJson()] }, { config: { maxTrims: 1 } });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["cv_over_page_limit@layout.cv"]);
+    assert.equal(result.cv.pages, 3);
+  });
+
+  it("skips a bullet whose removal would break a check, and cuts the next weakest", async () => {
+    const check = (draft: Draft): Issue[] =>
+      bulletTexts(draft).some((text) => text.includes("proof of concept"))
+        ? []
+        : [{ code: "status_qualifier_missing", severity: "error", where: "cv.e0", message: "qualifier lost" }];
+    const e0: Bullet[] = [["A5", 5], ["B1 proof of concept", 1], ["C4", 4], ["D2", 2], ["E3", 3], ["F3", 3], ["G5", 5], ["H5", 5]];
+    const { deps } = harness({ plan: [planJson()], write: [draftJson({ e0, e1: [["I5", 5]] })], review: [reviewJson()] }, { check });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.curatedJson, { bullets: ["A5", "B1 proof of concept", "C4", "E3", "F3", "G5", "H5", "I5"] });
+  });
+
+  it("needs review when the layout could not be checked, unless configured otherwise", async () => {
+    const script = (): Script => ({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const strict = succeeded(await runCvPipeline(harness(script(), { layoutFails: true }).deps, INPUT));
+    assert.equal(strict.status, "needs_review");
+    assert.deepEqual(codes(strict), ["layout_unverified@layout.cv", "layout_unverified@layout.letter"]);
+    assert.equal(strict.cv.pages, undefined);
+
+    const lenient = succeeded(await runCvPipeline(harness(script(), { layoutFails: true, config: { requireLayout: false } }).deps, INPUT));
+    assert.equal(lenient.status, "ready");
+    assert.deepEqual(codes(lenient, "warn"), ["layout_unverified@layout.cv", "layout_unverified@layout.letter"]);
+  });
+
+  it("reports a single word left on its own line as a warning", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] }, { orphan: true });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result, "warn"), ["orphan_line@layout.cv", "orphan_line@layout.letter"]);
+  });
+
+  it("asks once for a shorter letter when it runs over a page, and takes only the letter from the answer", async () => {
+    const long = ["one two three four", "five six seven eight"];
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ letter: long })],
+        review: [reviewJson()],
+        trim: [draftJson({ letter: ["one two three"], e0: [["CHANGED-CV", 5]] })],
+      },
+      { letterWordsPerPage: 5 }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.equal(result.letterText, "one two three");
+    assert.equal(result.letter?.pages, 1);
+    assert.deepEqual(result.curatedJson, { bullets: ["E0-A", "E0-B", "E1-A"] }, "the CV is not touched by the letter cut");
+    assert.deepEqual(requests.at(-1)?.models, ["x/reviser"]);
+  });
+
+  it("keeps the longer letter and needs review when the cut fails, is still too long or breaks a check", async () => {
+    const long = ["one two three four", "five six seven eight"];
+    for (const trim of [{ fail: "timeout" as const }, draftJson({ letter: ["one two three four five six"] }), draftJson({ letter: ["INVENTED-42"] })]) {
+      const { deps } = harness({ plan: [planJson()], write: [draftJson({ letter: long })], review: [reviewJson()], trim: [trim] }, { letterWordsPerPage: 5 });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
+      assert.equal(result.letterText, long.join("\n\n"));
+    }
+  });
+});
+
+describe("getPipelineConfig", () => {
+  const KEYS = ["TAILOR_MODEL", "CV_PIPELINE_WRITE_MODELS", "CV_PIPELINE_WRITE_EFFORT", "CV_PIPELINE_REVIEW_EFFORT", "CV_PIPELINE_MAX_TRIMS", "CV_PIPELINE_BLOCKING_REVIEW_KINDS"];
+  const saved = new Map(KEYS.map((key) => [key, process.env[key]]));
+
+  afterEach(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it("reads a model chain and effort per step, falling back to TAILOR_MODEL", () => {
+    process.env.TAILOR_MODEL = "anthropic/fallback-model";
+    process.env.CV_PIPELINE_WRITE_MODELS = " cli/claude/one , anthropic/two ,";
+    process.env.CV_PIPELINE_WRITE_EFFORT = "Low";
+    process.env.CV_PIPELINE_MAX_TRIMS = "3";
+    process.env.CV_PIPELINE_BLOCKING_REVIEW_KINDS = "overclaim";
+    const config = getPipelineConfig();
+    assert.deepEqual(config.steps.write.models, ["cli/claude/one", "anthropic/two"]);
+    assert.equal(config.steps.write.effort, "low");
+    assert.deepEqual(config.steps.plan.models, ["anthropic/fallback-model"]);
+    assert.equal(config.steps.plan.effort, undefined);
+    assert.equal(config.maxTrims, 3);
+    assert.deepEqual(config.blockingReviewKinds, ["overclaim"]);
+  });
+
+  it("refuses an effort it does not know", () => {
+    process.env.CV_PIPELINE_REVIEW_EFFORT = "enormous";
+    assert.throws(() => getPipelineConfig(), /CV_PIPELINE_REVIEW_EFFORT/);
+  });
+});
