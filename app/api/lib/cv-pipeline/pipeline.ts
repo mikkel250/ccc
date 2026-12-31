@@ -1,0 +1,505 @@
+/**
+ * The CV pipeline: plan, write, check in code, review in a fresh context,
+ * revise once, check again, render and fit the layout.
+ *
+ * Nothing is passed quietly. A draft with any error left is returned marked
+ * `needs_review` with the reasons; a run that never produced a draft fails.
+ *
+ * Privacy: prompts, drafts, issue messages and reviewer notes are private.
+ * This module logs nothing; errors it returns hold fixed text only.
+ */
+import {
+  getEnvBoolean,
+  getEnvFloat,
+  getEnvNumber,
+  getEnvString,
+  getTailorModel,
+  REASONING_EFFORTS,
+  type ReasoningEffort,
+} from "../../../../lib/env";
+import { parseDraft, parsePlan, parseReview, type ParseResult, type PlanContext } from "./parse";
+import {
+  buildPlanPrompt,
+  buildReviewPrompt,
+  buildRevisePrompt,
+  buildWritePrompt,
+  getMaxPlanFacts,
+  getMaxReviewProblems,
+  listDraftLines,
+  type StepPrompt,
+} from "./prompts";
+import type { StepFailureReason, StepRequest, StepResult } from "./step-runner";
+import type {
+  CvPipelineFailure,
+  CvPipelineInput,
+  CvPipelineResult,
+  Draft,
+  DraftLine,
+  Issue,
+  Pack,
+  PdfInspection,
+  PipelineStepName,
+  Plan,
+  RenderedDocument,
+  ReviewProblem,
+  RoleKind,
+  StepTelemetry,
+} from "./types";
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+export type ModelStep = "plan" | "write" | "review" | "revise";
+
+export interface StepSettings {
+  /** Namespaced model strings, tried in order. */
+  models: string[];
+  effort?: ReasoningEffort;
+  maxTokens: number;
+  temperature: number;
+}
+
+export interface PipelineConfig {
+  steps: Record<ModelStep, StepSettings>;
+  /** Most rounds of cutting bullets to fit the CV's page limit. */
+  maxTrims: number;
+  /** Bullets cut per round while the CV is more than a page over. */
+  trimBatch: number;
+  /** When true, a layout that could not be checked is an error, not a warning. */
+  requireLayout: boolean;
+  /** Example used for craft only when the planner finds none close to the job. Empty: none. */
+  craftExample: string;
+  /** Reviewer problem kinds that block `ready` when their words survive the revision. */
+  blockingReviewKinds: string[];
+  maxLetterPages: number;
+}
+
+const STEP_DEFAULTS: Record<ModelStep, { maxTokens: number; temperature: number }> = {
+  plan: { maxTokens: 8000, temperature: 0.2 },
+  write: { maxTokens: 16000, temperature: 0.6 },
+  review: { maxTokens: 6000, temperature: 0.2 },
+  revise: { maxTokens: 16000, temperature: 0.4 },
+};
+
+function csv(raw: string | undefined): string[] {
+  return (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
+}
+
+function stepSettings(step: ModelStep): StepSettings {
+  const prefix = `CV_PIPELINE_${step.toUpperCase()}`;
+  const models = csv(getEnvString(`${prefix}_MODELS`));
+  const rawEffort = getEnvString(`${prefix}_EFFORT`)?.trim().toLowerCase();
+  const effort = REASONING_EFFORTS.find((candidate) => candidate === rawEffort);
+  if (rawEffort && effort === undefined) {
+    throw new Error(`${prefix}_EFFORT must be one of: ${REASONING_EFFORTS.join(", ")}`);
+  }
+  return {
+    models: models.length ? models : [getTailorModel()],
+    ...(effort ? { effort } : {}),
+    maxTokens: Math.max(1, getEnvNumber(`${prefix}_MAX_TOKENS`, STEP_DEFAULTS[step].maxTokens)),
+    temperature: getEnvFloat(`${prefix}_TEMPERATURE`, STEP_DEFAULTS[step].temperature),
+  };
+}
+
+export function getPipelineConfig(): PipelineConfig {
+  return {
+    steps: { plan: stepSettings("plan"), write: stepSettings("write"), review: stepSettings("review"), revise: stepSettings("revise") },
+    maxTrims: Math.max(0, getEnvNumber("CV_PIPELINE_MAX_TRIMS", 8)),
+    trimBatch: Math.max(1, getEnvNumber("CV_PIPELINE_TRIM_BATCH", 6)),
+    requireLayout: getEnvBoolean("CV_PIPELINE_REQUIRE_LAYOUT", true),
+    craftExample: getEnvString("CV_PIPELINE_CRAFT_EXAMPLE", "")!.trim(),
+    blockingReviewKinds: csv(getEnvString("CV_PIPELINE_BLOCKING_REVIEW_KINDS", "overclaim,avoid_list,mismatch")),
+    maxLetterPages: Math.max(1, getEnvNumber("CV_LETTER_MAX_PAGES", 1)),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dependencies
+// ---------------------------------------------------------------------------
+
+export interface BuiltDocuments {
+  cvDocx: Buffer;
+  letterDocx?: Buffer;
+  /** Letter as plain text, paragraphs separated by a blank line. */
+  letterText?: string;
+  /** Master-schema-shaped CV JSON without fact ids. */
+  curatedJson: unknown;
+}
+
+export type LayoutResult = { ok: true; pdf: Buffer; inspection: PdfInspection } | { ok: false; error: string };
+
+export interface CvPipelineDeps {
+  pack: Pack;
+  roleKinds: RoleKind[];
+  config: PipelineConfig;
+  runStep: <T>(request: StepRequest<T>) => Promise<StepResult<T>>;
+  /** The code check. No model involved. */
+  check: (draft: Draft, plan: Plan, roleKind: RoleKind, input: CvPipelineInput) => Issue[];
+  /** Draft to Word files. Throws when a document cannot be built. */
+  build: (draft: Draft, plan: Plan, roleKind: RoleKind) => Promise<BuiltDocuments>;
+  /** Word file to PDF, plus what the pages look like. `error` is fixed, safe text. */
+  layout: (docx: Buffer) => Promise<LayoutResult>;
+  /** Random per run; fences untrusted text in prompts. */
+  nonce: () => string;
+  now: () => number;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+const DEFAULT_PRIORITY = 3;
+const SAFE_WHERE = /^[A-Za-z0-9_.]{1,60}$/;
+
+function errorCount(issues: Issue[]): number {
+  return issues.filter((issue) => issue.severity === "error").length;
+}
+
+function squash(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function failure(step: PipelineStepName, reason: StepFailureReason, steps: StepTelemetry[]): CvPipelineFailure {
+  if (reason === "aborted") return { ok: false, error: "The run was cancelled", status: 503, steps };
+  if (reason === "bad_output") return { ok: false, error: `The model did not return a usable answer for the ${step} step`, status: 422, steps };
+  return { ok: false, error: `No model was available for the ${step} step`, status: 503, steps };
+}
+
+/** Problems whose quoted words are still in the draft. A problem with no quote cannot be checked and counts as dealt with. */
+function stillPresent(problems: ReviewProblem[], draft: Draft): ReviewProblem[] {
+  const text = listDraftLines(draft).map((line) => squash(line.text));
+  return problems.filter((problem) => {
+    const quote = squash(problem.quote);
+    return quote !== "" && text.some((line) => line.includes(quote));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Fitting the CV to its page limit
+// ---------------------------------------------------------------------------
+
+interface Candidate {
+  /** Bullet list that holds the bullet. */
+  list: DraftLine[];
+  index: number;
+  priority: number;
+  order: number;
+}
+
+/** Bullets that may go: never the last one of a project, a side project, or a role with no projects. */
+function cutCandidates(draft: Draft): Candidate[] {
+  const out: Candidate[] = [];
+  let order = 0;
+  const add = (list: DraftLine[] | undefined, mayEmpty: boolean): void => {
+    if (!list) return;
+    list.forEach((bullet, index) => {
+      order += 1;
+      if (list.length > 1 || mayEmpty) out.push({ list, index, priority: bullet.priority ?? DEFAULT_PRIORITY, order });
+    });
+  };
+  for (const role of draft.cv.roles) {
+    add(role.bullets, (role.projects ?? []).length > 0);
+    for (const project of role.projects ?? []) add(project.bullets, false);
+  }
+  for (const project of draft.cv.sideProjects) add(project.bullets, false);
+  // Weakest first; on a tie the one furthest down the page.
+  return out.sort((a, b) => a.priority - b.priority || b.order - a.order);
+}
+
+/**
+ * Copy of the draft without its `count` weakest bullets, or undefined when
+ * nothing can go. A bullet whose removal adds a check error is kept (it may
+ * hold the qualifier its section needs).
+ */
+function dropWeakest(draft: Draft, count: number, check: (candidate: Draft) => Issue[]): Draft | undefined {
+  const next = structuredClone(draft);
+  let errors = errorCount(check(next));
+  let dropped = 0;
+  const kept = new Set<DraftLine>();
+  while (dropped < count) {
+    const candidate = cutCandidates(next).find((entry) => !kept.has(entry.list[entry.index]));
+    if (!candidate) break;
+    const [removed] = candidate.list.splice(candidate.index, 1);
+    const after = errorCount(check(next));
+    if (after > errors) {
+      candidate.list.splice(candidate.index, 0, removed);
+      kept.add(removed);
+      continue;
+    }
+    errors = after;
+    dropped += 1;
+  }
+  return dropped > 0 ? next : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// The pipeline
+// ---------------------------------------------------------------------------
+
+export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput): Promise<CvPipelineResult> {
+  const { pack, config } = deps;
+  const started = deps.now();
+  const steps: StepTelemetry[] = [];
+  const nonce = deps.nonce();
+  const notes: string[] = [];
+  const stepIssues: Issue[] = [];
+
+  if (input.roleKind !== undefined && !deps.roleKinds.some((kind) => kind.id === input.roleKind)) {
+    return { ok: false, error: "Unknown role kind", status: 422, steps };
+  }
+
+  const run = async <T>(step: PipelineStepName, from: ModelStep, prompt: StepPrompt, parse: (answer: string) => ParseResult<T>): Promise<StepResult<T>> => {
+    const settings = config.steps[from];
+    const result = await deps.runStep<T>({
+      step,
+      models: settings.models,
+      effort: settings.effort,
+      prompt,
+      parse,
+      maxTokens: settings.maxTokens,
+      temperature: settings.temperature,
+      signal: input.signal,
+    });
+    steps.push(...result.telemetry);
+    return result;
+  };
+
+  // 1. Plan.
+  const withheld = new Set((input.excludeExamples ?? []).map((name) => name.toLowerCase()));
+  const examples = pack.examples.filter((example) => !withheld.has(example.name.toLowerCase()));
+  const planContext: PlanContext = {
+    roleKindIds: deps.roleKinds.map((kind) => kind.id),
+    factIds: new Set(Object.keys(pack.facts)),
+    roles: pack.roles.map((role) => ({ id: role.id, subroleIds: role.subroles.map((subrole) => subrole.id) })),
+    sideProjectIds: pack.sideProjects.map((project) => project.id),
+    exampleNames: examples.map((example) => example.name),
+    maxFacts: getMaxPlanFacts(),
+    ...(input.roleKind === undefined ? {} : { forcedRoleKind: input.roleKind }),
+  };
+  const planned = await run(
+    "plan",
+    "plan",
+    buildPlanPrompt({
+      jobDescription: input.jobDescription,
+      company: input.company,
+      role: input.role,
+      research: input.research,
+      pack,
+      roleKinds: deps.roleKinds,
+      forcedRoleKind: input.roleKind,
+      examples,
+      nonce,
+    }),
+    (answer) => parsePlan(answer, planContext)
+  );
+  if (!planned.ok) return failure("plan", planned.reason, steps);
+  const plan = planned.data;
+  const roleKind = deps.roleKinds.find((kind) => kind.id === plan.roleKind);
+  if (!roleKind) return { ok: false, error: "Unknown role kind", status: 422, steps };
+
+  // 2. Write, with the closest example or, failing that, one for craft only.
+  const chosen = examples.find((example) => example.name === plan.example.name);
+  const example = chosen ?? examples.find((candidate) => candidate.name.toLowerCase() === config.craftExample.toLowerCase());
+  const exampleIsClose = chosen !== undefined && plan.example.close;
+  if (example && !exampleIsClose) {
+    notes.push(`No finished example is close to this kind of role. The "${example.name}" example was shown to the writer for craft only (structure and level of detail), not for content.`);
+  }
+  const wants = { wantLetter: input.wantLetter, wantReply: input.wantReply };
+  const written = await run(
+    "write",
+    "write",
+    buildWritePrompt({
+      jobDescription: input.jobDescription,
+      research: input.research,
+      plan,
+      pack,
+      roleKind,
+      examples: example ? [example] : [],
+      exampleIsClose,
+      ...wants,
+      nonce,
+    }),
+    (answer) => parseDraft(answer, wants)
+  );
+  if (!written.ok) return failure("write", written.reason, steps);
+  let draft = written.data;
+
+  // 3. Check in code.
+  const check = (candidate: Draft): Issue[] => deps.check(candidate, plan, roleKind, input);
+  const firstIssues = check(draft);
+
+  // 4. Review in a fresh context: the job, the draft and the facts, not the plan.
+  let problems: ReviewProblem[] = [];
+  const reviewed = await run(
+    "review",
+    "review",
+    buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft, pack, factIds: plan.factIds, nonce }),
+    (answer) => parseReview(answer, getMaxReviewProblems())
+  );
+  if (reviewed.ok) {
+    problems = reviewed.data;
+  } else if (reviewed.reason === "aborted") {
+    return failure("review", reviewed.reason, steps);
+  } else {
+    stepIssues.push({ code: "step_failed", severity: "error", where: "review", message: "The review step did not complete, so this draft was not reviewed." });
+  }
+
+  // 5. Revise once, then check again. A revision that checks worse is not kept.
+  let revisionKept = false;
+  if (firstIssues.length > 0 || problems.length > 0) {
+    const revised = await run(
+      "revise",
+      "revise",
+      buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: firstIssues, problems, ...wants, nonce }),
+      (answer) => parseDraft(answer, wants)
+    );
+    if (revised.ok) {
+      if (errorCount(check(revised.data)) <= errorCount(firstIssues)) {
+        draft = revised.data;
+        revisionKept = true;
+      } else {
+        notes.push("The revision was not kept: it failed more checks than the first draft.");
+      }
+    } else if (revised.reason === "aborted") {
+      return failure("revise", revised.reason, steps);
+    } else {
+      stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision step did not complete, so the problems found were not fixed." });
+    }
+  } else {
+    revisionKept = true;
+  }
+
+  // 6. Render and fit the layout. Only words are cut; type, margins and spacing never change.
+  const layoutIssues: Issue[] = [];
+  const unverified = (where: string, message: string): void => {
+    layoutIssues.push({ code: "layout_unverified", severity: config.requireLayout ? "error" : "warn", where, message });
+  };
+  const orphans = (where: string, inspection: PdfInspection): void => {
+    for (const orphan of inspection.orphans) {
+      layoutIssues.push({ code: "orphan_line", severity: "warn", where, message: `Page ${orphan.page} has a line holding only "${orphan.text}".` });
+    }
+  };
+
+  let built;
+  let cvLayout: LayoutResult;
+  let letterLayout: LayoutResult | undefined;
+  try {
+    built = await deps.build(draft, plan, roleKind);
+    cvLayout = await deps.layout(built.cvDocx);
+    for (let trims = 0; trims < config.maxTrims && cvLayout.ok && cvLayout.inspection.pages > roleKind.maxCvPages; trims += 1) {
+      const { pages, lastPageLines } = cvLayout.inspection;
+      const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / 2));
+      const shorter = dropWeakest(draft, count, check);
+      if (!shorter) break;
+      draft = shorter;
+      built = await deps.build(draft, plan, roleKind);
+      cvLayout = await deps.layout(built.cvDocx);
+    }
+
+    if (built.letterDocx) {
+      letterLayout = await deps.layout(built.letterDocx);
+      if (letterLayout.ok && letterLayout.inspection.pages > config.maxLetterPages) {
+        const overrun: Issue = {
+          code: "letter_over_page_limit",
+          severity: "error",
+          where: "layout.letter",
+          message: `The letter prints on ${letterLayout.inspection.pages} pages; the limit is ${config.maxLetterPages}. Cut its weakest sentences until it fits. Change nothing in the CV.`,
+        };
+        const trimmed = await run(
+          "trim",
+          "revise",
+          buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: [overrun], problems: [], ...wants, nonce }),
+          (answer) => parseDraft(answer, wants)
+        );
+        if (!trimmed.ok && trimmed.reason === "aborted") return failure("trim", trimmed.reason, steps);
+        if (trimmed.ok && trimmed.data.letter) {
+          // Only the letter is taken: the CV already fits and has been checked.
+          const candidate: Draft = { ...draft, letter: trimmed.data.letter };
+          if (errorCount(check(candidate)) <= errorCount(check(draft))) {
+            const rebuilt = await deps.build(candidate, plan, roleKind);
+            const refit = rebuilt.letterDocx ? await deps.layout(rebuilt.letterDocx) : undefined;
+            if (refit?.ok && refit.inspection.pages <= config.maxLetterPages) {
+              draft = candidate;
+              built = rebuilt;
+              letterLayout = refit;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    return { ok: false, error: "The documents could not be built from the draft", status: 422, steps };
+  }
+
+  if (!cvLayout.ok) {
+    unverified("layout.cv", `The CV's layout could not be checked: ${cvLayout.error}.`);
+  } else {
+    if (cvLayout.inspection.pages > roleKind.maxCvPages) {
+      layoutIssues.push({
+        code: "cv_over_page_limit",
+        severity: "error",
+        where: "layout.cv",
+        message: `The CV prints on ${cvLayout.inspection.pages} pages; the limit for this kind of role is ${roleKind.maxCvPages}.`,
+      });
+    }
+    orphans("layout.cv", cvLayout.inspection);
+  }
+  if (letterLayout && !letterLayout.ok) {
+    unverified("layout.letter", `The letter's layout could not be checked: ${letterLayout.error}.`);
+  } else if (letterLayout?.ok) {
+    if (letterLayout.inspection.pages > config.maxLetterPages) {
+      layoutIssues.push({
+        code: "letter_over_page_limit",
+        severity: "error",
+        where: "layout.letter",
+        message: `The letter prints on ${letterLayout.inspection.pages} pages; the limit is ${config.maxLetterPages}.`,
+      });
+    }
+    orphans("layout.letter", letterLayout.inspection);
+  }
+
+  // 7. Result. Reviewer problems that the one revision left in place are reported, never dropped.
+  const remaining = revisionKept ? stillPresent(problems, draft) : problems;
+  const reviewIssues: Issue[] = remaining.map((problem) => ({
+    code: "review_unresolved",
+    severity: config.blockingReviewKinds.includes(problem.kind) ? "error" : "warn",
+    where: SAFE_WHERE.test(problem.where) ? problem.where : "review",
+    message: problem.problem,
+  }));
+  const issues = [...check(draft), ...stepIssues, ...reviewIssues, ...layoutIssues];
+
+  const rendered = (docx: Buffer, layout: LayoutResult | undefined): RenderedDocument => ({
+    docxBase64: docx.toString("base64"),
+    ...(layout?.ok && input.wantPdf ? { pdfBase64: layout.pdf.toString("base64") } : {}),
+    ...(layout?.ok ? { pages: layout.inspection.pages } : {}),
+  });
+
+  return {
+    ok: true,
+    status: issues.some((issue) => issue.severity === "error") ? "needs_review" : "ready",
+    issues,
+    cv: rendered(built.cvDocx, cvLayout),
+    ...(built.letterDocx ? { letter: rendered(built.letterDocx, letterLayout) } : {}),
+    ...(built.letterText === undefined ? {} : { letterText: built.letterText }),
+    ...(draft.reply ? { replyText: draft.reply.text } : {}),
+    curatedJson: built.curatedJson,
+    gaps: plan.gaps,
+    reviewerNotes: [
+      ...remaining.map((problem) => `${problem.kind} at ${problem.where || "the draft"}: ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`),
+      ...notes,
+    ],
+    roleKind: roleKind.id,
+    exampleUsed: example?.name ?? null,
+    steps,
+    totals: {
+      ms: deps.now() - started,
+      promptTokens: steps.reduce((sum, step) => sum + step.promptTokens, 0),
+      completionTokens: steps.reduce((sum, step) => sum + step.completionTokens, 0),
+      estCostUsd: steps.reduce((sum, step) => sum + step.estCostUsd, 0),
+    },
+  };
+}

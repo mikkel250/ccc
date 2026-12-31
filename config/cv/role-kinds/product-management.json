@@ -1,0 +1,20 @@
+{
+  "id": "product-management",
+  "label": "Product management",
+  "describes": "Decides what gets built and why: product manager, product owner, technical product manager, product operations.",
+  "lead": "Decisions and their results: problems chosen, users or customers consulted, trade-offs made, what shipped and what it changed. Engineering work is told as product judgement (scope, priorities, measuring the outcome), and business or operations roles show ownership of a number.",
+  "condense": "Implementation detail (languages, frameworks, tooling) shrinks to a line where it shows credibility with engineers. Unrelated early-career roles become a single line or go.",
+  "omitSections": [
+    "certifications"
+  ],
+  "sectionOrder": [
+    "summary",
+    "experience",
+    "projects",
+    "skills",
+    "education"
+  ],
+  "maxCvPages": 2,
+  "targetCvWords": 950,
+  "targetLetterWords": 360
+}

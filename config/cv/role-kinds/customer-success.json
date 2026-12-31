@@ -1,0 +1,20 @@
+{
+  "id": "customer-success",
+  "label": "Customer success and account management",
+  "describes": "Owns customer relationships after the sale: customer success manager, account manager, onboarding or renewals, client services.",
+  "lead": "Relationships owned over time and what came of them: accounts kept or grown, onboarding and training delivered, problems caught early, work across sales, product and support on a customer's behalf. Roles with commercial responsibility move up.",
+  "condense": "Engineering work shrinks to what shows product fluency and credibility with technical customers. Side projects usually go.",
+  "omitSections": [
+    "certifications"
+  ],
+  "sectionOrder": [
+    "summary",
+    "experience",
+    "skills",
+    "education",
+    "projects"
+  ],
+  "maxCvPages": 2,
+  "targetCvWords": 850,
+  "targetLetterWords": 340
+}

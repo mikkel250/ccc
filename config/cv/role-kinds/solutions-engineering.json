@@ -1,0 +1,20 @@
+{
+  "id": "solutions-engineering",
+  "label": "Solutions and sales engineering",
+  "describes": "Technical work in front of customers before or during a sale or rollout: solutions engineer, sales engineer, forward-deployed engineer, technical account manager, implementation or integration engineer.",
+  "lead": "Evidence of both halves together: technical builds done for or with a customer, demos, proofs of concept, integrations, and the customer conversations around them. Roles that involved selling, account ownership or training customers move up beside the engineering work.",
+  "condense": "Pure internal engineering detail (refactors, tooling, tests) shrinks unless the posting names it. Unrelated early-career roles become a single line or go.",
+  "omitSections": [
+    "certifications"
+  ],
+  "sectionOrder": [
+    "summary",
+    "experience",
+    "projects",
+    "skills",
+    "education"
+  ],
+  "maxCvPages": 2,
+  "targetCvWords": 950,
+  "targetLetterWords": 360
+}

@@ -1,0 +1,174 @@
+/**
+ * Draft plus pack to what gets printed. Names, contact details, job titles,
+ * years, project names, links, education and certifications are copied from
+ * the pack by id; the model's text supplies the headline, summary, blurbs,
+ * project headings, bullets, skills and the letter. Fact ids and priorities
+ * stop here.
+ *
+ * Tolerant by design: an id the pack does not have is left out, not thrown.
+ * The code check reports it, and the draft is still returned for review.
+ */
+import { isPrintableLink } from "./printable";
+import type { PrintableCv, PrintableLetter, PrintableLink, PrintableRole, PrintableSection } from "./printable";
+import type { Draft, DraftLine, DraftRole, Pack, PackRole, Plan, RoleKind } from "./types";
+
+/** The printed CV as JSON, with the master CV's field names. A role may hold bullets, named projects, both or neither. */
+export interface CuratedCv {
+  name: string;
+  contact: Pack["contact"];
+  headline: string;
+  summary: string[];
+  skills: { category: string; items: string }[];
+  experience: {
+    title: string;
+    dates: string;
+    blurb?: string;
+    bullets?: string[];
+    subroles?: { heading: string; tech?: string; bullets: string[] }[];
+  }[];
+  projects?: { name: string; linkLabel?: string; linkUrl?: string; bullets: string[] }[];
+  education: string[];
+  certifications?: string[];
+}
+
+export interface AssembledDocuments {
+  cv: PrintableCv;
+  letter?: PrintableLetter;
+  /** Greeting, paragraphs, closing and name as plain text. */
+  letterText?: string;
+  curatedJson: CuratedCv;
+}
+
+const CONTACT_SEPARATOR = " | ";
+const SKILL_SEPARATOR = ", ";
+
+/** One line of text: runs of whitespace (line breaks included) become a single space. */
+function tidy(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+const HAS_HTTP_SCHEME = /^https?:\/\//i;
+/** A host with a dot, then an optional path; nothing a URL may not hold. */
+const BARE_WEB_ADDRESS = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#][^\s<>"{}|\\^`[\]]*)?$/i;
+
+/**
+ * Link target the builders accept: an http(s) URL. A bare web address
+ * (`site.example/me`) gets `https://`; anything else (mail, other schemes,
+ * text) becomes empty, and the label prints as plain text.
+ */
+function webUrl(raw: string): string {
+  const url = raw.trim();
+  const candidate = HAS_HTTP_SCHEME.test(url) ? url : BARE_WEB_ADDRESS.test(url) ? `https://${url}` : "";
+  return isPrintableLink(candidate) ? candidate : "";
+}
+
+function texts(lines: DraftLine[] | undefined): string[] {
+  return (lines ?? []).map((line) => tidy(line.text)).filter((text) => text !== "");
+}
+
+function printableRole(role: PackRole, draft: DraftRole): PrintableRole {
+  const subroleIds = new Set(role.subroles.map((subrole) => subrole.id));
+  const blurb = draft.blurb ? tidy(draft.blurb.text) : "";
+  return {
+    title: role.title,
+    years: role.years,
+    ...(blurb ? { blurb } : {}),
+    projects: (draft.projects ?? [])
+      .filter((project) => subroleIds.has(project.subroleId))
+      .map((project) => {
+        const tech = project.tech ? tidy(project.tech.text) : "";
+        return { heading: tidy(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
+      }),
+    bullets: texts(draft.bullets),
+  };
+}
+
+export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind: RoleKind): AssembledDocuments {
+  const omitted = new Set(roleKind.omitSections);
+  const contactLine = [pack.contact.location, pack.contact.phone, pack.contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
+  const links: PrintableLink[] = pack.contact.links.map((link) => ({ label: link.label, url: webUrl(link.url) }));
+  const summary = omitted.has("summary") ? "" : tidy(draft.cv.summary.text);
+
+  // Roles print in the master CV's order, once each, unless the plan leaves them out.
+  const planned = new Map(plan.roles.map((role) => [role.roleId, role]));
+  const roles: { role: PrintableRole; additional: boolean }[] = [];
+  for (const packRole of pack.roles) {
+    const draftRole = draft.cv.roles.find((candidate) => candidate.roleId === packRole.id);
+    const plannedRole = planned.get(packRole.id);
+    if (!draftRole || plannedRole?.treatment === "omit") continue;
+    roles.push({ role: printableRole(packRole, draftRole), additional: plannedRole?.additional === true });
+  }
+  const split = roleKind.additionalExperienceHeading !== undefined;
+  const primary = roles.filter((entry) => !split || !entry.additional).map((entry) => entry.role);
+  const additional = roles.filter((entry) => split && entry.additional).map((entry) => entry.role);
+
+  const projects = pack.sideProjects.flatMap((project) => {
+    const drafted = draft.cv.sideProjects.find((candidate) => candidate.projectId === project.id);
+    if (!drafted) return [];
+    const linkUrl = project.linkUrl ? webUrl(project.linkUrl) : "";
+    return [
+      {
+        name: project.name,
+        ...(project.linkLabel ? { linkLabel: project.linkLabel } : {}),
+        ...(linkUrl ? { linkUrl } : {}),
+        bullets: texts(drafted.bullets),
+      },
+    ];
+  });
+  const groups = draft.cv.skills
+    .map((group) => ({ category: tidy(group.category), items: group.items.map(tidy).filter((item) => item !== "") }))
+    .filter((group) => group.items.length > 0);
+  const education = pack.education.filter((entry) => draft.cv.educationIds.includes(entry.id)).map((entry) => entry.text);
+  const certifications = pack.certifications.filter((entry) => draft.cv.certificationIds.includes(entry.id)).map((entry) => entry.text);
+
+  const sections: PrintableSection[] = [];
+  const printed = new Set<string>();
+  for (const id of roleKind.sectionOrder) {
+    if (omitted.has(id) || printed.has(id)) continue;
+    printed.add(id);
+    if (id === "experience") {
+      const heading = roleKind.experienceHeading;
+      if (primary.length) sections.push({ kind: "experience", ...(heading ? { heading } : {}), roles: primary });
+      if (additional.length) sections.push({ kind: "experience", heading: roleKind.additionalExperienceHeading, roles: additional });
+    } else if (id === "projects" && projects.length) {
+      sections.push({ kind: "projects", projects });
+    } else if (id === "skills" && groups.length) {
+      sections.push({ kind: "skills", groups });
+    } else if (id === "education" && education.length) {
+      sections.push({ kind: "education", lines: education });
+    } else if (id === "certifications" && certifications.length) {
+      sections.push({ kind: "certifications", lines: certifications });
+    }
+  }
+
+  const headline = tidy(draft.cv.headline);
+  const cv: PrintableCv = { name: pack.name, headline, contactLine, links, summary, sections };
+
+  const shows = (id: string): boolean => printed.has(id);
+  const curatedJson: CuratedCv = {
+    name: pack.name,
+    contact: pack.contact,
+    headline,
+    summary: summary ? [summary] : [],
+    skills: shows("skills") ? groups.map((group) => ({ category: group.category, items: group.items.join(SKILL_SEPARATOR) })) : [],
+    experience: shows("experience")
+      ? [...primary, ...additional].map((role) => ({
+          title: role.title,
+          dates: role.years,
+          ...(role.blurb ? { blurb: role.blurb } : {}),
+          ...(role.bullets.length ? { bullets: role.bullets } : {}),
+          ...(role.projects.length ? { subroles: role.projects } : {}),
+        }))
+      : [],
+    ...(shows("projects") && projects.length ? { projects } : {}),
+    education: shows("education") ? education : [],
+    ...(shows("certifications") && certifications.length ? { certifications } : {}),
+  };
+
+  if (!draft.letter) return { cv, curatedJson };
+  const greeting = tidy(draft.letter.greeting);
+  const closing = tidy(draft.letter.closing);
+  const paragraphs = texts(draft.letter.paragraphs);
+  const letter: PrintableLetter = { name: pack.name, contactLine, links, greeting, paragraphs, closing, signature: pack.name };
+  return { cv, letter, letterText: [greeting, ...paragraphs, `${closing}\n${pack.name}`].join("\n\n"), curatedJson };
+}

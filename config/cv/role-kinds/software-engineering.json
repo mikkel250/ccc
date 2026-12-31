@@ -1,0 +1,20 @@
+{
+  "id": "software-engineering",
+  "label": "Software engineering",
+  "describes": "Builds and ships software: frontend, backend, full-stack, product engineering, data or AI engineering. The posting asks mainly for code, systems and delivery.",
+  "lead": "The most recent engineering work and its named projects, in the posting's own stack where the facts support it: what was built, what was hard, what changed for users or the team. Side projects that show the same skills.",
+  "condense": "Customer-facing, management and non-technical roles shrink to one or two lines each or a single earlier-career line. Keep one where it explains a skill the posting asks for (working with customers, running a team).",
+  "omitSections": [
+    "certifications"
+  ],
+  "sectionOrder": [
+    "summary",
+    "experience",
+    "projects",
+    "skills",
+    "education"
+  ],
+  "maxCvPages": 2,
+  "targetCvWords": 950,
+  "targetLetterWords": 360
+}

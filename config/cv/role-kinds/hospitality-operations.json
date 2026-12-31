@@ -1,0 +1,22 @@
+{
+  "id": "hospitality-operations",
+  "label": "Hospitality and operations management",
+  "describes": "Runs a venue, a shift or an operation and the people in it: restaurant or bar management, general or assistant manager, operations manager, dispatch, scheduling, logistics coordination. Usually outside the software industry.",
+  "lead": "Management and operations roles first, whatever their date: team size, hiring and training, schedules, costs, service standards, numbers owned. A short summary says plainly why this kind of work now.",
+  "condense": "All software and technology experience condenses into one short entry or a few lines that keep only what transfers (systems, reporting, working under pressure, customers). Software side projects and technical skill lists go.",
+  "experienceHeading": "Relevant Experience",
+  "additionalExperienceHeading": "Additional Experience",
+  "omitSections": [
+    "projects"
+  ],
+  "sectionOrder": [
+    "summary",
+    "skills",
+    "experience",
+    "education",
+    "certifications"
+  ],
+  "maxCvPages": 1,
+  "targetCvWords": 600,
+  "targetLetterWords": 280
+}
