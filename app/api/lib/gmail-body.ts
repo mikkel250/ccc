@@ -1,6 +1,6 @@
 /**
  * Gmail message payload → job-description string (R7).
- * Prefer text/plain; otherwise html-to-text. No JD-isolation model.
+ * Prefer text/plain; otherwise the local htmlToText below. No JD-isolation model.
  */
 
 export type GmailBodyResult =

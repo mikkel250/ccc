@@ -94,7 +94,7 @@ reviews:
         Assertive gate for a primarily LLM-generated TypeScript API. Prefer
         fewer high-confidence findings over speculative style nits.
 
-        This is Next.js 15 App Router, API-only (`app/api/**`). There is no
+        This is Next.js 16 App Router, API-only (`app/api/**`). There is no
         product UI, Pages Router, or component architecture. Do not review as
         a React frontend. `app/page.tsx` returning notFound() and metadata-only
         `app/layout.tsx` are intentional.
@@ -318,7 +318,7 @@ reviews:
           as unknown (require `access_token`; refresh token when required).
         - List: resolve label name → id (exact match preferred), cap
           `maxResults`.
-        - Body: text/plain else html-to-text. No JD-isolation LLM.
+        - Body: text/plain else the local `htmlToText` converter. No JD-isolation LLM.
         - Processed store: claim (SET NX + TTL) is NOT the terminal processed
           mark. Ownership must stay one Redis EVAL. Time out Redis.
         - Gmail JSON is untrusted; narrow with helpers, no `as` on payloads.
@@ -356,7 +356,7 @@ reviews:
     - path: "{package.json,.nvmrc,tsconfig.json,tsconfig.test.json,next.config.*,railway.toml,eslint.config.mjs,playwright.config.ts}"
       instructions: |
         Deployment-critical. Node ≥22 (`.nvmrc` 22), npm, TypeScript strict,
-        Next 15 App Router API-only, Railway Nixpacks (`railway.toml`, not
+        Next 16 App Router API-only, Railway Nixpacks (`railway.toml`, not
         `railway.json`). Healthcheck is `/api/hello`.
 
         Do not add Edge runtime for tailor, Pages Router, UI pages, or swap
