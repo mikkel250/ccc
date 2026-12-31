@@ -47,6 +47,7 @@ import {
   tearDownFakeCli,
   untilRecorded,
   writeFakeCliLauncher,
+  writePiHome,
   type FakeCliInvocation,
 } from "./helpers/fake-cli";
 
@@ -60,6 +61,8 @@ let originalEnv: NodeJS.ProcessEnv;
 let workDir: string;
 /** Launcher for the fake CLI; see tests/helpers/fake-cli.ts. */
 let fakeBin: string;
+/** HOME of every call: an invented Pi subscription login and nothing else. */
+let home: string;
 
 beforeEach(() => {
   originalEnv = { ...process.env };
@@ -67,7 +70,12 @@ beforeEach(() => {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("CLI_")) delete process.env[key];
   }
+  home = path.join(workDir, "home");
+  writePiHome(home, {
+    auth: { "openai-codex": { type: "oauth", access: "PRIVATE_token" } },
+  });
   Object.assign(process.env, {
+    HOME: home,
     CLI_PROVIDERS_ENABLED: "true",
     CLI_CLAUDE_BIN: fakeBin,
     CLI_PI_BIN: fakeBin,
@@ -224,6 +232,13 @@ describe("cli provider routing", () => {
 
   it("runs pi on a provider added to CLI_PI_SUBSCRIPTION_PROVIDERS", async () => {
     process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex, github-copilot";
+    // Listing a provider is not enough: pi must hold a subscription login for it.
+    writePiHome(home, {
+      auth: {
+        "openai-codex": { type: "oauth" },
+        "github-copilot": { type: "oauth" },
+      },
+    });
     const reply = await run("cli/pi/github-copilot/gpt-x");
     assert.equal(reply.content, "pi says hi");
     const { argv } = modelRun();
@@ -683,6 +698,134 @@ describe("cli provider hosted and CI machines", () => {
       (error: unknown) => getCliErrorKind(error) === "config"
     );
     assert.deepEqual(records(), []);
+  });
+});
+
+describe("cli provider pi subscription login", () => {
+  const refusal = (provider: string): string =>
+    `CLI provider (pi): cannot confirm a subscription login for the pi provider ${provider}; sign in with pi's /login on a subscription, and keep apiKey and baseUrl for it out of pi's models.json`;
+
+  /** A new HOME holding only the given Pi files. */
+  function useHome(files: { auth?: unknown; models?: unknown }): void {
+    const other = path.join(workDir, "other-home");
+    mkdirSync(other);
+    writePiHome(other, files);
+    process.env.HOME = other;
+  }
+
+  async function assertRefused(model = MODELS.pi, provider = "openai-codex"): Promise<void> {
+    const error = await assertFailure(run(model), "config");
+    assert.equal(error.message, refusal(provider));
+    assert.deepEqual(records(), [], "nothing was spawned");
+  }
+
+  it("runs pi when its credential file holds an oauth login for the provider", async () => {
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+    assert.equal(modelRun().home, home);
+  });
+
+  for (const [name, auth] of [
+    ["an api_key entry", { "openai-codex": { type: "api_key", key: "PRIVATE_key" } }],
+    ["no entry for the provider", { anthropic: { type: "oauth", access: "PRIVATE_token" } }],
+    ["an entry without a type", { "openai-codex": { access: "PRIVATE_token" } }],
+    ["a type in another spelling", { "openai-codex": { type: "OAuth" } }],
+    ["a type that is not a string", { "openai-codex": { type: ["oauth"] } }],
+    ["an entry that is not an object", { "openai-codex": "oauth" }],
+    ["a file that is a list", [{ "openai-codex": { type: "oauth" } }]],
+    ["a file that is not JSON", '{ "openai-codex": { "type": "oauth" }, PRIVATE_broken'],
+    ["an empty file", ""],
+  ] as const) {
+    it(`refuses pi with ${name} in its credential file, before anything is spawned`, async () => {
+      useHome({ auth });
+      await assertRefused();
+    });
+  }
+
+  it("refuses pi without a credential file, before anything is spawned", async () => {
+    useHome({});
+    await assertRefused();
+    process.env.HOME = path.join(workDir, "no-such-home");
+    await assertRefused();
+  });
+
+  it("refuses pi when HOME is not set, before anything is spawned", async () => {
+    delete process.env.HOME;
+    await assertRefused();
+  });
+
+  const OAUTH = { "openai-codex": { type: "oauth", access: "PRIVATE_token" } };
+
+  for (const [name, models] of [
+    ["an apiKey", { providers: { "openai-codex": { apiKey: "PRIVATE_key" } } }],
+    ["a baseUrl", { providers: { "openai-codex": { baseUrl: "https://PRIVATE_proxy.example/v1" } } }],
+    ["an apiKey that is null", { providers: { "openai-codex": { apiKey: null } } }],
+    ["an empty baseUrl", { providers: { "openai-codex": { baseUrl: "" } } }],
+  ] as const) {
+    it(`refuses pi when models.json gives the provider ${name}, before anything is spawned`, async () => {
+      useHome({ auth: OAUTH, models });
+      await assertRefused();
+    });
+  }
+
+  for (const [name, models] of [
+    ["is not JSON", '{ "providers": { PRIVATE_broken'],
+    ["is empty", ""],
+    ["is a list", [{ providers: {} }]],
+    ["has providers that is not an object", { providers: "PRIVATE_text" }],
+    ["has an entry for the provider that is not an object", { providers: { "openai-codex": "PRIVATE_text" } }],
+  ] as const) {
+    it(`refuses pi when models.json ${name}, before anything is spawned`, async () => {
+      useHome({ auth: OAUTH, models });
+      await assertRefused();
+    });
+  }
+
+  for (const [name, models] of [
+    ["has no providers", { $schema: "https://example.invalid/models.schema.json" }],
+    ["only gives another provider a key", { providers: { ollama: { baseUrl: "http://localhost:11434/v1", apiKey: "ollama" } } }],
+    ["only overrides the provider's models", { providers: { "openai-codex": { modelOverrides: { "gpt-x": { name: "X" } } } } }],
+  ] as const) {
+    it(`runs pi when models.json ${name}`, async () => {
+      useHome({ auth: OAUTH, models });
+      assert.equal((await run(MODELS.pi)).content, "pi says hi");
+    });
+  }
+
+  it("checks each listed provider by its own entry", async () => {
+    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex,anthropic";
+    useHome({
+      auth: { ...OAUTH, anthropic: { type: "api_key", key: "PRIVATE_key" } },
+    });
+    await assertRefused("cli/pi/anthropic/claude-x", "anthropic");
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+  });
+
+  it("does not take a property every object has for a provider's entry", async () => {
+    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "constructor,toString";
+    await assertRefused("cli/pi/constructor/x", "constructor");
+    await assertRefused("cli/pi/toString/x", "toString");
+  });
+
+  it("reads the credential file of the HOME the call runs in", async () => {
+    useHome({ auth: { "openai-codex": { type: "api_key", key: "PRIVATE_key" } } });
+    await assertRefused();
+    process.env.HOME = home;
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+  });
+
+  it("is refused through chat() as well", async () => {
+    useHome({});
+    await assert.rejects(
+      chat(MESSAGES, SYSTEM, { model: MODELS.pi }),
+      (error: unknown) => getCliErrorKind(error) === "config"
+    );
+    assert.deepEqual(records(), []);
+  });
+
+  it("asks nothing of pi's files for claude or cursor", async () => {
+    useHome({});
+    assert.equal((await run(MODELS.claude)).content, "claude says hi");
+    assert.equal((await run(MODELS.cursor)).content, "cursor says hi");
   });
 });
 

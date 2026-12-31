@@ -7,6 +7,7 @@
  */
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -146,6 +147,29 @@ export function setScenario(scenario: string): void {
 export function setPlantBin(plantBin: string): void {
   control.plantBin = plantBin;
   writeControl();
+}
+
+/**
+ * Write invented Pi credential files under `home`, the way Pi lays them out:
+ * `.pi/agent/auth.json` and, when given, `.pi/agent/models.json`. A string is
+ * written as it is, so a test can plant a file that is not JSON.
+ */
+export function writePiHome(
+  home: string,
+  files: { auth?: unknown; models?: unknown }
+): void {
+  const agentDir = path.join(home, ".pi", "agent");
+  mkdirSync(agentDir, { recursive: true });
+  for (const [name, content] of [
+    ["auth.json", files.auth],
+    ["models.json", files.models],
+  ] as const) {
+    if (content === undefined) continue;
+    writeFileSync(
+      path.join(agentDir, name),
+      typeof content === "string" ? content : JSON.stringify(content)
+    );
+  }
 }
 
 export function setRepoint(link: string, target: string): void {
