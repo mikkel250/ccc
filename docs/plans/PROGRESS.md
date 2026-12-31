@@ -17,17 +17,25 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-State on 2026-12-31, evening:
+State on 2026-12-31, late evening. The Claude five-hour limit ran out once (about 75 minutes into the first window) and is burning at the same rate again with four workers running, so expect another cut. Everything below is committed on its branch; a resumed session continues from here.
 
-- **U1 to U3 are written, reviewed once and being fixed.** Each got a fresh Astra review (see Review log); all three were blocked. Fix workers are running, one per unit, in worktrees under `~/coding/worktrees/CCC/` on these branches (local only, not pushed):
-  - `unit/u1-cli-provider` (from `f8311a6`), worktree `u1`
-  - `unit/u2-fact-checks` (from `edb0f06`), worktree `u2`
-  - `unit/u3-docx-render` (from `58b72fa`), worktree `u3`
-  Each worker keeps `tmp/u<N>-fix-notes.md` in its worktree. The findings and the reviewed diffs are in the main checkout under `tmp/review/` (gitignored). The older `pi-subagents/U*` branches hold the pre-fix commits and can be deleted once the unit branches merge.
-- **After the fixes:** one Astra recheck per unit on the fix diff only, plus one adversarial pass for U1 and U2 (security boundary and fact checks). Reviewers cannot read git ranges: give them a diff file and a detached worktree, as in `tmp/review/`. Then merge the three unit branches into `feature/cv-pipeline`, run lint, tests and build there, and start U4.
-- **Baseline is done.** All seven JDs ran through today's pipeline (`scripts/cv-eval-baseline.ts`, configured model, reasoning effort `high`); documents are under `tmp/eval/baseline/<case>/`, outside git. Cost about $0.09.
-- The private eval set (seven JDs, baseline mode per JD, examples to withhold) is at `<pack>/eval-set.json`.
-- Not started: prompts, role-kind configs, the private pack manifest, U4 (parent session).
+**Unit branches** (local only, not pushed), worktrees under `~/coding/worktrees/CCC/`:
+
+| Unit | Branch, worktree | State |
+|---|---|---|
+| U1 `cli` provider | `unit/u1-cli-provider`, `u1` | First fixes done (`9fb3328`). The recheck and an adversarial pass (both Astra) blocked it again with new gaps in the same contracts, so it is being **redesigned**, not patched: no login cache (check before every call), Pi only on allowlisted subscription providers, no environment passthrough, success as a complete positive predicate per tool, failure classification from structured facts before text, `chat()` waits for the CLI to be gone, kill the process tree. Worker notes: `tmp/u1-redesign-notes.md` in the worktree. Reviews: `tmp/review/u1-recheck.md`, `tmp/review/u1-adversarial.md` in the main checkout. After it: one fresh Astra review of the whole unit |
+| U2 pack loader and checks | `unit/u2-fact-checks`, `u2` | Fix worker running (notes: `tmp/u2-fix-notes.md`). After it: Astra recheck on the fix diff plus one adversarial pass |
+| U3 documents and rendering | `unit/u3-docx-render`, `u3` | First fixes done; the recheck left four findings open, so four parts were redesigned (jszip and saxes in place of hand-written readers, a closed poppler layout reader, an allowlist guard for printable text). Worker reports all four done and is finishing; notes in the worktree under `tmp/`. After it: one Astra recheck |
+
+Reviewers cannot read git ranges: give them a diff file and a detached source snapshot, as in `tmp/review/`.
+
+**U4 on `feature/cv-pipeline`** (parent session, each with tests that were checked by breaking the code on purpose):
+
+- Done: role-kind configs (`config/cv/role-kinds/`), step prompts (`prompts.ts`), answer validation (`parse.ts`), step runner with model chain, retries, telemetry and cost estimate (`step-runner.ts`), orchestrator (`pipeline.ts`: plan, write, check, review, one revision, layout fit, `ready` or `needs_review`).
+- Not done, waits for the unit merges: `assemble.ts` (draft and pack to printable documents and curated JSON; needs U3's `printable.ts`, including an optional heading on the experience section for the two-section layout), the live dependency wiring (chat adapter over `chat()`, failure classification from U1's error kinds, `checkDraft` with its config, builders, `renderPdf` plus `inspectPdf`), `.env.example` entries for every `CV_PIPELINE_*` setting, the private pack manifest, the first end-to-end run.
+- U4 has had no independent review yet. It needs one Astra review, with an adversarial pass (prompts and orchestration decide what reaches a document).
+
+**Baseline is done.** All seven JDs ran through today's pipeline (`scripts/cv-eval-baseline.ts`, configured model, reasoning effort `high`); documents are under `tmp/eval/baseline/<case>/`, outside git. Cost about $0.09. The private eval set (seven JDs, baseline mode per JD, examples to withhold) is at `<pack>/eval-set.json`.
 
 Notes for the merge and for U4, from the U2 worker's first report (some change with the fixes; read `tmp/u2-fix-notes.md`):
 
@@ -41,8 +49,8 @@ Runs next to the pipeline on its own branches from `main`; nothing from it goes 
 
 Order and state:
 
-1. ccc PR: scans and self-test, `security` workflow, hardened `ci.yml`, Dependabot, `AGENTS.md`. Branch `ci/security-scans`, worktree `~/coding/worktrees/CCC/security-scans`. State: worker running. One gitleaks finding in history, a placeholder in `.env.example` (verified false positive, to be allowlisted narrowly); no real secret found.
-2. ccc PR #96 (`chore/deps-high-advisories`, worktree `~/coding/worktrees/CCC/deps-upgrade`): dependency upgrade. Trivy reported 9 distinct HIGH advisories on `main` and 0 on this branch; lint, tests and build pass locally. It supersedes #83: Next 16.5.3, OpenTelemetry on the patched 0.223 line (no `legacy-peer-deps`, Langfuse unchanged), `ws` 8.23.4, and the unused `html-to-text` removed. State: PR open, `review-pr --full` running (output under `~/.local/state/pi-reviews/deps-upgrade-pr96-*`). It merges before PR 1 so the Trivy job can be green. Done in the session because the background route for it was refused.
+1. ccc PR: scans and self-test, `security` workflow, hardened `ci.yml`, Dependabot, `AGENTS.md`. Branch `ci/security-scans`, worktree `~/coding/worktrees/CCC/security-scans`. State: worker running; scans and self-test written, last commits are WIP on the self-test. No PR opened yet. One gitleaks finding in history, a placeholder in `.env.example` (verified false positive, to be allowlisted narrowly); no real secret found.
+2. ccc PR #96 (dependency upgrade): **merged** to `main`. Trivy reported 9 distinct HIGH advisories before it and 0 after. It supersedes #83 (left open for the owner to close): Next 16.5.3, OpenTelemetry on the patched 0.223 line, `ws` 8.23.4, the unused `html-to-text` removed.
 3. ccc ruleset "Protect main" (id 16900270): required checks (CI `check` plus every scan job, strict), admin bypass removed, Dependabot security updates on. One-time owner authorization; the hard stop on settings applies again afterwards. Before and after JSON go in a PR. Proof: a throwaway PR that fails a scan must be refused. State: waiting for 1.
 4. Merge `main` into `feature/cv-pipeline`; fix what the scans find in pipeline code. State: waiting for 1.
 5. ccc-frontend: 1 to 3 again (it has no ruleset yet). State: waiting for the ccc PR to settle the design.
@@ -82,6 +90,10 @@ Rules for this lane: fix findings, never tune a scanner to pass; an ignore entry
 | 17 | Every quoted phrase in an avoid section of the pack is banned, single words included | The voice guide's banned words are mostly single words; the first version dropped them |
 | 18 | Check patterns in `config/cv/*.json` are validated at load (no nested open-ended repeats, no backreferences) and pack text only ever becomes an escaped literal | Bounds matching time without a new dependency |
 | 19 | The orphan check keeps the "could the first word have fitted on the line above" rule; the plan's "last line of a block" wording was corrected | Poppler merges several paragraphs into one block |
+| 21 | The orchestrator keeps a revision only if it fails no more checks than the first draft, and after the one revision reports any reviewer problem whose quoted words are still in the draft: as an error for overclaims, avoid-list hits and CV/letter mismatches, as a warning for the rest (`CV_PIPELINE_BLOCKING_REVIEW_KINDS`) | "Never quietly pass it", without a second review call |
+| 22 | A CV over its page limit loses its lowest-priority bullets (the writer sets priority 1 to 5; ties go to the bullet furthest down the page), never a section's last bullet, and never a bullet whose removal makes a check fail. A letter over one page gets one model call to shorten it, and only the letter is taken from that answer | Cuts words weakest first without touching type or spacing, and cannot change a CV that already passed |
+| 23 | A failed review or revision step returns the draft as `needs_review`; a failed plan or write step fails the request (422 for unusable output, 503 when no model was available) | A draft nobody reviewed is not `ready`; with no draft there is nothing to return |
+| 24 | The craft-only fallback example is named in `CV_PIPELINE_CRAFT_EXAMPLE` (empty by default) | Keeps the reference application's name out of code defaults |
 | 20 | The security lane's dependency upgrade keeps OpenTelemetry on the patched 0.223 line and removes the unused `html-to-text`, where PR #83 jumped to 0.301 with `legacy-peer-deps` | Clears the same advisories with a smaller change and no peer-dependency override |
 
 ## Findings
@@ -102,10 +114,12 @@ Collected here as they come up; none of them blocks the build.
 
 | What | Reviewer | Findings | Fixed |
 |---|---|---|---|
-| U1 `cli` provider, `6e9f409..f8311a6` | Astra (`reviewer`), fresh context | 2 P0, 3 P1, 2 P2. Blocked | fix worker running |
+| U1 `cli` provider, `6e9f409..f8311a6` | Astra (`reviewer`), fresh context | 2 P0, 3 P1, 2 P2. Blocked | all 7 addressed in `f8311a6..9fb3328` |
+| U1 fixes, `f8311a6..9fb3328` | Astra recheck, plus Astra adversarial pass | Recheck: 5 of 7 fixed, 2 partly; 4 new P1, 1 P2. Adversarial: 2 P0 (Pi could run on a paid provider; passthrough could hand credentials to the CLI), 8 P1. Blocked | redesign running (new gaps in the same contracts, so no second patch round) |
 | U2 pack loader and checks, `6e9f409..edb0f06` | Astra (`reviewer`), fresh context | 1 P0, 7 P1, 2 P2. Blocked | fix worker running |
-| U3 documents and rendering, `6e9f409..58b72fa` | Astra (`reviewer`), fresh context | 4 P1, 3 P2. Blocked | fix worker running; one P2 (orphan rule) declined, plan wording corrected instead |
-| PR #96 dependency upgrade | `review-pr --full`: Astra adversarial, CodeRabbit, frontier lead | Adversarial: 2 P3 (test strength). CodeRabbit: 1 question (Edge build of the instrumentation file). Frontier: still running | both P3 fixed locally (`26aa437`); CodeRabbit question checked: build and dev server are clean |
+| U3 documents and rendering, `6e9f409..58b72fa` | Astra (`reviewer`), fresh context | 4 P1, 3 P2. Blocked | fixed in `58b72fa..552c30f`; one P2 (orphan rule) declined, plan wording corrected instead |
+| U3 fixes, `58b72fa..552c30f` | Astra recheck | 4 findings still open (hand-written archive and XML readers, layout reader, printable guard) | redesign running, see In progress |
+| PR #96 dependency upgrade | `review-pr --full`: Astra adversarial, CodeRabbit, frontier lead | Adversarial: 2 P3 (test strength). CodeRabbit: 1 question. Frontier: 3 findings, none P0 or P1 | all fixed in the branch; CI green on the final head; merged |
 
 ## API spend
 
