@@ -26,10 +26,10 @@ The owner hands over a goal and is away until the final report. One session take
 
 Only these are off-limits or need the owner. Finish everything else, then report them once.
 
-1. **Repository settings and production.** The session merges its own PRs (see Git and pull requests), but never pushes to `main` directly, never merges with `--admin` or any other bypass, and never changes repository settings, rulesets or branch protection. Don't deploy by hand or change Railway services or variables; list the variables the owner must set.
+1. **Repository settings and hosting.** The session merges its own PRs (see Git and pull requests), but never pushes to `main` directly, never merges with `--admin` or any other bypass, and never changes repository settings, rulesets or branch protection. Don't set up hosting, deploy anywhere or expose the local app to the internet; that is the owner's decision and a new cost.
 2. **Outbound actions.** Never send email or submit a job application. Don't run the inbox worker against the owner's real mailbox unless the goal asks for it.
 3. **Spending.** API spending for a goal stays within the cap the owner set for it (current goal: $25 in total, tracked in `PROGRESS.md`). At the cap, continue on subscriptions or invented responses. No paid plans, overage, new providers, new API keys or paid dependencies. No `*-fast` models or other premium speed modes.
-4. **Subscription logins.** They are for the owner's own machine: never in Railway, CI or anything another person can reach. Use the Codex accounts as configured and never switch accounts to get around a usage limit. Check that a CLI is on its subscription login before a batch; a stray API key in the environment can switch it to paid usage.
+4. **Subscription logins.** They are for the owner's own machine: never on a hosted service, in CI or behind anything another person can reach. Use the Codex accounts as configured and never switch accounts to get around a usage limit. Check that a CLI is on its subscription login before a batch; a stray API key in the environment can switch it to paid usage.
 5. **Private data.** See Privacy below. Nothing private reaches git, a PR, a log, a trace or a prompt sent to a new provider.
 6. **The owner's things.** The Dropbox career folder is read-only. Don't delete the owner's branches, stashes or files you didn't create, and don't touch credentials beyond using the logins already set up.
 7. **Tests and checks.** Never weaken, skip or delete a test, lint rule or check to get green. Fix the cause.
@@ -55,7 +55,7 @@ Only these are off-limits or need the owner. Finish everything else, then report
   - the privacy check on the whole PR diff is clean;
   - the PR body says what changed and how it was verified.
 - **How to merge.** `main` has no rule requiring an up-to-date branch, so check it yourself: `git fetch origin`, then `git merge-base --is-ancestor origin/main <reviewed head SHA>`. If that fails, merge `origin/main` into the branch, rerun the checks, and rerun the review only if resolving a conflict changed behavior. Then `gh pr merge <N> --merge --match-head-commit <reviewed head SHA>`. Afterwards confirm CI passes on `main`; if the merge broke it, open a revert PR and merge it the same way.
-- **A merge to `main` may deploy to Railway.** So merged code must run with production's variables as they are today: every new environment variable has a default that keeps current behavior, and new behavior that needs setup the session can't do (new variables, a second service, local tools such as LibreOffice or a CLI login) stays off until it's there. Subscription CLI providers stay refused on production-like deploys. Switch a production default only when the goal says to and its own success bar is met, and say so in the PR and the final report.
+- **Nothing is deployed** (owner, December 31, 2026). Railway is not connected and its plan is cancelled; the app runs on the owner's machine, so a merge to `main` changes nothing live. Keep the `railway*.toml` files and the hosted code paths working and tested for later, but don't treat hosted runs as a constraint on local defaults.
 - **PRs the session didn't open** (the older Cursor automation and Dependabot PRs): merge one only if the goal needs it and it meets the same readiness bar. List the rest for the owner. Don't delete branches another session or the owner may be using.
 - Preserve uncommitted work you didn't make. Commit it separately with an accurate message, or leave it alone.
 
@@ -81,7 +81,7 @@ Owner's choice for this repo (December 31, 2026): **Fable runs the session and d
 ## Verification and final report
 
 - Verify with real checks before claiming something works: `npm run lint`, `npm test`, `npm run build`, and an end-to-end run of the changed path. Say which of proposed, implemented, tested and deployed applies.
-- Final report, one page, written with the `ce-noslop` skill: what works, how to run it, results with failures included, cost and time, decisions the owner might disagree with, what isn't done, and each PR merged, and exactly what the owner needs to do next (variables to set, deploy steps, things to check).
+- Final report, one page, written with the `ce-noslop` skill: what works, how to run it, results with failures included, cost and time, decisions the owner might disagree with, what isn't done, and each PR merged, and exactly what the owner needs to do next (local setup, variables to set, things to check).
 
 ## Communication
 
