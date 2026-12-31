@@ -13,34 +13,7 @@
 import { config as loadDotenv } from "dotenv";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-
-interface EvalCase {
-  id: string;
-  jd: string;
-  baselineMode: "strict" | "flexible";
-}
-
-function argValue(flag: string): string | undefined {
-  const at = process.argv.indexOf(flag);
-  return at >= 0 ? process.argv[at + 1] : undefined;
-}
-
-function parseEvalSet(raw: string): EvalCase[] {
-  const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed)) throw new Error("eval set must be an array");
-  return parsed.map((entry: unknown, index: number) => {
-    if (typeof entry !== "object" || entry === null) {
-      throw new Error(`eval set entry ${index} is not an object`);
-    }
-    const id: unknown = Reflect.get(entry, "id");
-    const jd: unknown = Reflect.get(entry, "jd");
-    const mode: unknown = Reflect.get(entry, "baselineMode");
-    if (typeof id !== "string" || typeof jd !== "string") {
-      throw new Error(`eval set entry ${index} needs string id and jd`);
-    }
-    return { id, jd, baselineMode: mode === "flexible" ? "flexible" : "strict" };
-  });
-}
+import { argValue, disableTracing, parseEvalSet } from "./cv-eval-set";
 
 /**
  * Today's schema rejects the operator keys newer master files carry
@@ -61,11 +34,7 @@ function stripKeys(value: unknown): unknown {
 
 async function main(): Promise<void> {
   loadDotenv({ quiet: true });
-  // No tracing for evaluation runs: private documents stay local.
-  for (const key of Object.keys(process.env)) {
-    if (/^(LANGFUSE|LANGSMITH|LANGCHAIN)_/.test(key)) delete process.env[key];
-  }
-  process.env.LANGFUSE_TRACING = "false";
+  disableTracing();
 
   const packDir = resolve(process.env.CV_PACK_DIR ?? "secrets/cv-pack");
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
