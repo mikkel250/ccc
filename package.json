@@ -23,7 +23,9 @@
     "gmail:auth": "tsx scripts/gmail-auth.ts",
     "gmail:list": "tsx scripts/gmail-list.ts",
     "inbox:scan": "tsx scripts/inbox-scan.ts",
-    "smoke:parity": "tsx scripts/e2e-tailor-cv.ts --parity"
+    "smoke:parity": "tsx scripts/e2e-tailor-cv.ts --parity",
+    "security": "bash scripts/security/scan.sh",
+    "security:selftest": "bash scripts/security/selftest.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.67.1",
