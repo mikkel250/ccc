@@ -12,10 +12,12 @@
  * - A skills-list fact vouches for a tool in the skills section, the summary,
  *   the letter and the reply. Under a role, project or side project it vouches
  *   for nothing: a cited fact from that entry has to name the tool.
- * - Letter and reply are read sentence by sentence. A sentence with "I", "my"
- *   or "me" is a statement about the candidate and is supported only by the
- *   cited facts. Any other sentence may also restate the job description and
- *   the research.
+ * - Letter and reply are read sentence by sentence. A sentence may also
+ *   restate the job description and the research only when it addresses the
+ *   company ("you", "your") or names it (the request's company, or the plan's
+ *   when the job description has that name), and has no
+ *   "I", "my" or "me". Every other sentence, a subjectless one included, is a
+ *   statement about the candidate and is supported only by the cited facts.
  * - The company and role named in the request are accepted in the letter and
  *   reply. `plan.company` and `plan.jobTitle` are model-written, so they are
  *   accepted only when the job description has them.
@@ -122,8 +124,10 @@ const FIRST_PERSON_I =
 const FIRST_PERSON_OTHER = /(?<![\p{L}\p{N}])(?:my|me|mine|myself)(?![\p{L}\p{N}])/iu;
 /** Marks a letter or reply sentence as a statement about the candidate. Wider than the bullet rule on purpose. */
 const CANDIDATE_SENTENCE = /(?<![\p{L}\p{N}/.])(?:i(?:'(?:m|ve|d|ll))?|me|my|mine|myself)(?![\p{L}\p{N}/]|\.\p{L})/iu;
+/** Marks a letter or reply sentence as addressed to the company. "We" is left out: in a letter it is the candidate's team. */
+const COMPANY_SENTENCE = /(?<![\p{L}\p{N}])(?:you|your|yours|yourselves)(?![\p{L}\p{N}])/iu;
 const CANDIDATE_SENTENCE_HINT =
-  " A sentence about the candidate may use only the cited facts. If this is the company's detail, give it a sentence of its own.";
+  " A sentence about the candidate may use only the cited facts. If this is the company's detail, give it a sentence of its own that says \"you\" or \"your\" or names the company, and has no \"I\" or \"my\".";
 /** Characters before a number searched for a duration word such as "over". */
 const DURATION_LOOK_BACK_CHARS = 20;
 const MAX_SUGGESTED_FACTS = 3;
@@ -317,6 +321,10 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const inJob = (name: string) => name.trim() !== "" && jobSupport.hasPhrase(name);
   const plannedJobTitle = inJob(plan.jobTitle) ? [plan.jobTitle] : [];
   const neutralNames = [ctx.company ?? "", ctx.role ?? "", ...(inJob(plan.company) ? [plan.company] : []), ...plannedJobTitle];
+  /** Lower-cased names of the company applied to; a letter sentence naming one is about the company. */
+  const companyNames = [ctx.company ?? "", ...(inJob(plan.company) ? [plan.company] : [])]
+    .map((name) => readable(name).trim().toLowerCase())
+    .filter((name) => name !== "");
 
   /** The employer or project a fact belongs to: citing the fact entitles a letter to name it. */
   function namesBehind(facts: Fact[]): string[] {
@@ -345,12 +353,15 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
   // --- Rules for one text ----------------------------------------------------
 
-  /** Sentences of a letter or reply that are not about the candidate. */
+  /** Sentences of a letter or reply that are about the company: they address or name it and have no "I" or "my". */
   function outsideAllowedIn(place: Place, text: string): OutsideAllowed {
     if (!place.prose) return NEVER_OUTSIDE;
-    const spans: Span[] = sentenceSpans(text, abbreviations).filter(
-      ({ start, end }) => !CANDIDATE_SENTENCE.test(text.slice(start, end))
-    );
+    const aboutCompany = (sentence: string) =>
+      COMPANY_SENTENCE.test(sentence) || companyNames.some((name) => sentence.toLowerCase().includes(name));
+    const spans: Span[] = sentenceSpans(text, abbreviations).filter(({ start, end }) => {
+      const sentence = text.slice(start, end);
+      return !CANDIDATE_SENTENCE.test(sentence) && aboutCompany(sentence);
+    });
     return (position) => spans.some((span) => position >= span.start && position < span.end);
   }
 

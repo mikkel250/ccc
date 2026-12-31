@@ -358,6 +358,24 @@ describe("checkDraft: where support may come from", () => {
     assert.deepEqual(codesAt("letter", "I led three engineers. You run 500 depots using Terraform.", ["e1.b0"]), []);
   });
 
+  it("reads a letter sentence as the candidate's unless it addresses or names the company", () => {
+    const untraced = ["number_untraced", "term_untraced"];
+    const codes = (text: string, overrides: Partial<CheckContext> = {}) =>
+      [...new Set(codesAt("letter", text, ["e1.b0"], overrides))].sort();
+    assert.deepEqual(codes("I led three engineers. Also ran 500 depots using Terraform."), untraced);
+    assert.deepEqual(codes("I led three engineers. Scaling 500 depots on Terraform came next."), untraced);
+    // "We" in a letter is the candidate's team, not the company.
+    assert.deepEqual(codes("I led three engineers. We ran 500 depots using Terraform."), untraced);
+    assert.deepEqual(codes("I led three engineers. Your team runs 500 depots using Terraform."), []);
+    // The company's name does the same as "you": the request's company, or the plan's when the job has it.
+    assert.deepEqual(codes("I led three engineers. Fernhollow Freight runs 500 depots using Terraform."), []);
+    const other = "I led three engineers. Zephyrine Labs runs 500 depots using Terraform.";
+    assert.deepEqual(codes(other, { company: "Zephyrine Labs" }), []);
+    assert.deepEqual(codes(other), untraced);
+    // Naming the company does not free a sentence that is also about the candidate.
+    assert.deepEqual(codes("At Fernhollow Freight I ran 500 depots using Terraform.", { company: "Fernhollow Freight" }), untraced);
+  });
+
   // The skills list proves the skill, not that it was used in this job.
   catches("term_untraced", "bullet", "Ran bookings on Docker.", ["sk1"]);
   catches("term_untraced", "bullet", "Ran bookings on Docker for 85 clinics.", ["e1.b0", "sk1"]);
