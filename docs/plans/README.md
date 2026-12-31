@@ -8,7 +8,9 @@ Lanes (`lfg` / `operator` / `parked` / `awaiting-merge`) mark whether drain may 
 
 ## Active milestone
 
-No build milestone is in progress. Every milestone below that was `in progress` is merged on `main` (PRs #45–#52 and #76, checked 2026-12-25).
+**CV pipeline (owner-assigned goal, 2026-12-31):** [plan](./2026-12-31-001-feat-cv-pipeline-plan.md), state in [PROGRESS.md](./PROGRESS.md). Plan, write, code check, review, one revision and page check replace the single curator call; then subscription CLI providers, cheaper models, and an application queue for the owner's bot. Lane: operator (run by an autonomous session, not by Drain).
+
+Every earlier milestone below that was `in progress` is merged on `main` (PRs #45–#52 and #76, checked 2026-12-25).
 
 Remaining work to the finish line (merge queue, operator go-live checks, two small follow-ups): [finish-line plan](./2026-12-25-001-chore-finish-line-plan.md). Lane: operator
 
