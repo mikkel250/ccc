@@ -227,6 +227,39 @@ describe("assembleDocuments: CV", () => {
   });
 });
 
+describe("assembleDocuments: links", () => {
+  it("gives bare web addresses a scheme and blanks anything that is not a web address", () => {
+    const pack: Pack = {
+      ...PACK,
+      contact: {
+        ...PACK.contact,
+        links: [
+          { label: "wren.example.com/work", url: "wren.example.com/work" },
+          { label: "Code", url: "HTTP://code.example.com/wren" },
+          { label: "Mail", url: "mailto:wren@example.com" },
+          { label: "Odd", url: "javascript:alert(1)" },
+          { label: "Spaced", url: "example.com/a b" },
+        ],
+      },
+      sideProjects: [{ id: "p0", name: "Tidewatch", linkLabel: "tidewatch.example.com", linkUrl: "tidewatch.example.com", factIds: ["p0.b0"] }],
+    };
+    const { cv, letter, curatedJson } = assembleDocuments(draft(), PLAN, pack, KIND);
+    const expected = [
+      { label: "wren.example.com/work", url: "https://wren.example.com/work" },
+      { label: "Code", url: "HTTP://code.example.com/wren" },
+      { label: "Mail", url: "" },
+      { label: "Odd", url: "" },
+      { label: "Spaced", url: "" },
+    ];
+    assert.deepEqual(cv.links, expected);
+    assert.deepEqual(letter?.links, expected);
+    const projects = cv.sections.find((section) => section.kind === "projects");
+    assert.ok(projects?.kind === "projects");
+    assert.equal(projects.projects[0].linkUrl, "https://tidewatch.example.com");
+    assert.equal(curatedJson.projects?.[0].linkUrl, "https://tidewatch.example.com");
+  });
+});
+
 describe("assembleDocuments: letter", () => {
   it("builds the letter with the pack's name and contact, and a plain-text copy", () => {
     const { letter, letterText } = assembleDocuments(draft(), PLAN, PACK, KIND);

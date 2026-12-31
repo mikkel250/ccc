@@ -46,6 +46,22 @@ function tidy(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+const HAS_HTTP_SCHEME = /^https?:\/\//i;
+/** A host with a dot, then an optional path; nothing a URL may not hold. */
+const BARE_WEB_ADDRESS = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#][^\s<>"{}|\\^`[\]]*)?$/i;
+
+/**
+ * Link target the builders accept: an http(s) URL. A bare web address
+ * (`site.example/me`) gets `https://`; anything else (mail, other schemes,
+ * text) becomes empty, and the label prints as plain text.
+ */
+function webUrl(raw: string): string {
+  const url = raw.trim();
+  if (/\s/.test(url)) return "";
+  if (HAS_HTTP_SCHEME.test(url)) return url;
+  return BARE_WEB_ADDRESS.test(url) ? `https://${url}` : "";
+}
+
 function texts(lines: DraftLine[] | undefined): string[] {
   return (lines ?? []).map((line) => tidy(line.text)).filter((text) => text !== "");
 }
@@ -70,7 +86,7 @@ function printableRole(role: PackRole, draft: DraftRole): PrintableRole {
 export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind: RoleKind): AssembledDocuments {
   const omitted = new Set(roleKind.omitSections);
   const contactLine = [pack.contact.location, pack.contact.phone, pack.contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
-  const links: PrintableLink[] = pack.contact.links.map((link) => ({ label: link.label, url: link.url }));
+  const links: PrintableLink[] = pack.contact.links.map((link) => ({ label: link.label, url: webUrl(link.url) }));
   const summary = omitted.has("summary") ? "" : tidy(draft.cv.summary.text);
 
   // Roles print in the master CV's order, once each, unless the plan leaves them out.
@@ -89,11 +105,12 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   const projects = pack.sideProjects.flatMap((project) => {
     const drafted = draft.cv.sideProjects.find((candidate) => candidate.projectId === project.id);
     if (!drafted) return [];
+    const linkUrl = project.linkUrl ? webUrl(project.linkUrl) : "";
     return [
       {
         name: project.name,
         ...(project.linkLabel ? { linkLabel: project.linkLabel } : {}),
-        ...(project.linkUrl ? { linkUrl: project.linkUrl } : {}),
+        ...(linkUrl ? { linkUrl } : {}),
         bullets: texts(drafted.bullets),
       },
     ];
