@@ -227,7 +227,16 @@ function wraps(above: Row, row: Row, columnRight: number): boolean {
   return last.xMax + space + (first.xMax - first.xMin) > columnRight;
 }
 
-/** Single short words ending a paragraph of two or more lines, from `pdftotext -bbox-layout` output. */
+/**
+ * Orphan rule, on `pdftotext -bbox-layout` output: the last line of a paragraph
+ * of two or more lines that holds one word of at most `maxChars` characters.
+ *
+ * Paragraphs are inferred from wrapping, not taken from poppler's blocks: one
+ * block often holds several paragraphs, so "last line of a block" would miss a
+ * one-word ending in the middle of a block and report one-word headings. A line
+ * belongs to the paragraph above only if its word could not have fitted there
+ * (a heading after a line that fills the column still looks wrapped).
+ */
 export function findOrphans(bboxXml: string, maxChars: number): PdfInspection["orphans"] {
   return orphansOf(parsePages(bboxXml), maxChars);
 }

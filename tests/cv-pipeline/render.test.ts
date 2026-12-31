@@ -68,18 +68,24 @@ function bbox(rows: { words: [string, number, number][]; top?: number }[]): stri
 describe("findOrphans", () => {
   const full: [string, number, number][] = [["long", 54, 300], ["line", 305, 540]];
 
-  it("reports a wrapped single short word", () => {
+  it("reports a one-word last line of a wrapped paragraph", () => {
     assert.deepEqual(findOrphans(bbox([{ words: full }, { words: [["end.", 54, 75]] }]), 12), [
       { page: 1, text: "end." },
     ]);
   });
 
-  it("reports one inside a block that holds further paragraphs", () => {
+  it("reports a one-word last line of a wrapped paragraph in the middle of a block", () => {
     const xml = bbox([{ words: full }, { words: [["end.", 68, 89]] }, { words: [["•", 54, 58], ...[["next", 68, 540] as [string, number, number]]] }]);
     assert.deepEqual(findOrphans(xml, 12), [{ page: 1, text: "end." }]);
   });
 
-  it("ignores a short line when the previous line had room for it", () => {
+  it("does not report a one-word paragraph such as a heading inside a block", () => {
+    const short: [string, number, number][] = [["Pruned", 68, 110], ["roses.", 114, 150]];
+    const next: [string, number, number][] = [["•", 54, 58], ["Trained", 68, 540]];
+    assert.deepEqual(findOrphans(bbox([{ words: short }, { words: [["Skills", 54, 90]] }, { words: next }]), 12), []);
+  });
+
+  it("does not report a one-word line that would have fitted on the line above", () => {
     assert.deepEqual(findOrphans(bbox([{ words: [["Regards,", 54, 100]] }, { words: [["Robin", 54, 80]] }]), 12), []);
   });
 
