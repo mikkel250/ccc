@@ -137,7 +137,7 @@ scan_trivy() {
   make_tree || return 1
   local rc=0
   (cd "$tree" && run trivy fs --quiet --skip-version-check --disable-telemetry \
-    --scanners vuln,misconfig,secret --severity HIGH,CRITICAL \
+    --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --include-dev-deps \
     --ignorefile .trivyignore.yaml --exit-code 1 --format json --output "$work/trivy.json" .) \
     2> "$work/trivy.err" || rc=$?
   report trivy "$work/trivy.json" || { [[ -s $work/trivy.json ]] || tool_failed trivy "$rc" "$work/trivy.err"; return 1; }

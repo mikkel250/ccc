@@ -8,7 +8,7 @@ Five scanners run on every pull request, on every push to `main`, every Monday, 
 | --- | --- | --- |
 | shellcheck | Tracked `*.sh` files and extensionless files with a `sh` or `bash` shebang (`-S warning -x`) | Any warning or error; fewer than 5 shell files |
 | gitleaks | Secrets in the full git history of every ref, including what each merge changed (`--log-opts="--all --diff-merges=first-parent"`, `--redact`) | Any finding; a shallow clone; no commits scanned |
-| Trivy | `trivy fs` with `--scanners vuln,misconfig,secret --severity HIGH,CRITICAL`: known vulnerabilities in `package-lock.json`, misconfigured Dockerfiles and similar files, secrets in files | Any finding; no targets; `package-lock.json` not among the targets |
+| Trivy | `trivy fs` with `--scanners vuln,misconfig,secret --severity HIGH,CRITICAL --include-dev-deps`: known vulnerabilities in `package-lock.json`, development dependencies included, misconfigured Dockerfiles and similar files, secrets in files | Any finding; no targets; `package-lock.json` not among the targets |
 | Semgrep | Registry rules chosen for the languages present (`--config auto`), over every file including `tests/` | Any finding; any scan error such as a file it could not parse; fewer than 100 files; nothing scanned under `tests/` |
 | zizmor | GitHub Actions workflows under `.github`. `--strict-collection`, so an input it cannot parse is not skipped. With `GH_TOKEN` set it also runs its online audits; without it, `--offline` | Any finding; a file it cannot parse; fewer than 2 workflow files |
 
@@ -90,7 +90,7 @@ After any pin change: read the diff, `brew upgrade` the tool so your local versi
 
 1. Runs every scanner on the clean clone. If one already fails there, each plant must still add a finding the clean run did not have.
 2. Forces every floor: a tree with too few shell scripts, Trivy targets, files and workflows; a clean lockfile that is not the repo's own; source files with no `tests/`; a file Semgrep cannot parse; a workflow zizmor cannot parse; a repository with no commits; a shallow clone; a tracked `.env` and `secrets/` file; each tool missing from `PATH`; a tool at an unpinned version with `CI=true`.
-3. Plants one problem per scanner (three for Trivy: a vulnerable lockfile entry, a Dockerfile that runs as root, a secret) and requires each scanner to fail and name its plant. The Semgrep plant is under `tests/`. One gitleaks plant exists only in a merge resolution, and one is in `.env.example` to prove the allowlist below hides nothing else. It also checks that no planted secret and no ignored private file appears in the output.
+3. Plants one problem per scanner (four for Trivy: a vulnerable lockfile entry, a vulnerable development dependency, a Dockerfile that runs as root, a secret) and requires each scanner to fail and name its plant. The Semgrep plant is under `tests/`. One gitleaks plant exists only in a merge resolution, and one is in `.env.example` to prove the allowlist below hides nothing else. It also checks that no planted secret and no ignored private file appears in the output.
 
 Planted secrets are random and assembled at run time, so the script itself contains nothing a scanner or GitHub push protection would match.
 

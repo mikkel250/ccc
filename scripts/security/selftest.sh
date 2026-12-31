@@ -221,11 +221,18 @@ printf 'ZZ_SELFTEST_TOKEN=%s\n' "$t_example" >> .env.example
 printf '#!/usr/bin/env bash\nx=$1\nrm -rf $x/*\n' | tee scripts/zz-selftest.sh > scripts/zz-selftest-tool
 
 # Trivy: a vulnerable lockfile entry (CVE-2021-44906, CRITICAL), a Dockerfile
-# that runs as root (DS-0002, HIGH), and a secret.
+# that runs as root (DS-0002, HIGH), a secret, and a vulnerable development
+# dependency.
 mkdir zz-selftest/vuln
 printf '%s\n' '{' '  "name": "zz-selftest",' '  "version": "1.0.0",' '  "lockfileVersion": 3,' '  "requires": true,' \
   '  "packages": {' '    "": { "name": "zz-selftest", "version": "1.0.0", "dependencies": { "minimist": "1.2.5" } },' \
   '    "node_modules/minimist": { "version": "1.2.5" }' '  }' '}' > zz-selftest/vuln/package-lock.json
+# The same for a development dependency (CVE-2024-21538, HIGH), which Trivy
+# leaves out unless it is told to include them.
+mkdir zz-selftest/vuln-dev
+printf '%s\n' '{' '  "name": "zz-selftest-dev",' '  "version": "1.0.0",' '  "lockfileVersion": 3,' '  "requires": true,' \
+  '  "packages": {' '    "": { "name": "zz-selftest-dev", "version": "1.0.0", "devDependencies": { "cross-spawn": "7.0.3" } },' \
+  '    "node_modules/cross-spawn": { "version": "7.0.3", "dev": true }' '  }' '}' > zz-selftest/vuln-dev/package-lock.json
 printf 'FROM alpine:3.20\nUSER root\n' > zz-selftest/Dockerfile
 printf 'GITHUB_TOKEN=%s\n' "$t_trivy" > zz-selftest/trivy-secret.txt
 
@@ -275,6 +282,7 @@ expect gitleaks '^  github-pat zz-selftest/gitleaks\.env:1 commit [0-9a-f]{40}$'
 expect gitleaks '^  github-pat zz-selftest/merge\.txt:1 commit [0-9a-f]{40}$'
 expect gitleaks '^  github-pat \.env\.example:[0-9]+ commit [0-9a-f]{40}$'
 expect trivy '^  CRITICAL zz-selftest/vuln/package-lock\.json CVE-2021-44906 minimist 1\.2\.5 '
+expect trivy '^  HIGH zz-selftest/vuln-dev/package-lock\.json CVE-2024-21538 cross-spawn 7\.0\.3 '
 expect trivy '^  HIGH zz-selftest/Dockerfile:2 DS-0002$'
 expect trivy '^  CRITICAL zz-selftest/trivy-secret\.txt:1 github-pat$'
 expect semgrep '^  [A-Z]+ tests/zz-selftest\.test\.ts:2 [a-z.-]+\.spawn-shell-true$'
