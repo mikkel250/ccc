@@ -356,22 +356,23 @@ describe("cli provider isolation", () => {
     }
   });
 
-  it("passes only allowlisted and listed environment variables, never credentials", async () => {
-    const denied = [
+  it("passes only the fixed list of environment variables, never credentials", async () => {
+    const credentials = [
       "ANTHROPIC_API_KEY",
       "ANTHROPIC_AUTH_TOKEN",
-      "CODEX_HOME",
+      "AWS_BEARER_TOKEN_BEDROCK",
       "CLAUDE_CODE_USE_BEDROCK",
+      "CODEX_HOME",
       "CURSOR_API_KEY",
+      "GITHUB_TOKEN",
       "OPENAI_API_KEY",
     ];
-    for (const key of denied) process.env[key] = "secret";
+    for (const key of credentials) process.env[key] = "secret";
     process.env.UNLISTED_VARIABLE = "x";
-    process.env.LISTED_VARIABLE = "x";
-    process.env.CLI_ENV_PASSTHROUGH = [" LISTED_VARIABLE ", ...denied].join(",");
 
     await run(MODELS.claude);
     await run(MODELS.pi);
+    await run(MODELS.cursor);
 
     const allowed = new Set([
       "PATH",
@@ -383,20 +384,34 @@ describe("cli provider isolation", () => {
       "LC_ALL",
       "TMPDIR",
       "TERM",
-      "LISTED_VARIABLE",
       // Added to every process by macOS itself.
       "__CF_USER_TEXT_ENCODING",
     ]);
-    assert.equal(invocations().length, 3);
+    assert.equal(invocations().length, 4);
     for (const { envKeys } of invocations()) {
       assert.deepEqual(
         envKeys.filter((key) => !allowed.has(key)),
         []
       );
       assert.ok(envKeys.includes("PATH"));
-      assert.ok(envKeys.includes("LISTED_VARIABLE"));
     }
   });
+
+  for (const value of ["GITHUB_TOKEN,AWS_BEARER_TOKEN_BEDROCK", "LANGUAGE", ""]) {
+    it(`refuses to run while CLI_ENV_PASSTHROUGH is set (${JSON.stringify(value)})`, async () => {
+      process.env.GITHUB_TOKEN = "secret";
+      process.env.AWS_BEARER_TOKEN_BEDROCK = "secret";
+      process.env.CLI_ENV_PASSTHROUGH = value;
+      for (const model of Object.values(MODELS)) {
+        const error = await assertFailure(run(model), "config");
+        assert.equal(
+          error.message,
+          "CLI provider: CLI_ENV_PASSTHROUGH is no longer supported; remove it (the CLI gets a fixed list of environment variables)"
+        );
+      }
+      assert.deepEqual(records(), []);
+    });
+  }
 });
 
 describe("cli provider temp directory cleanup", () => {

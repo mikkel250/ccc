@@ -161,7 +161,8 @@ function assertCliEffort(effort: ReasoningEffort | undefined): void {
   }
 }
 
-const CLI_BASE_ENV_NAMES = [
+/** The only environment variables a CLI gets. There is no way to add to it. */
+const CLI_ENV_NAMES = [
   "PATH",
   "HOME",
   "USER",
@@ -171,25 +172,26 @@ const CLI_BASE_ENV_NAMES = [
   "LC_ALL",
   "TMPDIR",
   "TERM",
-];
+] as const;
 
-/**
- * Never passed on, even when listed in CLI_ENV_PASSTHROUGH: a stray credential
- * or tool setting could switch a subscription run to paid usage.
- */
-const CLI_DENIED_ENV_NAME = /(_API_KEY|_AUTH_TOKEN)$|^(CODEX|CLAUDE|CURSOR)_/i;
+/** Removed setting that let any variable, credentials included, reach the CLI. */
+const REMOVED_ENV_PASSTHROUGH_SETTING = "CLI_ENV_PASSTHROUGH";
+
+/** A leftover passthrough list is refused, so a stale setup is noticed. */
+function assertNoEnvPassthrough(): void {
+  if (process.env[REMOVED_ENV_PASSTHROUGH_SETTING] !== undefined) {
+    throw new CliProviderError(
+      "config",
+      `CLI provider: ${REMOVED_ENV_PASSTHROUGH_SETTING} is no longer supported; remove it (the CLI gets a fixed list of environment variables)`
+    );
+  }
+}
 
 function buildCliEnv(): NodeJS.ProcessEnv {
-  const listed = (getEnvString("CLI_ENV_PASSTHROUGH") ?? "")
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
   const env: Record<string, string> = {};
-  for (const name of [...CLI_BASE_ENV_NAMES, ...listed]) {
+  for (const name of CLI_ENV_NAMES) {
     const value = process.env[name];
-    if (value !== undefined && !CLI_DENIED_ENV_NAME.test(name)) {
-      env[name] = value;
-    }
+    if (value !== undefined) env[name] = value;
   }
   // Next's types require NODE_ENV on ProcessEnv; the child must not get one.
   return env as NodeJS.ProcessEnv;
@@ -463,6 +465,7 @@ export async function callCli(
   options: ChatOptions = {}
 ): Promise<ChatResponse> {
   assertCliAllowed();
+  assertNoEnvPassthrough();
   const { model: requestedModel, reasoningEffort, signal } = options;
   if (!requestedModel) throw new Error("model is required for callCli");
   const { tool, model } = parseCliModel(requestedModel);
