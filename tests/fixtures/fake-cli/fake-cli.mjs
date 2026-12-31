@@ -144,11 +144,31 @@ function claude() {
         }),
         { code: 1 }
       );
+    case "api_403":
+    case "api_429":
+      return finish(
+        reply({
+          is_error: true,
+          api_error_status: Number(scenario.slice(-3)),
+          result: said("request refused"),
+        }),
+        { code: 1 }
+      );
     case "failed":
       return finish(
         reply({ is_error: true, result: said("PRIVATE_OUTPUT broke") }),
         { code: 1 }
       );
+    case "failed_with_stderr_limit":
+      // The tool's own error says nothing of a limit; only stderr does.
+      return finish(reply({ is_error: true, result: "PRIVATE_OUTPUT broke" }), {
+        stderr: "Error: usage limit reached\n",
+        code: 1,
+      });
+    case "success_with_stderr_limit":
+      return finish(reply({ is_error: false, result: "claude says hi" }), {
+        stderr: "Error: usage limit reached\n",
+      });
     case "empty":
       return finish(reply({ is_error: false, result: "" }));
     case "max_tokens":

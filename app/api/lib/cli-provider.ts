@@ -296,11 +296,31 @@ function describeProcess(result: CliProcessResult): string {
   return `${ending}; stdout ${result.stdoutBytes} bytes, stderr ${result.stderrBytes} bytes`;
 }
 
+/** HTTP statuses a tool reports for a rejected login and for a limit. */
+const AUTH_HTTP_STATUSES = new Set([401, 403]);
+const USAGE_LIMIT_HTTP_STATUSES = new Set([429]);
+
+function usageLimitError(tool: CliTool): CliProviderError {
+  return new CliProviderError(
+    "usage_limit",
+    `CLI provider (${tool}): usage limit reached`
+  );
+}
+
 /**
- * Name the failure of a run that was not a complete success. Checked in
- * order: output limit, usage limit, auth, timeout, prompt delivery, bad
- * output, other. stdout and stderr are read here and never copied into the
- * message.
+ * Name the failure of a run that was not a complete success. What this
+ * provider knows for certain comes first, free text last:
+ *
+ * 1. our own timeout (a caller abort was already thrown as AbortError);
+ * 2. output past the limit;
+ * 3. a prompt that was not delivered;
+ * 4. when stdout is the tool's JSON: the HTTP status it reported, then the
+ *    usage-limit patterns on the tool's own error message and nothing else;
+ * 5. when stdout is not the tool's JSON: the usage-limit patterns on stderr.
+ *
+ * So wording, which may be an echoed prompt, cannot override a status code, a
+ * timeout or an abort, and stdout that failed to parse is never searched.
+ * Nothing read here is copied into the message.
  */
 function classifyFailure(
   tool: CliTool,
@@ -309,52 +329,42 @@ function classifyFailure(
   timeoutMs: number,
   usageLimitPatterns: RegExp[]
 ): CliProviderError {
+  if (result.timedOut) return timeoutError(tool, timeoutMs);
   if (result.overflowed) {
     return new CliProviderError(
       "bad_output",
       `CLI provider (${tool}): printed more than ${getCliMaxOutputBytes()} bytes of output (CLI_MAX_OUTPUT_BYTES)`
     );
   }
-  // `Warning:` lines are harmless and may mention limits.
-  const stderr = result.stderr.replace(/^Warning:.*$/gm, "");
-  const apiStatus =
-    outcome.status === "rejected" ? outcome.apiStatus : undefined;
-  // Raw stdout is searched only when it is plain text: JSON event streams echo
-  // the prompt, which may itself mention a quota or a limit.
-  let reported = "";
-  if (outcome.status === "rejected") reported = outcome.errorMessage;
-  else if (
-    outcome.status === "unparsed" &&
-    result.exitCode !== 0 &&
-    !/^\s*\{/m.test(result.stdout)
-  ) {
-    reported = result.stdout;
-  }
-
-  const searched = `${reported}\n${stderr}`;
-  if (
-    apiStatus === 429 ||
-    usageLimitPatterns.some((pattern) => pattern.test(searched))
-  ) {
-    return new CliProviderError(
-      "usage_limit",
-      `CLI provider (${tool}): usage limit reached`
-    );
-  }
-  if (apiStatus === 401 || apiStatus === 403) {
-    return new CliProviderError(
-      "auth",
-      `CLI provider (${tool}): login rejected`
-    );
-  }
-  if (result.timedOut) return timeoutError(tool, timeoutMs);
   if (!result.stdinDelivered) {
     return new CliProviderError(
       "failed",
       `CLI provider (${tool}): the CLI did not take the whole prompt (${describeProcess(result)})`
     );
   }
-  if (outcome.status !== "success" && result.exitCode === 0) {
+
+  // `Warning:` lines are harmless and may mention limits.
+  const stderr = result.stderr.replace(/^Warning:.*$/gm, "");
+  const mentionsUsageLimit = (text: string): boolean =>
+    usageLimitPatterns.some((pattern) => pattern.test(text));
+  if (outcome.status === "rejected") {
+    const { apiStatus, errorMessage } = outcome;
+    if (apiStatus !== undefined && AUTH_HTTP_STATUSES.has(apiStatus)) {
+      return new CliProviderError(
+        "auth",
+        `CLI provider (${tool}): login rejected`
+      );
+    }
+    if (apiStatus !== undefined && USAGE_LIMIT_HTTP_STATUSES.has(apiStatus)) {
+      return usageLimitError(tool);
+    }
+    if (mentionsUsageLimit(errorMessage)) return usageLimitError(tool);
+  } else if (outcome.status === "unparsed" && mentionsUsageLimit(stderr)) {
+    return usageLimitError(tool);
+  }
+
+  if (result.exitCode === 0 && result.killedBy === null) {
+    // Reached only with output that is not a complete success.
     return new CliProviderError(
       "bad_output",
       `CLI provider (${tool}): unusable output (${describeProcess(result)})`

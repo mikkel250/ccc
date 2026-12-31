@@ -841,17 +841,50 @@ describe("cli provider errors", () => {
     assert.equal((await run(MODELS.pi)).content, "pi says hi");
   });
 
-  it("classifies a usage limit ahead of the timeout that followed it", { timeout: 10_000 }, async () => {
+  it("reports our own timeout even when the CLI mentioned a limit before it hung", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
     setScenario("hang_after_limit");
-    await assertFailure(run(MODELS.pi), "usage_limit");
+    await assertFailure(run(MODELS.pi), "timeout");
     assert.equal(isAlive(modelRun().pid), false);
   });
 
-  it("classifies a claude 401 as auth", async () => {
-    setScenario("api_401");
-    await assertFailure(run(MODELS.claude), "auth");
+  it("reports our own timeout when the hung CLI had echoed a prompt that mentions quota", { timeout: 10_000 }, async () => {
+    process.env.CLI_TIMEOUT_MS = "1500";
+    process.env.CLI_KILL_GRACE_MS = "200";
+    setLeak(true);
+    setScenario("hang");
+    await assertFailure(run(MODELS.pi), "timeout");
+    assert.match(modelRun().stdin, /quota/, "the echoed prompt mentions quota");
+  });
+
+  for (const [scenario, kind] of [
+    ["api_401", "auth"],
+    ["api_403", "auth"],
+    ["api_429", "usage_limit"],
+  ] as const) {
+    it(`classifies a claude ${scenario} as ${kind}`, async () => {
+      setScenario(scenario);
+      await assertFailure(run(MODELS.claude), kind);
+    });
+
+    it(`classifies a claude ${scenario} as ${kind} when the prompt it echoed mentions quota`, async () => {
+      // The echo is on stderr and inside the tool's own error text on stdout.
+      setLeak(true);
+      setScenario(scenario);
+      await assertFailure(run(MODELS.claude), kind);
+      assert.match(modelRun().stdin, /quota/, "the echoed prompt mentions quota");
+    });
+  }
+
+  it("does not read a usage limit out of stderr when the tool reported its own error", async () => {
+    setScenario("failed_with_stderr_limit");
+    await assertFailure(run(MODELS.claude), "failed");
+  });
+
+  it("returns the reply of a successful run whatever its stderr says", async () => {
+    setScenario("success_with_stderr_limit");
+    assert.equal((await run(MODELS.claude)).content, "claude says hi");
   });
 
   it("classifies an empty reply as bad_output", async () => {
@@ -878,9 +911,9 @@ describe("cli provider errors", () => {
     await assertFailure(run(MODELS.pi), "failed");
   });
 
-  it("classifies a plain-text usage limit", async () => {
+  it("does not read a usage limit out of stdout that is not the tool's JSON", async () => {
     setScenario("plain_text_limit");
-    await assertFailure(run(MODELS.cursor), "usage_limit");
+    await assertFailure(run(MODELS.cursor), "failed");
   });
 
   it("takes usage-limit patterns from CLI_USAGE_LIMIT_PATTERNS", async () => {
