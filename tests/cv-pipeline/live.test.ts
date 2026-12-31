@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { CliProviderError, type CliErrorKind } from "../../app/api/lib/cli-provider";
+import { classifyChatError, createStepChat, layoutWith } from "../../app/api/lib/cv-pipeline/live";
+import type { FailureKind } from "../../app/api/lib/cv-pipeline/step-runner";
+import type { PdfInspection } from "../../app/api/lib/cv-pipeline/types";
+import { RateLimitError } from "../../app/api/lib/errors";
+import type { ChatOptions, ChatResponse } from "../../app/api/lib/llm";
+
+describe("classifyChatError", () => {
+  it("maps each kind of CLI failure: a tool that cannot run is skipped, not retried", () => {
+    const expected: Record<CliErrorKind, FailureKind> = {
+      usage_limit: "usage_limit",
+      timeout: "timeout",
+      auth: "unavailable",
+      not_installed: "unavailable",
+      blocked: "unavailable",
+      config: "unavailable",
+      bad_output: "error",
+      failed: "error",
+    };
+    for (const [kind, want] of Object.entries(expected)) {
+      assert.equal(classifyChatError(new CliProviderError(kind as CliErrorKind, "x")), want, kind);
+    }
+  });
+
+  it("treats a cancelled call as aborted, whatever else the error says", () => {
+    assert.equal(classifyChatError(new DOMException("The operation was aborted", "AbortError")), "aborted");
+    const named = new Error("429 rate limit exceeded");
+    named.name = "AbortError";
+    assert.equal(classifyChatError(named), "aborted");
+  });
+
+  it("reads usage limits and timeouts from API errors", () => {
+    assert.equal(classifyChatError(new RateLimitError("slow down")), "usage_limit");
+    assert.equal(classifyChatError(new Error("429 Too Many Requests")), "usage_limit");
+    assert.equal(classifyChatError(new Error("Rate limit exceeded for model")), "usage_limit");
+    assert.equal(classifyChatError(new Error("You exceeded your current quota")), "usage_limit");
+    assert.equal(classifyChatError(new Error("RESOURCE_EXHAUSTED")), "usage_limit");
+    assert.equal(classifyChatError(Object.assign(new Error("nope"), { status: 429 })), "usage_limit");
+    assert.equal(classifyChatError(new Error("LLM request timed out after 300000ms")), "timeout");
+    assert.equal(classifyChatError(new Error("ETIMEDOUT")), "timeout");
+  });
+
+  it("treats a missing key or a refused login as unavailable", () => {
+    assert.equal(classifyChatError(new Error("OPENROUTER_API_KEY is not set")), "unavailable");
+    assert.equal(classifyChatError(Object.assign(new Error("Unauthorized"), { status: 401 })), "unavailable");
+    assert.equal(classifyChatError(Object.assign(new Error("Forbidden"), { status: 403 })), "unavailable");
+    assert.equal(classifyChatError(Object.assign(new Error("Insufficient credits"), { status: 402 })), "unavailable");
+  });
+
+  it("calls anything else an error", () => {
+    assert.equal(classifyChatError(new Error("No response from openrouter")), "error");
+    assert.equal(classifyChatError("a string"), "error");
+    assert.equal(classifyChatError(undefined), "error");
+    assert.equal(classifyChatError(Object.assign(new Error("server"), { status: 500 })), "error");
+  });
+});
+
+describe("createStepChat", () => {
+  it("sends the prompt through chat() with the step's settings and returns the answer with its usage", async () => {
+    const calls: { messages: unknown; system: string; options: ChatOptions }[] = [];
+    const response: ChatResponse = {
+      content: "ANSWER",
+      usage: { promptTokens: 11, completionTokens: 7, totalTokens: 18, cachedPromptTokens: 5 },
+      model: "x/y",
+      finishReason: "stop",
+      costUsd: 0.25,
+    };
+    const stepChat = createStepChat(async (messages, system, options) => {
+      calls.push({ messages, system, options: options ?? {} });
+      return response;
+    });
+    const signal = new AbortController().signal;
+    const result = await stepChat(
+      { system: "SYSTEM", user: "USER" },
+      { model: "cli/claude/opus", effort: "low", maxTokens: 123, temperature: 0.3, signal, source: "cv-pipeline:plan" }
+    );
+    assert.deepEqual(result, {
+      content: "ANSWER",
+      usage: { promptTokens: 11, completionTokens: 7, cachedPromptTokens: 5 },
+      finishReason: "stop",
+      costUsd: 0.25,
+    });
+    assert.deepEqual(calls, [
+      {
+        messages: [{ role: "user", content: "USER" }],
+        system: "SYSTEM",
+        options: { model: "cli/claude/opus", reasoningEffort: "low", maxTokens: 123, temperature: 0.3, signal, source: "cv-pipeline:plan" },
+      },
+    ]);
+  });
+
+  it("leaves out what the provider did not report or the step did not set", async () => {
+    let seen: ChatOptions = {};
+    const stepChat = createStepChat(async (_messages, _system, options) => {
+      seen = options ?? {};
+      return { content: "A", usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 }, model: "m", finishReason: null };
+    });
+    const result = await stepChat({ system: "S", user: "U" }, { model: "a/b", maxTokens: 1, temperature: 0, source: "s" });
+    assert.deepEqual(result, { content: "A", usage: { promptTokens: 1, completionTokens: 2 }, finishReason: null });
+    assert.ok(!("reasoningEffort" in seen) && !("signal" in seen));
+  });
+});
+
+describe("layoutWith", () => {
+  const inspection: PdfInspection = { pages: 2, orphans: [], lastPageLines: 9 };
+  const pdf = Buffer.from("PDF");
+
+  it("renders the Word file, then inspects the PDF", async () => {
+    const seen: Buffer[] = [];
+    const layout = layoutWith(
+      async (docx) => {
+        seen.push(docx);
+        return { ok: true, pdf };
+      },
+      async (rendered) => {
+        seen.push(rendered);
+        return { ok: true, data: inspection };
+      }
+    );
+    const docx = Buffer.from("DOCX");
+    assert.deepEqual(await layout(docx), { ok: true, pdf, inspection });
+    assert.deepEqual(seen, [docx, pdf]);
+  });
+
+  it("passes on a failure to render or to inspect", async () => {
+    const failed = layoutWith(
+      async () => ({ ok: false, error: "PDF renderer is not available" }),
+      async () => assert.fail("must not inspect")
+    );
+    assert.deepEqual(await failed(Buffer.from("x")), { ok: false, error: "PDF renderer is not available" });
+    const unread = layoutWith(
+      async () => ({ ok: true, pdf }),
+      async () => ({ ok: false, error: "PDF inspection failed" })
+    );
+    assert.deepEqual(await unread(Buffer.from("x")), { ok: false, error: "PDF inspection failed" });
+  });
+});
