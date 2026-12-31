@@ -7,7 +7,7 @@
  */
 import JSZip from "jszip";
 import { getEnvNumber } from "../../../../lib/env";
-import { readXml } from "./xml-reader";
+import { readStrictXml } from "./strict-xml";
 
 const DOCUMENT_PART = "word/document.xml";
 const DEFAULT_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
@@ -81,7 +81,7 @@ function documentXmlToText(xml: string): string {
   let skipped = 0;
   let inText = false;
   let bodySeen = false;
-  readXml(xml, {
+  readStrictXml(xml, {
     open(name, attributes, path) {
       if (path.length === 1 && name !== "w:document") throw new Error(UNREADABLE);
       if (path.length === 2 && name === "w:body") bodySeen = true;

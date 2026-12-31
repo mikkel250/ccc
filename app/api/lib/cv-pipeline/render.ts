@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getEnvNumber, getEnvString } from "../../../../lib/env";
 import type { PdfInspection } from "./types";
-import { readXml } from "./xml-reader";
+import { readStrictXml } from "./strict-xml";
 
 export interface RenderPdfOptions {
   /** Overrides CV_RENDER_TIMEOUT_MS. */
@@ -157,7 +157,7 @@ interface Page {
   blocks: Row[][];
 }
 
-function attribute(attributes: Map<string, string>, name: string): number {
+function attribute(attributes: ReadonlyMap<string, string>, name: string): number {
   const value = attributes.get(name)?.trim();
   const parsed = value ? Number(value) : Number.NaN;
   if (!Number.isFinite(parsed)) throw new Error("bbox element without a number");
@@ -182,7 +182,7 @@ function parsePages(bboxXml: string): Page[] {
   let block: Row[] = [];
   let line: Row | undefined;
   let word: Word | undefined;
-  readXml(bboxXml, {
+  readStrictXml(bboxXml, {
     open(name, attributes) {
       if (name === "page") pages.push({ width: attribute(attributes, "width"), lines: [], blocks: [] });
       else if (name === "block") block = [];
@@ -208,7 +208,7 @@ function parsePages(bboxXml: string): Page[] {
     text(value) {
       if (word) word.text += value;
     },
-  });
+  }, { allowDoctype: true });
   return pages.map(({ width, lines, blocks }) => ({ width, rows: toRows(lines), blocks }));
 }
 

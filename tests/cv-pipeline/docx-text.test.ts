@@ -112,6 +112,15 @@ describe("docxToText", () => {
     ["no w:body", "<w:document><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:document>"],
     ["another root element", "<html><w:body></w:body></html>"],
     ["nothing at all", ""],
+    ["an element name that starts with a digit", "<w:document><w:body><1bad/></w:body></w:document>"],
+    ["a surrogate character reference", "<w:document><w:body><w:p><w:t>&#xD800;</w:t></w:p></w:body></w:document>"],
+    ["]]> in text", "<w:document><w:body><w:p><w:t>a ]]> b</w:t></w:p></w:body></w:document>"],
+    ["-- inside a comment", "<w:document><w:body><!-- a -- b --><w:p><w:t>Hello</w:t></w:p></w:body></w:document>"],
+    ["a DOCTYPE", '<!DOCTYPE w:document SYSTEM "x.dtd"><w:document><w:body></w:body></w:document>'],
+    ["a declared entity", '<!DOCTYPE w:document [<!ENTITY x "y">]><w:document><w:body><w:p><w:t>&x;</w:t></w:p></w:body></w:document>'],
+    ["a declared entity that is never used", '<!DOCTYPE w:document [<!ENTITY x "y">]><w:document><w:body></w:body></w:document>'],
+    ["XML 1.1, which allows control characters", '<?xml version="1.1"?><w:document><w:body><w:p><w:t>&#x1;</w:t></w:p></w:body></w:document>'],
+    ["a declared encoding other than UTF-8", '<?xml version="1.0" encoding="UTF-16"?><w:document><w:body></w:body></w:document>'],
   ]) {
     it(`rejects ${problem} with a generic error`, async () => {
       await assert.rejects(docxToText(await zipXml(xml)), { message: GENERIC });
@@ -143,6 +152,8 @@ describe("docxToText", () => {
       open + "<a" + " ".repeat(size),
       open + "<w:p><w:t>" + "&".repeat(size),
       open + "<!--".repeat(size / 4),
+      open + "<a>".repeat(size / 3),
+      open + "<w:p><w:t>&" + "a".repeat(size),
     ];
     const archives = await Promise.all(hostile.map(zipXml));
     const breaks = `${open}<w:p><w:r>${"<w:br/>".repeat(size / 7)}<w:t>end</w:t></w:r></w:p></w:body></w:document>`;
