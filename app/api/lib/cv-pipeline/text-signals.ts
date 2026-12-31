@@ -201,6 +201,10 @@ export interface NumberSignal {
   continuesRange: boolean;
   /** Lower-case words right after the number that say what it counts: `85 regional clinics` gives `regional`, `clinics`. */
   subject: string[];
+  /** The one of those words that is counted: `clinics`. A best guess. */
+  noun?: string;
+  /** True for the size of a group of people: `a team of 3`, `a 3-person team`. */
+  sizesGroup: boolean;
   /** The period the amount is for, when the text says so next to it: `$120K a year`, `30 tickets daily`. */
   period?: string;
   /** End of the words that give the period, when they follow the number. */
@@ -373,23 +377,75 @@ function nounForms(word: string): string[] {
   return forms;
 }
 
-/** True when two numbers count a thing with the same name (`85 clinics`, `one clinic`). */
-export function sharesSubject(a: NumberSignal, b: NumberSignal): boolean {
-  const forms = new Set(a.subject.flatMap(nounForms));
-  return b.subject.some((word) => nounForms(word).some((form) => forms.has(form)));
+const IRREGULAR_PLURALS: ReadonlySet<string> = new Set(["people", "staff", "children", "men", "women"]);
+const NOT_PLURAL = /(?:ss|us|is)$/;
+function isPlural(word: string): boolean {
+  return IRREGULAR_PLURALS.has(word) || (word.length > 2 && word.endsWith("s") && !NOT_PLURAL.test(word));
 }
 
 /**
- * True when two numbers count the same noun: a word they share ends one of the
- * two phrases (`85 senior engineers`, `three engineers`). A shared describing
- * word (`3 new clinics`, `85 new sites`) is not enough.
+ * Best guess at the noun a number counts among the words after it: the first
+ * plural (`85 community clinics rely`), the last of several side by side (`3
+ * operations engineers`), the word joined by a hyphen (`85-clinic service`),
+ * otherwise the last word.
  */
+function countedNoun(words: string[], hyphenated: boolean): string | undefined {
+  if (hyphenated) return words[0];
+  let at = words.findIndex(isPlural);
+  if (at < 0) return words[words.length - 1];
+  while (at + 1 < words.length && isPlural(words[at + 1])) at += 1;
+  return words[at];
+}
+
+const PEOPLE_GROUPS: ReadonlySet<string> = new Set(["team", "staff", "group", "crew"]);
+/** `a team of`, `a staff of about`: what stands before the size of a group. */
+const GROUP_OF = /(?<![\p{L}\p{N}])(?:team|staff|group|crew)s?\s+of\s+(?:[\p{L}.]+\s+){0,2}~?$/iu;
+/** Characters before a number searched for `team of`. */
+const GROUP_LOOK_BACK_CHARS = 40;
+
+/** `85-person team`, `3 person crew`: the number is the size of the group. */
+function sizesGroup(words: string[], hyphenated: boolean): boolean {
+  const group = words.findIndex((word, i) => i > 0 && PEOPLE_GROUPS.has(word));
+  return group > 0 && (hyphenated || !words.slice(0, group).some(isPlural));
+}
+
+/** True when two numbers count the same noun, singular or plural (`85 senior engineers`, `one engineer`). */
 export function countsSameNoun(a: NumberSignal, b: NumberSignal): boolean {
-  const lastA = a.subject[a.subject.length - 1];
-  const lastB = b.subject[b.subject.length - 1];
-  if (lastA === undefined || lastB === undefined) return false;
-  const same = (x: string, y: string) => nounForms(x).some((form) => nounForms(y).includes(form));
-  return b.subject.some((word) => same(word, lastA)) || a.subject.some((word) => same(word, lastB));
+  if (a.noun === undefined || b.noun === undefined) return false;
+  const forms = nounForms(b.noun);
+  return nounForms(a.noun).some((form) => forms.includes(form));
+}
+
+/** A word with its plain endings taken off: `loading`, `loaded` and `loads` all give `load`. */
+function wordForms(word: string): string[] {
+  const forms = nounForms(word);
+  const stem = /^(\p{L}{3,})(?:ing|ed)$/u.exec(word)?.[1];
+  return stem === undefined ? forms : [...forms, stem, `${stem}e`];
+}
+
+const AMOUNT_WORDS: ReadonlySet<string> = new Set([
+  "percent", "per", "cent", "pct", "percentage", "point", "points", "pts", "pp", "fold", "time", "times",
+]);
+
+/**
+ * True when two texts share a word that says something: not a stop word, a
+ * number, a period, a unit or one of `ignore`. Also true when `source` has no
+ * such word to share.
+ */
+export function sharesContentWord(line: string, source: string, ignore: ReadonlySet<string>): boolean {
+  const tables: Record<string, unknown>[] = [SMALL_NUMBERS, TENS, SCALES, ORDINALS, VAGUE, MULTIPLIER_WORDS, FRACTION_WORDS, PERIOD_WORDS];
+  const content = (text: string) =>
+    [...normaliseText(text).toLowerCase().matchAll(/\p{L}{2,}/gu)]
+      .map((match) => match[0])
+      .filter(
+        (word) =>
+          !SUBJECT_STOP.has(word) && !AMOUNT_WORDS.has(word) && !ignore.has(word) &&
+          canonicalMeasure(word) === undefined && tables.every((table) => lookup(table, word) === undefined)
+      );
+  const wanted = content(source);
+  if (wanted.length === 0) return true;
+  const forms = new Set(wanted.flatMap(wordForms));
+  return content(line).some((word) => wordForms(word).some((form) => forms.has(form)));
 }
 
 function signal(text: string, start: number, end: number, unitEnd: number, reading: NumberReading, extra: Partial<NumberSignal> = {}): NumberSignal {
@@ -399,6 +455,7 @@ function signal(text: string, start: number, end: number, unitEnd: number, readi
   const before = text.slice(Math.max(0, start - PERIOD_LOOK_BACK_CHARS), start).split(/[.!?;](?=\s)|\n/).pop() ?? "";
   const lead = hasPeriod && !after ? PERIOD_BEFORE.exec(before) : null;
   const leads = lead !== null && (lead[2].toLowerCase() === "of" || MONEY_UNITS.has(reading.unit));
+  const hyphenated = text[unitEnd] === "-";
   return {
     raw: text.slice(start, end).trim(),
     start, end, unitEnd,
@@ -407,6 +464,9 @@ function signal(text: string, start: number, end: number, unitEnd: number, readi
     wordOrdinal: false,
     continuesRange: false,
     subject: counted.words,
+    noun: countedNoun(counted.words, hyphenated),
+    sizesGroup:
+      GROUP_OF.test(text.slice(Math.max(0, start - GROUP_LOOK_BACK_CHARS), start)) || sizesGroup(counted.words, hyphenated),
     ...(after ? { period: after.period, periodEnd: after.end } : {}),
     ...(leads ? { period: PERIOD_WORDS[lead[1].toLowerCase()] } : {}),
     nearPeriods: hasPeriod ? [...before.matchAll(PERIOD_NEAR)].map((match) => PERIOD_WORDS[match[0].toLowerCase()]) : [],
@@ -414,17 +474,21 @@ function signal(text: string, start: number, end: number, unitEnd: number, readi
   };
 }
 
-const IRREGULAR_PLURALS: ReadonlySet<string> = new Set(["people", "staff", "children", "men", "women"]);
-const NOT_PLURAL = /(?:ss|us|is)$/;
 /** Words that make the four digits after them a date even when a plural noun follows: `since 2019 engineers have ...`. */
 const DATE_LEAD =
-  /(?<![\p{L}\p{N}])(?:in|since|during|until|till|throughout|early|late|mid|jan\p{L}*|feb\p{L}*|mar\p{L}*|apr\p{L}*|may|jun\p{L}*|jul\p{L}*|aug\p{L}*|sep\p{L}*|oct\p{L}*|nov\p{L}*|dec\p{L}*)[\s-]+$/iu;
+  /(?<![\p{L}\p{N}])(?:since|during|until|till|throughout|early|late|mid|jan\p{L}*|feb\p{L}*|mar\p{L}*|apr\p{L}*|may|jun\p{L}*|jul\p{L}*|aug\p{L}*|sep\p{L}*|oct\p{L}*|nov\p{L}*|dec\p{L}*)[\s-]+$/iu;
 
-/** `2000 users`, `2019 active clinics`: four digits that count something are a quantity, not a year. */
+/**
+ * `2000 users`, `2019 active clinics`: four digits that count something are a
+ * quantity, not a year. After `in` only a noun right behind the number makes it
+ * one: `in 2000 lines`, but `in 2021 cut costs`.
+ */
 function countsSomething(text: string, start: number, end: number): boolean {
-  const last = countedWords(text, end).words.pop();
-  if (last === undefined || DATE_LEAD.test(text.slice(0, start))) return false;
-  return IRREGULAR_PLURALS.has(last) || (last.length > 2 && last.endsWith("s") && !NOT_PLURAL.test(last));
+  const { words } = countedWords(text, end);
+  const before = text.slice(0, start);
+  if (words.length === 0 || DATE_LEAD.test(before)) return false;
+  const next = /^\s+(\p{L}+)/u.exec(text.slice(end))?.[1].toLowerCase() ?? "";
+  return isPlural(/(?<![\p{L}\p{N}])in\s+$/iu.test(before) ? next : words[words.length - 1]);
 }
 
 /** `1/3`, `3/4`. Other slashed pairs (`24/7`) stay two numbers. */
@@ -624,7 +688,8 @@ function linkRanges(text: string, signals: NumberSignal[]): void {
     if (!/^\s*(?:-|–|—|to|and|or)\s*$/i.test(text.slice(left.unitEnd, right.start))) continue;
     right.continuesRange = true;
     // `3 to 5 engineers`: both halves count engineers.
-    if (left.subject.length === 0) left.subject = right.subject;
+    if (left.subject.length === 0) Object.assign(left, { subject: right.subject, noun: right.noun });
+    if (left.sizesGroup) right.sizesGroup = true;
     if (left.period === undefined && right.period !== undefined) Object.assign(left, { period: right.period, periodEnd: right.periodEnd });
     const [a] = left.readings;
     const [b] = right.readings;

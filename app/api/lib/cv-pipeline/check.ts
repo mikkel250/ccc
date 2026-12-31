@@ -40,10 +40,11 @@ import {
   numbersMatch,
   phrasePattern,
   sentenceSpans,
-  sharesSubject,
+  sharesContentWord,
   skeletonPattern,
   type HedgeClass,
   type NumberSignal,
+  type NumberUnit,
   type Term,
   type TermOptions,
   type TermSupport,
@@ -139,6 +140,9 @@ const MAX_SUGGESTED_FACTS = 3;
 
 /** Folding would join these to the number: `85²` would read as 852. */
 const DIGIT_WITH_SUPERSCRIPT = /\p{N}[\u00B2\u00B3\u00B9\u2070-\u209F]/gu;
+
+/** Units that say how much of something, or how many times more. */
+const SHARE_UNITS: ReadonlySet<NumberUnit> = new Set<NumberUnit>(["percent", "points", "fraction", "times"]);
 
 const NEVER_OUTSIDE: OutsideAllowed = () => false;
 
@@ -271,6 +275,12 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const packNames = extractJobTerms(allFacts.map((fact) => fact.text).join("\n"), config.terms);
   const statusTerms = config.qualifiers.status.flatMap((status) => status.terms);
   const abbreviations = [...(config.qualifiers.hedges.abbreviations ?? []), ...(config.terms.abbreviations ?? [])];
+
+  const hedgeWords = new Set(
+    config.qualifiers.hedges.classes
+      .flatMap((c) => [...c.before, ...(c.wide ?? []), ...c.after])
+      .flatMap((phrase) => phrase.toLowerCase().split(/[^\p{L}]+/u))
+  );
 
   const banned = [...config.bannedPhrases, ...pack.banned].map((rule) => ({ rule, pattern: compilePattern(rule.pattern) }));
   const absolutes = config.absolutes.map((rule) => ({ id: rule.id, pattern: compilePattern(rule.pattern, "g") }));
@@ -446,28 +456,52 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         report(number.isYear ? "year_untraced" : "number_untraced", place.where, `"${amount}" is not in any cited fact.${hint}`);
         return;
       }
-      if (checkCountedNoun(place, number, facts, sources)) return;
+      if (checkCountedNoun(place, number, facts, sources) || checkShare(place, text, number, sources)) return;
       checkHedges(place, text, numbers, index, sources);
     });
   }
 
   /**
-   * `Led 85 engineers` against "three engineers ... 85 clinics": the number is in the fact, but the fact counts
-   * something else with it and gives this noun another number. `85 sites` passes, since wording is free.
+   * Best effort. `Led 85 engineers` and `Led a team of 85` against "three
+   * engineers ... 85 clinics": the number is in the fact, but the fact counts
+   * something else with it and gives this noun (or the team) another number.
+   * `85 sites` passes, since wording is free.
    */
   function checkCountedNoun(place: Place, number: NumberSignal, facts: Fact[], sources: Fact[]): boolean {
-    if (number.subject.length === 0) return false;
+    if (number.noun === undefined && !number.sizesGroup) return false;
     const counted = (from: Fact[]) => from.flatMap((fact) => signalsOf(fact).numbers.map((n) => ({ fact, n })));
+    const sameThing = (n: NumberSignal) => countsSameNoun(number, n) || (number.sizesGroup && n.sizesGroup);
     const same = counted(sources).filter(({ n }) => numbersMatch(number, n));
-    if (same.some(({ n }) => n.subject.length === 0 || sharesSubject(number, n))) return false;
-    const other = counted(facts).find(({ n }) => !numbersMatch(number, n) && countsSameNoun(number, n));
+    if (same.some(({ n }) => (n.noun === undefined && !n.sizesGroup) || sameThing(n))) return false;
+    const other = counted(facts).find(({ n }) => !numbersMatch(number, n) && sameThing(n));
     if (!other) return false;
     const [{ fact, n }] = same;
+    const what = (of: NumberSignal) => (of.subject.length > 0 ? of.subject.join(" ") : "the team");
     report(
       "number_untraced",
       place.where,
-      `The line has "${number.raw}" for "${number.subject.join(" ")}", but ${fact.id} has that number for "${n.subject.join(" ")}" ` +
-        `and ${other.fact.id} has "${other.n.raw}" for "${other.n.subject.join(" ")}". Keep each number with what the fact counts.`
+      `The line has "${number.raw}" for "${what(number)}", but ${fact.id} has that number for "${what(n)}" ` +
+        `and ${other.fact.id} has "${other.n.raw}" for "${what(other.n)}". Keep each number with what the fact counts.`
+    );
+    return true;
+  }
+
+  /** Best effort. A percentage or a multiple says nothing alone, so the line needs a word of the sentence that states it. */
+  function checkShare(place: Place, text: string, number: NumberSignal, sources: Fact[]): boolean {
+    if (!SHARE_UNITS.has(number.readings[0].unit)) return false;
+    const sentences = sources.flatMap((fact) => {
+      const { text: source, numbers } = signalsOf(fact);
+      const spans = sentenceSpans(source, abbreviations);
+      return numbers
+        .filter((n) => numbersMatch(number, n))
+        .map((n) => spans.find((span) => n.start >= span.start && n.start < span.end) ?? { start: 0, end: source.length })
+        .map(({ start, end }) => source.slice(start, end));
+    });
+    if (sentences.some((sentence) => sharesContentWord(text, sentence, hedgeWords))) return false;
+    report(
+      "number_untraced",
+      place.where,
+      `${sources[0].id} gives "${number.raw}" for something else: the line shares no word with that sentence. Say what the fact measures.`
     );
     return true;
   }

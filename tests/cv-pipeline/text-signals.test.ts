@@ -164,6 +164,8 @@ describe("number extraction and matching", () => {
     assert.deepEqual(years("served 2000 users"), [false]);
     assert.deepEqual(years("since 2019 engineers have used it"), [true]);
     assert.deepEqual(years("shipped in 2021."), [true]);
+    assert.deepEqual(years("rebuilt it in 2000 lines"), [false]);
+    assert.deepEqual(years("in 2021 cut costs"), [true]);
     assert.deepEqual(years("the 2022 migration"), [true]);
     assert.deepEqual(years("2019 - 2021"), [true, true]);
   });

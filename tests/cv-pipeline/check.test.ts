@@ -256,6 +256,36 @@ describe("checkDraft: changed metrics", () => {
     assert.match(issue.message, /engineers/);
   });
 
+  // The noun right after the number is compared first; another shared word does not excuse it.
+  catches("number_untraced", "bullet", "Led 85 engineers supporting clinics.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Led 85 operations engineers.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Led a team of 85.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Led a staff of about 85 for the booking service.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Led an 85-person team on the booking service.", ["e1.b0"]);
+  passes("bullet", "Led a crew of three on the booking service.", ["e1.b0"]);
+  passes("bullet", "Booking service for a group of 85 clinics.", ["e1.b0"]);
+  // A share or a multiple needs a word in common with the sentence that states it.
+  catches("number_untraced", "bullet", "Increased revenue by about 35%.", ["e1.b1"]);
+  catches("number_untraced", "bullet", "Increased yearly revenue by about 35 percent.", ["e1.b1"]);
+  passes("bullet", "Cut page load time by roughly 35% with caching.", ["e1.b1"]);
+  passes("bullet", "Pages load about 35% faster.", ["e1.b1"]);
+  passes("bullet", "Loading takes about 35% less time.", ["e1.b1"]);
+
+  it("looks for the shared word in the sentence that has the number, and ignores hedges", () => {
+    const two = packWithFacts({ "e1.b1": "Grew revenue with a new plan. Estimated page load time fell 35%." });
+    assert.deepEqual(codesAt("bullet", "Raised revenue an estimated 35%.", ["e1.b1"], {}, two), ["number_untraced"]);
+    assert.deepEqual(codesAt("bullet", "Page loads fell an estimated 35%.", ["e1.b1"], {}, two), []);
+    const [issue] = check(draftWith("bullet", "Increased revenue by about 35%.", ["e1.b1"]));
+    assert.match(issue.message, /e1\.b1/);
+    assert.match(issue.message, /35%/);
+  });
+
+  it("does not read a count after in as a year", () => {
+    const joined = packWithFacts({ "e1.b1": "Joined in 2000." });
+    assert.deepEqual(codesAt("bullet", "Rebuilt the portal in 2000 lines.", ["e1.b1"], {}, joined), ["number_untraced"]);
+    assert.deepEqual(codesAt("bullet", "Worked on bookings from the start in 2000.", ["e1.b1"], {}, joined), []);
+  });
+
   // The amount belongs to its period.
   catches("number_untraced", "bullet", "Saved an estimated $120K a month.", ["e1.b2"]);
   catches("number_untraced", "bullet", "Saved an estimated $120K a quarter.", ["e1.b2"]);
