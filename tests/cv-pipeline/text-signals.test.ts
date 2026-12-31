@@ -10,8 +10,7 @@ import {
   numbersMatch,
   sentenceSpans,
   countsSameNoun,
-  strayNumerals,
-  withoutStrayNumerals,
+  disallowedCharacters,
   unsafePatternReason,
   type HedgeClass,
 } from "../../app/api/lib/cv-pipeline/text-signals";
@@ -163,12 +162,6 @@ describe("number extraction and matching", () => {
     // A shared describing word is not a shared noun.
     assert.equal(same("3 new clinics", extractNumbers("85 new sites")[0]), false);
     assert.equal(same("40%", clinics), false);
-  });
-
-  it("lists numeric characters it cannot read as a number", () => {
-    assert.deepEqual(strayNumerals("10² clinics, ⅕ of them, phase Ⅳ, item ③"), ["²", "⅕", "Ⅳ", "③"]);
-    assert.deepEqual(strayNumerals("½ of 62 and ٦٢ and １２"), []);
-    assert.equal(withoutStrayNumerals("85² clinics, ½ of phase Ⅳ"), "85  clinics, ½ of phase  ");
   });
 
   it("marks plain four-digit years as years", () => {
@@ -370,9 +363,27 @@ describe("normaliseText", () => {
     assert.equal(normaliseText("line one\nline two — three"), "line one\nline two — three");
   });
 
+  it("drops characters that print nothing and blanks trademark signs", () => {
+    assert.equal(normaliseText("vo\u034Fss\u200Bbri\u2063dge\uFE0F"), "vossbridge");
+    assert.equal(normaliseText("Terraform\u2122 Acme\u00AE \u00A9"), "Terraform  Acme   ");
+  });
+
   it("is idempotent", () => {
     const once = normaliseText("½ of ٦٢٪\u00A0–\u2009“x”");
     assert.equal(normaliseText(once), once);
+  });
+});
+
+describe("disallowedCharacters", () => {
+  const extra = new Set(["\u2013", "\u00BD", "\u00D7", "\u00A0"]);
+  it("accepts tab, printable ASCII, Latin letters and the configured characters", () => {
+    assert.deepEqual(disallowedCharacters("A\tz~ 0-9 {}\u00A0\u2013 \u00BD \u00D7 \u00C0\u00FF\u0142\u1E9E\u1EF9", extra), []);
+  });
+  it("names every other character once, by code point", () => {
+    assert.deepEqual(
+      disallowedCharacters("a\u0430\u0430 \u200B\u00F7\u01C3 \n \u{1F600} \u00B2\u0301", extra),
+      ["U+0430", "U+200B", "U+00F7", "U+01C3", "U+000A", "U+1F600", "U+00B2", "U+0301"]
+    );
   });
 });
 

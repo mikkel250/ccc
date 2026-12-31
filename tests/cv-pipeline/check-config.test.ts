@@ -67,6 +67,15 @@ describe("loadCheckConfig", () => {
     await assert.rejects(loadCheckConfig(withFile("known-tools.json", '{"tools":[]}')), /known-tools\.json/);
   });
 
+  it("loads the extra printable characters and refuses an entry that is not one character", async () => {
+    const config = await loadCheckConfig(SHIPPED);
+    for (const char of ["\u2019", "\u2013", "\u20AC", "\u00BD", "\u2122", "\u00A0"]) assert.ok(config.characters.includes(char), char);
+    for (const bad of ['["ab"]', '[""]', "[7]", '{"allowed":[]}']) {
+      await assert.rejects(loadCheckConfig(withFile("characters.json", bad)), /characters\.json/);
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   it("fills the limits from the environment, with defaults", async () => {
     for (const key of LIMIT_KEYS) delete process.env[key];
     assert.deepEqual(getCheckLimits(), { maxPatternChars: 1000, maxTextChars: 4000, maxSourceChars: 100000 });

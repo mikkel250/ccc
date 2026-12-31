@@ -275,21 +275,81 @@ describe("checkDraft: changed metrics", () => {
   passes("bullet", "Cut load time by roughly 35 per cent with caching.", ["e1.b1"]);
 });
 
-describe("checkDraft: digits and number characters of any script", () => {
+describe("checkDraft: closed character set", () => {
+  const structureAt = (text: string, factIds: string[], usePack: Pack = pack) =>
+    check(draftWith("bullet", text, factIds), {}, {}, usePack).filter((i) => i.where === "cv.e1.b0" && i.code === "structure");
+
+  // Digits of other scripts, circled digits and superscripts are refused as characters, whatever number they spell.
+  catches("structure", "bullet", "Raised bookings by ٦٢%.", ["e1.b0"]);
+  catches("structure", "bullet", "Raised bookings by ６２%.", ["e1.b0"]);
+  catches("structure", "bullet", "Led ٨٥ engineers.", ["e1.b0"]);
+  catches("structure", "bullet", "Led ٣ engineers for ８５ clinics.", ["e1.b0"]);
+  catches("structure", "bullet", "Served 85² clinics.", ["e1.b0"]);
+  catches("structure", "bullet", "Ran phase Ⅳ of the booking service.", ["e1.b0"]);
+  catches("structure", "bullet", "Served ⑧⑤ clinics with ⅕ of the staff.", ["e1.b0"]);
+  // The numbers they fold to are still traced.
   catches("number_untraced", "bullet", "Raised bookings by ٦٢%.", ["e1.b0"]);
   catches("number_untraced", "bullet", "Raised bookings by ６２%.", ["e1.b0"]);
   catches("number_untraced", "bullet", "Led ٨٥ engineers.", ["e1.b0"]);
   catches("number_untraced", "bullet", "Served 85² clinics.", ["e1.b0"]);
-  catches("number_untraced", "bullet", "Ran phase Ⅳ of the booking service.", ["e1.b0"]);
-  catches("number_untraced", "bullet", "Served ⑧⑤ clinics with ⅕ of the staff.", ["e1.b0"]);
-  passes("bullet", "Led 3\u00A0engineers for 85\u202Fclinics.", ["e1.b0"]);
-  passes("bullet", "Led ٣ engineers for ８５ clinics.", ["e1.b0"]);
-  passes("bullet", "Cut load time by about 35\u2009%.", ["e1.b1"]);
+  // Look-alikes, invisible characters, odd spaces and line breaks.
+  catches("structure", "bullet", "Led the booking service for Vоssbridge.", ["e1.b0"]);
+  catches("structure", "bullet", "Led the booking​ service.", ["e1.b0"]);
+  catches("structure", "bullet", "Led 3 engineers for 85 clinics.", ["e1.b0"]);
+  catches("structure", "bullet", "Led the booking service.\nLed engineers.", ["e1.b0"]);
+  catches("structure", "letter", "I led the booking service ǃ with three engineers.", ["e1.b0"]);
+  passes("bullet", "Led 3 engineers for 85 clinics.", ["e1.b0"]);
+  passes("letter", "I led “three” engineers… it’s a café booking service – 85 clinics.", ["e1.b0"]);
 
-  it("accepts a number character the cited fact itself uses", () => {
-    const squared = packWithFacts({ "e1.b0": "Mapped 85 clinics across 40 km² with three engineers." });
-    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics in an area of 40 km².", ["e1.b0"], {}, squared), []);
-    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics across 40 km³.", ["e1.b0"], {}, squared), ["number_untraced"]);
+  it("catches a client name split by an invisible character, both as a character and as a name", () => {
+    const issues = check(draftWith("bullet", "Led the booking service for voss͏bridge mutual.", ["e1.b0"]));
+    const codes = issues.filter((i) => i.where === "cv.e1.b0").map((i) => i.code);
+    assert.ok(codes.includes("structure") && codes.includes("client_name"), `${codes}`);
+  });
+
+  it("names the code point and the place, never the text", () => {
+    const [issue] = structureAt("Led the booking​ service for Vоssbridge.", ["e1.b0"]);
+    assert.match(issue.message, /U\+200B/);
+    assert.match(issue.message, /U\+043E/);
+    assert.match(issue.message, /cv\.e1\.b0/);
+    assert.doesNotMatch(issue.message, /booking|ssbridge|о/);
+    assert.equal(issue.severity, "error");
+  });
+
+  it("covers fields without fact ids and fields copied from the pack", () => {
+    const draft = cleanDraft();
+    draft.letter!.closing = "Kind regards,";
+    draft.cv.skills[0].category = "Tоols";
+    const odd = packWith((p) => { p.roles[1].location = "Eastmere → Remote"; });
+    assert.deepEqual(
+      check(draft, {}, {}, odd).filter((i) => i.code === "structure").map((i) => i.where).sort(),
+      ["cv.e1.location", "cv.skills.0", "letter.closing"]
+    );
+  });
+
+  it("reads a source in its plain form, so circled digits keep their order", () => {
+    const circled = packWithFacts({ "e1.b0": "Served ⑧⑤ clinics." });
+    assert.deepEqual(codesAt("bullet", "Served 85 clinics.", ["e1.b0"], {}, circled), []);
+    assert.deepEqual(codesAt("bullet", "Served 58 clinics.", ["e1.b0"], {}, circled), ["number_untraced"]);
+    assert.ok(codesAt("bullet", "Served ⑤⑧ clinics.", ["e1.b0"], {}, circled).includes("structure"));
+    const split = packWithFacts({ "e1.b0": "Led three engi͏neers on Terra​form." });
+    assert.deepEqual(codesAt("bullet", "Led three engineers on Terraform.", ["e1.b0"], {}, split), []);
+  });
+
+  it("reports a cited fact that still has an unreadable character, at the citing line", () => {
+    for (const text of ["Served 85 сlinics.", "Served 85² clinics.", "Went from 3 days → 4 hours."]) {
+      const odd = packWithFacts({ "e1.b0": text });
+      const [issue] = structureAt("Ran the booking service.", ["e1.b0"], odd);
+      assert.match(issue?.message ?? "", /e1\.b0.*U\+(?:0441|00B2|2192)/, text);
+    }
+    const area = packWithFacts({ "e1.b0": "Mapped 85 clinics across 40 km² with three engineers." });
+    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics across 40 km2.", ["e1.b0"], {}, area), []);
+  });
+
+  it("does not let a trademark sign hide a name", () => {
+    assert.ok(codesAt("bullet", "Ran bookings for Vossbridge™ Mutual.", ["e1.b0"]).includes("client_name"));
+    assert.ok(codesAt("bullet", "Ran bookings on Terraform™.", ["e1.b0"]).includes("term_untraced"));
+    assert.ok(codesAt("bullet", "Served ¥85 clinics.", ["e1.b0"]).includes("number_untraced"));
   });
 });
 

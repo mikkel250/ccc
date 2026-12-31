@@ -12,6 +12,9 @@
 
 const VULGAR_FRACTIONS: Record<string, string> = { "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4" };
 
+/** Characters that print nothing: zero-width spaces and joiners, soft hyphens, variation selectors, U+034F. */
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
+
 /** ASCII digit for a decimal digit of any script. Unicode encodes every script's digits in runs of ten, zero first. */
 function asciiDigit(char: string): string {
   const code = char.codePointAt(0) ?? 0;
@@ -24,14 +27,18 @@ function asciiDigit(char: string): string {
 /**
  * One spelling for everything the extractors read: ASCII digits whatever the
  * script, plain spaces (no-break, thin, tab), a hyphen for the en dash, figure
- * dash and minus, straight quotes, no invisible characters. Idempotent; keeps
- * line breaks and the em dash.
+ * dash and minus, straight quotes, no trademark signs and no characters that
+ * print nothing (default-ignorable code points). Idempotent; keeps line breaks
+ * and the em dash.
  */
 export function normaliseText(text: string): string {
   return text
     .replace(/[½⅓⅔¼¾]/g, (char) => ` ${VULGAR_FRACTIONS[char]}`)
+    // Before NFKC, which would write the sign into the word: `Terraform™` as `TerraformTM`.
+    .replace(/[©®™]/g, " ")
+    .replace(DEFAULT_IGNORABLE, "")
     .normalize("NFKC")
-    .replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, "")
+    .replace(DEFAULT_IGNORABLE, "")
     .replace(/\p{Nd}/gu, asciiDigit)
     // Arabic decimal point, thousands separator and percent sign.
     .replace(/\u066B/g, ".")
@@ -44,19 +51,22 @@ export function normaliseText(text: string): string {
     .replace(/[\u223C\u2248]/g, "~");
 }
 
-/**
- * Numeric characters the extractors cannot read as a number: superscripts,
- * circled digits, Roman-numeral code points, fractions other than the five
- * common ones. Pass the text as written, before `normaliseText` folds them
- * into ordinary digits and letters.
- */
-export function strayNumerals(text: string): string[] {
-  return [...text.matchAll(/[\p{No}\p{Nl}]/gu)].map((match) => match[0]).filter((char) => !Object.hasOwn(VULGAR_FRACTIONS, char));
-}
+const PRINTABLE_ASCII_OR_TAB = /^[\t\x20-\x7E]$/;
+/** Latin letters with marks (U+00C0 to U+024F, U+1E00 to U+1EFF). The case classes leave out `÷`, `×` and the click letters that look like `!` and `|`. */
+const LATIN_LETTER = /^(?=[\p{Lu}\p{Ll}\p{Lt}])[\u00C0-\u024F\u1E00-\u1EFF]$/u;
 
-/** The text with those characters blanked, so `normaliseText` cannot fold `85²` into `852` or `Ⅳ` into a word. */
-export function withoutStrayNumerals(text: string): string {
-  return text.replace(/[\p{No}\p{Nl}]/gu, (char) => (Object.hasOwn(VULGAR_FRACTIONS, char) ? char : " "));
+/**
+ * Characters of `text` outside the closed set: tab, printable ASCII, Latin
+ * letters and the configured `extra` ones. Returned once each as `U+XXXX`,
+ * because an invisible or look-alike character is of no use when quoted.
+ */
+export function disallowedCharacters(text: string, extra: ReadonlySet<string>): string[] {
+  const found = new Set<string>();
+  for (const char of text) {
+    if (PRINTABLE_ASCII_OR_TAB.test(char) || LATIN_LETTER.test(char) || extra.has(char)) continue;
+    found.add(`U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`);
+  }
+  return [...found];
 }
 
 export function escapeRegExp(text: string): string {
@@ -123,7 +133,7 @@ export function phrasePattern(phrase: string): string {
 // ---------------------------------------------------------------------------
 
 export type NumberUnit =
-  | "plain" | "percent" | "usd" | "eur" | "gbp" | "times"
+  | "plain" | "percent" | "usd" | "eur" | "gbp" | "jpy" | "times"
   /** Percentage points: `35 points`, `35 pp`. Not the same claim as 35%. */
   | "points"
   /** `half`, `a third`, `1/4`: value between 0 and 1. */
@@ -162,7 +172,7 @@ const SCALES: Record<string, number> = {
   k: 1e3, m: 1e6, mm: 1e6, mn: 1e6, bn: 1e9, tn: 1e12,
   hundred: 100, thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12, dozen: 12,
 };
-const CURRENCY_SIGNS: Record<string, NumberUnit> = { "US$": "usd", $: "usd", "€": "eur", "£": "gbp" };
+const CURRENCY_SIGNS: Record<string, NumberUnit> = { "US$": "usd", $: "usd", "€": "eur", "£": "gbp", "¥": "jpy" };
 
 const MEASURES: [RegExp, string][] = [
   [/^(?:ms|msecs?|milliseconds?)$/, "ms"],
@@ -339,7 +349,7 @@ function scanSlashFractions(text: string): NumberSignal[] {
  * left to the term check, which compares them whole.
  */
 const DIGITS =
-  /(?:(US\$|[$€£])\s?|(?<![\p{L}\p{N}_$€£]|\d\.|(?<![\p{L}\p{N}])\p{L}+-))(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?!\d|\.\d)/gu;
+  /(?:(US\$|[$€£¥])\s?|(?<![\p{L}\p{N}_$€£¥]|\d\.|(?<![\p{L}\p{N}])\p{L}+-))(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?!\d|\.\d)/gu;
 
 function scanDigits(text: string, taken: NumberSignal[]): NumberSignal[] {
   const found: NumberSignal[] = [];
@@ -521,7 +531,7 @@ function linkRanges(text: string, signals: NumberSignal[]): void {
     if (left.subject.length === 0) left.subject = right.subject;
     const [a] = left.readings;
     const [b] = right.readings;
-    const rangeUnits: NumberUnit[] = ["plain", "percent", "points", "usd", "eur", "gbp", "times"];
+    const rangeUnits: NumberUnit[] = ["plain", "percent", "points", "usd", "eur", "gbp", "jpy", "times"];
     if (!rangeUnits.includes(a.unit) || !rangeUnits.includes(b.unit) || left.isYear || right.isYear) continue;
     const share = (own: NumberReading, other: NumberReading): NumberReading => ({
       value: own.value,

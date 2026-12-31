@@ -45,6 +45,8 @@ export interface CheckConfig {
   };
   qualifiers: { hedges: HedgeConfig; status: StatusClass[] };
   absolutes: AbsoluteRule[];
+  /** Characters a printed string may use besides tab, printable ASCII and Latin letters. */
+  characters: string[];
   conditionalTopics: ConditionalTopic[];
   /** From the environment at load time, not from the JSON files. */
   limits: CheckLimits;
@@ -120,6 +122,10 @@ function asPattern(value: unknown, where: string, entry: { file: string; id: str
   }
   return source;
 }
+function asCharacter(value: unknown, where: string): string {
+  if (typeof value !== "string" || [...value].length !== 1) fail(where, "a single character");
+  return value;
+}
 const asTexts = (value: unknown, where: string) => asList(value, where, asText);
 
 function parseHedgeClass(value: unknown, where: string): HedgeClass {
@@ -159,10 +165,10 @@ async function readJson(dir: string, file: string): Promise<unknown> {
 }
 
 export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promise<CheckConfig> {
-  const [phrases, terms, qualifiers, absolutes, topics, tools] = await Promise.all(
+  const [phrases, terms, qualifiers, absolutes, topics, tools, characters] = await Promise.all(
     [
       "banned-phrases.json", "exempt-terms.json", "qualifiers.json", "absolutes.json", "conditional-topics.json",
-      "known-tools.json",
+      "known-tools.json", "characters.json",
     ].map((file) => readJson(dir, file))
   );
   const limits = getCheckLimits();
@@ -173,6 +179,7 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
   const coordination = h.coordination === undefined ? undefined : asObject(h.coordination, "qualifiers.json coordination");
   return {
     limits,
+    characters: asList(characters, "characters.json", asCharacter),
     bannedPhrases: asList(phrases, "banned-phrases.json", (value, where) => {
       const o = asObject(value, where);
       const id = asText(o.id, `${where}.id`);

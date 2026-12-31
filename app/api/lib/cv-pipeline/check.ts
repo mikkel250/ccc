@@ -30,6 +30,7 @@ import {
   buildSupport,
   compilePattern,
   countsSameNoun,
+  disallowedCharacters,
   extractJobTerms,
   extractNumbers,
   extractTerms,
@@ -40,8 +41,6 @@ import {
   phrasePattern,
   sentenceSpans,
   sharesSubject,
-  strayNumerals,
-  withoutStrayNumerals,
   type HedgeClass,
   type NumberSignal,
   type Term,
@@ -131,6 +130,9 @@ const CANDIDATE_SENTENCE_HINT =
 /** Characters before a number searched for a duration word such as "over". */
 const DURATION_LOOK_BACK_CHARS = 20;
 const MAX_SUGGESTED_FACTS = 3;
+
+/** Folding would join these to the number: `85²` would read as 852. */
+const DIGIT_WITH_SUPERSCRIPT = /\p{N}[\u00B2\u00B3\u00B9\u2070-\u209F]/gu;
 
 const NEVER_OUTSIDE: OutsideAllowed = () => false;
 
@@ -249,8 +251,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return "";
   }
   const isReadable = (text: string) => text.length <= limits.maxTextChars;
-  /** One spelling for comparison, with unreadable number characters blanked so they cannot fold into digits or letters. */
-  const readable = (text: string) => normaliseText(withoutStrayNumerals(text));
+  const extraCharacters = new Set(config.characters);
 
   const jobText = sourceText("input.jobDescription", ctx.jobDescription);
   const outsideTexts = [jobText, sourceText("input.research", ctx.research ?? "")];
@@ -260,9 +261,8 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   /** A fact too long to read supports nothing; citing one is reported where it is cited. */
   const allFacts = Object.values(pack.facts).filter((fact) => isReadable(fact.text));
   const plannedFacts = allFacts.filter((fact) => planned.has(fact.id));
-  const factText = (fact: Fact) => withoutStrayNumerals(fact.text);
   const jobTerms = extractJobTerms(jobText, config.terms);
-  const packNames = extractJobTerms(allFacts.map(factText).join("\n"), config.terms);
+  const packNames = extractJobTerms(allFacts.map((fact) => fact.text).join("\n"), config.terms);
   const statusTerms = config.qualifiers.status.flatMap((status) => status.terms);
   const abbreviations = [...(config.qualifiers.hedges.abbreviations ?? []), ...(config.terms.abbreviations ?? [])];
 
@@ -281,6 +281,12 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
   // --- Reading facts ---------------------------------------------------------
 
+  /** Characters of a fact that are still outside the closed set in its compared form. Line breaks are only layout there. */
+  function unreadableCharacters(fact: Fact): string[] {
+    const superscripts = [...fact.text.matchAll(DIGIT_WITH_SUPERSCRIPT)].map((match) => match[0].slice(-1)).join("");
+    return disallowedCharacters(superscripts + normaliseText(fact.text).replace(/[\r\n]+/g, " "), extraCharacters);
+  }
+
   function absoluteClaims(text: string): { key: string; quote: string; start: number; end: number }[] {
     return absolutes.flatMap(({ id, pattern }) =>
       [...text.matchAll(pattern)].map((match) => ({
@@ -296,7 +302,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   function signalsOf(fact: Fact): FactSignals {
     const cached = signalCache.get(fact.id);
     if (cached) return cached;
-    const text = readable(fact.text);
+    const text = normaliseText(fact.text);
     const numbers = extractNumbers(text);
     const signals: FactSignals = {
       text,
@@ -323,7 +329,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const neutralNames = [ctx.company ?? "", ctx.role ?? "", ...(inJob(plan.company) ? [plan.company] : []), ...plannedJobTitle];
   /** Lower-cased names of the company applied to; a letter sentence naming one is about the company. */
   const companyNames = [ctx.company ?? "", ...(inJob(plan.company) ? [plan.company] : [])]
-    .map((name) => readable(name).trim().toLowerCase())
+    .map((name) => normaliseText(name).trim().toLowerCase())
     .filter((name) => name !== "");
 
   /** The employer or project a fact belongs to: citing the fact entitles a letter to name it. */
@@ -363,14 +369,6 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       return !CANDIDATE_SENTENCE.test(sentence) && aboutCompany(sentence);
     });
     return (position) => spans.some((span) => position >= span.start && position < span.end);
-  }
-
-  /** Superscripts, circled digits, Roman-numeral characters: unreadable as numbers, so the fact must use the same one. */
-  function checkStrayNumerals(where: string, raw: string, facts: Fact[]): void {
-    for (const char of new Set(strayNumerals(raw))) {
-      if (facts.some((fact) => fact.text.includes(char))) continue;
-      report("number_untraced", where, `"${char}" is a number character that no cited fact uses. Write the number in plain digits, as the fact has it.`);
-    }
   }
 
   function checkAbsolutes(where: string, text: string, facts: Fact[]): Span[] {
@@ -485,7 +483,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     }
     for (const group of groups) {
       const name = text.slice(group[0].start, group[group.length - 1].end);
-      const has = (fact: Fact) => group.every((term) => supportFrom([factText(fact)]).has(term.key));
+      const has = (fact: Fact) => group.every((term) => supportFrom([fact.text]).has(term.key));
       const outsideHas = outside !== undefined && group.every((term) => outside.has(term.key));
       report(
         "term_untraced",
@@ -498,7 +496,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   /** What a line may name besides its facts: its own entry, the candidate, and in prose the company and role applied for. */
   function ownTexts(place: Place, facts: Fact[]): string[] {
     return [
-      ...facts.map(factText),
+      ...facts.map((fact) => fact.text),
       ...place.ownNames,
       ...namesBehind(facts),
       pack.name,
@@ -545,6 +543,14 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         );
         continue;
       }
+      const unreadable = unreadableCharacters(fact);
+      if (unreadable.length > 0) {
+        report(
+          "structure",
+          place.where,
+          `Fact ${id} has ${unreadable.join(", ")}, which the check cannot compare. The fact itself needs plain characters; until then cite another one.`
+        );
+      }
       facts.push(fact);
     }
     return facts;
@@ -573,11 +579,10 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       return;
     }
     if (!fits(place.where, line.text)) return;
-    const text = readable(line.text);
+    const text = normaliseText(line.text);
     const outsideAllowed = outsideAllowedIn(place, text);
     const cited = resolveFacts(placed, text, outsideAllowed);
     const facts = place.skillFactsCount ? cited : cited.filter((fact) => !isSkillListFact(fact));
-    checkStrayNumerals(place.where, line.text, facts);
     const flagged = checkAbsolutes(place.where, text, facts);
     checkNumbers(place, text, facts, flagged, outsideAllowed);
     checkTerms(place, text, facts, outsideAllowed);
@@ -677,7 +682,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   }
 
   // Skill facts are left out: their items are compared one by one, so `React Native` does not vouch for `React`.
-  const wordedFacts = supportFrom(plannedFacts.filter((fact) => fact.kind !== "skill").map(factText));
+  const wordedFacts = supportFrom(plannedFacts.filter((fact) => fact.kind !== "skill").map((fact) => fact.text));
   const skillParts = (item: string) => item.split(/[(),/]|\s+(?:and|&)\s+/).map((part) => part.trim()).filter(Boolean);
   const packSkills = pack.skills.flatMap((group) => group.items.flatMap((item) => [item, ...skillParts(item)]));
 
@@ -693,7 +698,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     }
     const labels = supportFrom([
       ...pack.skills.flatMap((known) => [known.category, ...known.items]),
-      ...plannedFacts.map(factText),
+      ...plannedFacts.map((fact) => fact.text),
     ]);
     for (const term of untracedTerms(group.category, labels, { includeInitial: false })) {
       // Ordinary title-case labels ("Tools", "Ways of Working") are not claims.
@@ -720,7 +725,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       return;
     }
     if (!fits(where, headline)) return;
-    const text = readable(headline);
+    const text = normaliseText(headline);
     const kept = new Set(plan.roles.filter((role) => role.treatment !== "omit").map((role) => role.roleId));
     const titles = pack.roles
       .filter((role) => kept.has(role.id))
@@ -729,11 +734,10 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       ctx.role ?? "",
       ...plannedJobTitle,
       ...titles,
-      ...plannedFacts.map(factText),
+      ...plannedFacts.map((fact) => fact.text),
       ...pack.skills.flatMap((group) => group.items),
     ]);
     const place = cvPlace(where, undefined, [], true);
-    checkStrayNumerals(where, headline, plannedFacts);
     const flagged = checkAbsolutes(where, text, plannedFacts);
     checkNumbers(place, text, plannedFacts, flagged, NEVER_OUTSIDE);
     reportUntracedTerms(place, text, plannedFacts, own, NEVER_OUTSIDE);
@@ -776,19 +780,26 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       return;
     }
     if (!fits(where, raw)) return;
-    const text = readable(raw);
+    const text = normaliseText(raw);
     const place = { ...prosePlace(where, true), ownNames: config.terms.salutation };
     const outsideAllowed = outsideAllowedIn(place, text);
-    checkStrayNumerals(where, raw, []);
     checkNumbers(place, text, [], [], outsideAllowed);
     checkTerms(place, text, [], outsideAllowed);
   }
 
-  // --- Banned content, in every string that can be printed ---------------------
+  // --- Rules for every string that can be printed ------------------------------
 
-  function checkWording(): void {
+  function checkPrintable(): void {
     for (const { where, text, source } of printableStrings(draft, pack)) {
       if (text.trim() === "" || !fits(where, text)) continue;
+      const odd = disallowedCharacters(text, extraCharacters);
+      if (odd.length > 0) {
+        report(
+          "structure",
+          where,
+          `The text at ${where} has ${odd.join(", ")}, which may not be printed. Use plain letters, digits and punctuation, on one line.`
+        );
+      }
       const normalised = normaliseText(text);
       for (const { rule, pattern } of banned) {
         const match = pattern.exec(normalised);
@@ -818,6 +829,6 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     checkSalutation("letter.closing", closing);
   }
   if (draft.reply) checkEntry([{ place: prosePlace("reply", false), line: draft.reply }]);
-  checkWording();
+  checkPrintable();
   return issues;
 }
