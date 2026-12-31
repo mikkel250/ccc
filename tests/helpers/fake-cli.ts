@@ -31,7 +31,7 @@ export interface FakeCliInvocation {
   cwdEntries: string[];
   stdin: string;
   pid: number;
-  /** Path of the launcher that was executed. */
+  /** Real path of the launcher that was executed. */
   bin: string;
   home: string;
 }
@@ -42,6 +42,8 @@ interface FakeCliControl {
   leak: boolean;
   /** Where the `auth_plants_binary` scenario puts a second launcher. */
   plantBin?: string;
+  /** The symlink the `auth_repoints_symlink` scenario points at `target`. */
+  repoint?: { link: string; target: string };
   /** Text the `error_field` and `stderr_only` scenarios report. */
   say?: string;
 }
@@ -64,7 +66,8 @@ export function writeFakeCliLauncher(binPath: string): void {
     [
       "#!/usr/bin/env node",
       `process.env.FAKE_CLI_CONTROL = ${JSON.stringify(controlFile())};`,
-      "process.env.FAKE_CLI_BIN = process.argv[1];",
+      // The file that is running, whatever link it was started through.
+      'process.env.FAKE_CLI_BIN = require("node:fs").realpathSync(process.argv[1]);',
       `import(${JSON.stringify(pathToFileURL(FAKE_CLI_SCRIPT).href)});`,
       "",
     ].join("\n"),
@@ -97,6 +100,11 @@ export function setScenario(scenario: string): void {
 
 export function setPlantBin(plantBin: string): void {
   control.plantBin = plantBin;
+  writeControl();
+}
+
+export function setRepoint(link: string, target: string): void {
+  control.repoint = { link, target };
   writeControl();
 }
 

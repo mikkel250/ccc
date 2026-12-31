@@ -618,7 +618,8 @@ export async function callCli(
 
   const adapter = CLI_TOOLS[tool];
   const env = buildCliEnv();
-  // Resolved once: the login check and the model run start the same file.
+  // Resolved once, to its real path: the login check and the model run start
+  // the same file.
   const bin = await resolveCliBinary(
     getEnvString(adapter.binEnv, adapter.defaultBin)!,
     env.PATH

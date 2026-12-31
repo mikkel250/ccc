@@ -4,7 +4,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 export interface CliProcessResult {
@@ -328,21 +328,35 @@ async function isExecutableFile(file: string): Promise<boolean> {
 }
 
 /**
- * Turn a configured binary into an absolute path, looking a bare name up on
- * `pathValue` the way the OS would. Doing it once per call means two spawns
- * cannot land on two different files when PATH's directories change between
- * them. Returns undefined when a bare name is not found.
+ * Turn a configured binary into the real, absolute path of one file: a bare
+ * name is looked up on `pathValue` the way the OS would, and every symlink on
+ * the way is followed here. Done once per call, so the login check and the
+ * model run start the same file even when PATH's directories change or a
+ * symlink is re-pointed between them. Returns undefined when nothing is found.
+ *
+ * Replacing the file itself between the two launches needs write access to
+ * the owner's own binaries, and is outside what this provider defends against.
  */
 export async function resolveCliBinary(
   bin: string,
   pathValue: string | undefined
 ): Promise<string | undefined> {
-  // A name with a directory part is used as given; spawn reports what is wrong.
-  if (bin.includes(path.sep)) return path.resolve(bin);
-  const directories = (pathValue ?? "").split(path.delimiter).filter(Boolean);
-  for (const directory of directories) {
-    const candidate = path.resolve(directory, bin);
-    if (await isExecutableFile(candidate)) return candidate;
+  // A name with a directory part is not looked up; spawn reports what is
+  // wrong with a file that is there but cannot be run.
+  const candidates = bin.includes(path.sep)
+    ? [path.resolve(bin)]
+    : (pathValue ?? "")
+        .split(path.delimiter)
+        .filter(Boolean)
+        .map((directory) => path.resolve(directory, bin));
+  const lookedUp = !bin.includes(path.sep);
+  for (const candidate of candidates) {
+    if (lookedUp && !(await isExecutableFile(candidate))) continue;
+    try {
+      return await realpath(candidate);
+    } catch {
+      // Gone, or a link to nothing: not a binary that can be run.
+    }
   }
   return undefined;
 }

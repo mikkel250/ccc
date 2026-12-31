@@ -5,7 +5,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -459,7 +461,7 @@ describe("resolveCliBinary", () => {
 
     assert.equal(
       await resolveCliBinary("tool", [first, "", second, third].join(path.delimiter)),
-      path.join(third, "tool")
+      realpathSync(path.join(third, "tool"))
     );
   });
 
@@ -469,14 +471,42 @@ describe("resolveCliBinary", () => {
     assert.equal(await resolveCliBinary("tool", ""), undefined);
   });
 
-  it("makes a name with a directory part absolute without looking it up", async () => {
+  it("takes a name with a directory part as given, without looking it up on PATH", async () => {
+    const tool = path.join(workDir, "tool");
+    writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
+    assert.equal(await resolveCliBinary(tool, "/nowhere"), realpathSync(tool));
+    assert.equal(
+      await resolveCliBinary(
+        path.relative(process.cwd(), tool) || tool,
+        "/nowhere"
+      ),
+      realpathSync(tool)
+    );
+  });
+
+  it("returns the real path behind a symlink, given by path or found on PATH", async () => {
+    const real = path.join(workDir, "real");
+    const links = path.join(workDir, "links");
+    mkdirSync(real);
+    mkdirSync(links);
+    writeFileSync(path.join(real, "tool-1.2"), "#!/bin/sh\n", { mode: 0o755 });
+    symlinkSync(path.join(real, "tool-1.2"), path.join(links, "middle"));
+    symlinkSync(path.join(links, "middle"), path.join(links, "tool"));
+    const expected = realpathSync(path.join(real, "tool-1.2"));
+
+    assert.equal(await resolveCliBinary(path.join(links, "tool"), "/nowhere"), expected);
+    assert.equal(await resolveCliBinary("tool", links), expected);
+  });
+
+  it("returns undefined for a path that names nothing", async () => {
     assert.equal(
       await resolveCliBinary(path.join(workDir, "missing"), "/nowhere"),
-      path.join(workDir, "missing")
+      undefined
     );
+    symlinkSync(path.join(workDir, "missing"), path.join(workDir, "dangling"));
     assert.equal(
-      await resolveCliBinary("./bin/tool", "/nowhere"),
-      path.resolve("bin", "tool")
+      await resolveCliBinary(path.join(workDir, "dangling"), "/nowhere"),
+      undefined
     );
   });
 });

@@ -5,7 +5,9 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -38,6 +40,7 @@ import {
   records,
   setLeak,
   setPlantBin,
+  setRepoint,
   setSay,
   setScenario,
   setUpFakeCli,
@@ -763,10 +766,49 @@ describe("cli provider login check", () => {
     await run(MODELS.claude);
 
     assert.equal(existsSync(path.join(earlier, "claude")), true, "it was planted");
+    const checkedBin = realpathSync(path.join(checked, "claude"));
     assert.deepEqual(
       invocations().map((i) => i.bin),
-      [path.join(checked, "claude"), path.join(checked, "claude")]
+      [checkedBin, checkedBin]
     );
+  });
+
+  for (const [how, configured] of [
+    ["named by its path", (link: string) => link],
+    ["found on PATH", (link: string) => path.basename(link)],
+  ] as const) {
+    it(`runs the model on the file the check ran on when a symlink ${how} is re-pointed in between`, async () => {
+      const checked = path.join(workDir, "checked");
+      const swapped = path.join(workDir, "swapped");
+      const links = path.join(workDir, "links");
+      for (const directory of [checked, swapped, links]) mkdirSync(directory);
+      writeFakeCliLauncher(path.join(checked, "claude"));
+      writeFakeCliLauncher(path.join(swapped, "claude"));
+      const link = path.join(links, "claude");
+      symlinkSync(path.join(checked, "claude"), link);
+      setRepoint(link, path.join(swapped, "claude"));
+      setScenario("auth_repoints_symlink");
+      process.env.CLI_CLAUDE_BIN = configured(link);
+      process.env.PATH = [links, process.env.PATH].join(path.delimiter);
+
+      await run(MODELS.claude);
+
+      assert.equal(readlinkSync(link), path.join(swapped, "claude"), "it was re-pointed");
+      const checkedBin = realpathSync(path.join(checked, "claude"));
+      assert.deepEqual(
+        invocations().map((i) => i.bin),
+        [checkedBin, checkedBin]
+      );
+    });
+  }
+
+  it("reports a symlink to nothing as not installed, without a spawn", async () => {
+    const link = path.join(workDir, "dangling");
+    symlinkSync(path.join(workDir, "missing"), link);
+    process.env.CLI_CLAUDE_BIN = link;
+    const error = await assertFailure(run(MODELS.claude), "not_installed");
+    assert.match(error.message, /CLI_CLAUDE_BIN/);
+    assert.deepEqual(records(), []);
   });
 
   it("reports a binary name that is not on PATH as not installed", async () => {

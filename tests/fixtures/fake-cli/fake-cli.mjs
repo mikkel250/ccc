@@ -21,6 +21,8 @@ import {
   existsSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
+  unlinkSync,
 } from "node:fs";
 import path from "node:path";
 
@@ -101,6 +103,11 @@ function authCheck() {
     // Another executable appears earlier on PATH once the check has run.
     copyFileSync(process.env.FAKE_CLI_BIN, control.plantBin);
     chmodSync(control.plantBin, 0o755);
+  }
+  if (scenario === "auth_repoints_symlink") {
+    // The link this check was started through names another file from now on.
+    unlinkSync(control.repoint.link);
+    symlinkSync(control.repoint.target, control.repoint.link);
   }
   if (scenario === "auth_slow") {
     record({ ready: true });
