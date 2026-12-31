@@ -413,6 +413,11 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return unsupported;
   }
 
+  /** The number as written, with its period: `$120K a month`. */
+  const withPeriod = (text: string, number: NumberSignal) => {
+    if (number.periodEnd !== undefined) return text.slice(number.start, number.periodEnd);
+    return number.period === undefined ? number.raw : `${number.raw} per ${number.period}`;
+  };
   const isInside = (number: NumberSignal, spans: Span[]) =>
     spans.some((span) => number.start < span.end && number.end > span.start);
 
@@ -431,11 +436,14 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       if (sources.length === 0) {
         const outsideHas = place.prose && outsideNumbers.some((n) => numbersMatch(number, n));
         if (outsideHas && outsideAllowed(number.start)) return;
-        report(
-          number.isYear ? "year_untraced" : "number_untraced",
-          place.where,
-          `"${number.raw}" is not in any cited fact.${outsideHas ? CANDIDATE_SENTENCE_HINT : elsewhere(place, facts, has)}`
-        );
+        const amount = withPeriod(text, number);
+        const otherPeriod = facts
+          .flatMap((fact) => signalsOf(fact).numbers.map((n) => ({ fact, n })))
+          .find(({ n }) => number.period !== undefined && numbersMatch({ ...number, period: undefined }, n));
+        const hint = otherPeriod
+          ? ` ${otherPeriod.fact.id} has "${withPeriod(signalsOf(otherPeriod.fact).text, otherPeriod.n)}". Keep the fact's period, or leave the period out.`
+          : outsideHas ? CANDIDATE_SENTENCE_HINT : elsewhere(place, facts, has);
+        report(number.isYear ? "year_untraced" : "number_untraced", place.where, `"${amount}" is not in any cited fact.${hint}`);
         return;
       }
       if (checkCountedNoun(place, number, facts, sources)) return;

@@ -201,6 +201,12 @@ export interface NumberSignal {
   continuesRange: boolean;
   /** Lower-case words right after the number that say what it counts: `85 regional clinics` gives `regional`, `clinics`. */
   subject: string[];
+  /** The period the amount is for, when the text says so next to it: `$120K a year`, `30 tickets daily`. */
+  period?: string;
+  /** End of the words that give the period, when they follow the number. */
+  periodEnd?: number;
+  /** Periods named a few words before an amount that has none of its own (`Annual saving: $120K`). Good as a source, never a claim. */
+  nearPeriods: string[];
 }
 
 const SCALES: Record<string, number> = {
@@ -296,8 +302,49 @@ const SUBJECT_STOP: ReadonlySet<string> = new Set([
 ]);
 const MAX_SUBJECT_WORDS = 3;
 
+const PERIOD_WORDS: Record<string, string> = {
+  annual: "year", annually: "year", yearly: "year", quarterly: "quarter", monthly: "month", weekly: "week", daily: "day", hourly: "hour",
+};
+const PERIOD_WORD_LIST = Object.keys(PERIOD_WORDS).join("|");
+const PERIOD_UNITS: Record<string, string> = { annum: "year", y: "year", qtr: "quarter", q: "quarter", d: "day" };
+/**
+ * A period right after an amount or the words it counts: `/yr`, `a year`,
+ * `per working day`, `annually`; after `(est.)`, `or so` or a short `in vendor
+ * costs` too. `a year later` is a point in time. `a second` is left out, since
+ * it is mostly an ordinal.
+ */
+const PERIOD_AFTER = new RegExp(
+  "\\+?(?:\\s*\\([^()\\n]{0,30}\\)|\\s+or\\s+(?:so|more|less|fewer))?" +
+    "(?:\\s+(?:in|of|from|for|on|across)(?:\\s+\\p{L}+){1,3}?)?" +
+    "(?:(?:\\s*\\/\\s*|[\\s-]+(?:per|each|every|an?(?![\\s-]+(?:second|sec|s|minute|min)\\b))[\\s-]+)" +
+    "(?:(?:single|working|business|calendar)\\s+)?" +
+    "(?<unit>years?|yrs?|y|annum|quarters?|qtr|q|months?|mos?|weeks?|wks?|days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s)\\b" +
+    `(?!\\s+(?:later|ago|earlier|early)\\b)|[\\s-]+(?<word>${PERIOD_WORD_LIST})\\b)`,
+  "iuy"
+);
+/** `monthly savings of about $120K`; before an amount of money also `cut monthly spend by $120K`. */
+const PERIOD_BEFORE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(${PERIOD_WORD_LIST})\\s+(?:\\p{L}+\\s+){1,2}(of|by)\\s+(?:[\\p{L}.]+\\s+){0,3}~?$`, "iu"
+);
+const PERIOD_NEAR = new RegExp(`(?<![\\p{L}\\p{N}])(?:${PERIOD_WORD_LIST})(?![\\p{L}\\p{N}])`, "giu");
+/** Characters before an amount searched for its period. */
+const PERIOD_LOOK_BACK_CHARS = 60;
+const MONEY_UNITS: ReadonlySet<NumberUnit> = new Set(["usd", "eur", "gbp", "jpy"]);
+
+/** The period of the amount ending at `from`, whose counted words end at `counted`. */
+function periodAfter(text: string, from: number, counted: number): { period: string; end: number } | undefined {
+  for (const at of new Set([from, counted])) {
+    PERIOD_AFTER.lastIndex = at;
+    const found = PERIOD_AFTER.exec(text);
+    const { unit = "", word = "" } = found?.groups ?? {};
+    const period = lookup(PERIOD_WORDS, word.toLowerCase()) ?? lookup(PERIOD_UNITS, unit.toLowerCase()) ?? canonicalMeasure(unit);
+    if (found && period !== undefined) return { period, end: found.index + found[0].length };
+  }
+  return undefined;
+}
+
 /** The words after a number that say what it counts, up to the first stop word, number or punctuation mark. */
-function countedWords(text: string, from: number): string[] {
+function countedWords(text: string, from: number): { words: string[]; end: number } {
   const words: string[] = [];
   const next = /\+?[ -]+(\p{L}[\p{L}']*)/uy;
   let at = from;
@@ -309,10 +356,12 @@ function countedWords(text: string, from: number): string[] {
     const isNumberWord =
       lookup(SMALL_NUMBERS, word) !== undefined || lookup(TENS, word) !== undefined || lookup(SCALES, word) !== undefined;
     if (SUBJECT_STOP.has(word) || isNumberWord) break;
-    words.push(word);
+    if (lookup(PERIOD_WORDS, word) === undefined) words.push(word);
+    // `30 tickets daily` ends there; `40 weekly bookings` goes on to what is counted.
+    else if (words.length > 0) break;
     at = next.lastIndex;
   }
-  return words;
+  return { words, end: at };
 }
 
 /** Spellings of one noun, singular or plural: `clinics` and `clinic`, `boxes` and `box`. */
@@ -344,6 +393,12 @@ export function countsSameNoun(a: NumberSignal, b: NumberSignal): boolean {
 }
 
 function signal(text: string, start: number, end: number, unitEnd: number, reading: NumberReading, extra: Partial<NumberSignal> = {}): NumberSignal {
+  const counted = countedWords(text, unitEnd);
+  const hasPeriod = !extra.isYear && reading.unit !== "ordinal";
+  const after = hasPeriod ? periodAfter(text, unitEnd, counted.end) : undefined;
+  const before = text.slice(Math.max(0, start - PERIOD_LOOK_BACK_CHARS), start).split(/[.!?;](?=\s)|\n/).pop() ?? "";
+  const lead = hasPeriod && !after ? PERIOD_BEFORE.exec(before) : null;
+  const leads = lead !== null && (lead[2].toLowerCase() === "of" || MONEY_UNITS.has(reading.unit));
   return {
     raw: text.slice(start, end).trim(),
     start, end, unitEnd,
@@ -351,7 +406,10 @@ function signal(text: string, start: number, end: number, unitEnd: number, readi
     isYear: false,
     wordOrdinal: false,
     continuesRange: false,
-    subject: countedWords(text, unitEnd),
+    subject: counted.words,
+    ...(after ? { period: after.period, periodEnd: after.end } : {}),
+    ...(leads ? { period: PERIOD_WORDS[lead[1].toLowerCase()] } : {}),
+    nearPeriods: hasPeriod ? [...before.matchAll(PERIOD_NEAR)].map((match) => PERIOD_WORDS[match[0].toLowerCase()]) : [],
     ...extra,
   };
 }
@@ -364,7 +422,7 @@ const DATE_LEAD =
 
 /** `2000 users`, `2019 active clinics`: four digits that count something are a quantity, not a year. */
 function countsSomething(text: string, start: number, end: number): boolean {
-  const last = countedWords(text, end).pop();
+  const last = countedWords(text, end).words.pop();
   if (last === undefined || DATE_LEAD.test(text.slice(0, start))) return false;
   return IRREGULAR_PLURALS.has(last) || (last.length > 2 && last.endsWith("s") && !NOT_PLURAL.test(last));
 }
@@ -504,7 +562,10 @@ function scanWords(text: string, taken: NumberSignal[]): NumberSignal[] {
     const isParty = /^part(?:y|ies)$/.test(words[i + 2]?.text ?? "");
     // `$20K a quarter`: straight after an amount, `a quarter` is the period it covers, not a fraction.
     const before = text.slice(0, start).trimEnd().length;
-    const isPeriod = word === "a" && next === "quarter" && taken.some((t) => t.end === before || t.unitEnd === before);
+    const isPeriod =
+      word === "a" && next === "quarter" &&
+      (taken.some((t) => t.end === before || t.unitEnd === before) ||
+        [...taken, ...found].some((t) => t.periodEnd === words[i + 1].end));
     if (fraction !== undefined && !isParty && !isPeriod && /^(?:a|one|two|three)$/.test(word)) {
       const count = word === "a" ? 1 : SMALL_NUMBERS[word];
       if (count * fraction < 1) {
@@ -564,6 +625,7 @@ function linkRanges(text: string, signals: NumberSignal[]): void {
     right.continuesRange = true;
     // `3 to 5 engineers`: both halves count engineers.
     if (left.subject.length === 0) left.subject = right.subject;
+    if (left.period === undefined && right.period !== undefined) Object.assign(left, { period: right.period, periodEnd: right.periodEnd });
     const [a] = left.readings;
     const [b] = right.readings;
     const rangeUnits: NumberUnit[] = ["plain", "percent", "points", "usd", "eur", "gbp", "jpy", "times"];
@@ -613,9 +675,20 @@ function readingsMatch(a: NumberReading, b: NumberReading): boolean {
   return a.unit === b.unit && a.measure === b.measure && sameValue(a.value, b.value);
 }
 
-/** Same quantity: value, unit and unit of measure all agree in at least one reading. */
+/** A stated period needs the same period in the source; leaving the period out claims less. */
+function periodsMatch(line: NumberSignal, source: NumberSignal): boolean {
+  if (line.period === undefined) return true;
+  return source.period === undefined ? source.nearPeriods.includes(line.period) : source.period === line.period;
+}
+
+/**
+ * True when `b`, a number in a source, supports `a`, a number in a line: value,
+ * unit and unit of measure agree in at least one reading, and so does the
+ * period when the line states one.
+ */
 export function numbersMatch(a: NumberSignal, b: NumberSignal): boolean {
   if (a.isYear !== b.isYear) return false; // `2,019 users` is not the year 2019.
+  if (!periodsMatch(a, b)) return false;
   return a.readings.some((x) => b.readings.some((y) => readingsMatch(x, y)));
 }
 

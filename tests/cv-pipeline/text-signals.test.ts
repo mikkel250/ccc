@@ -80,6 +80,25 @@ describe("number extraction and matching", () => {
     // After an amount, `a quarter` is the period it is paid over, not a fraction.
     ["saved $20K a quarter", "saved $20K quarterly"],
     ["30 a quarter", "30 per quarter"],
+    // Every spelling of a period, next to the amount or after what it counts.
+    ["$120K/yr", "$120K a year"],
+    ["$120K per annum", "$120K annually"],
+    ["a $120K-a-year contract", "$120K yearly"],
+    ["$120K (estimated) a year", "$120K each year"],
+    ["$10K to $20K a month", "$10-20K monthly"],
+    ["30 customer tickets daily", "30 customer tickets a day"],
+    ["30 tickets per working day", "30 tickets/day"],
+    ["40 weekly bookings", "40 bookings a week"],
+    ["30 tickets a quarter", "30 tickets per quarter"],
+    ["40 hours a week", "40 hrs/wk"],
+    ["annual savings of $120K", "$120K a year"],
+    ["$120K a year", "Annual savings of about $120K"],
+    ["$120K a year", "yearly saving: $120K"],
+    // The line may leave the period out.
+    ["saved $120K", "saved $120K a year"],
+    // A point in time is not a rate.
+    ["hired 3 engineers a year later", "hired 3 engineers"],
+    ["In 2021 monthly bookings rose", "started in 2021"],
     // A four-digit count is a quantity, with or without the separator.
     ["served 2000 users", "served 2,000 users"],
     ["served 2,019 users", "served 2019 users"],
@@ -106,6 +125,14 @@ describe("number extraction and matching", () => {
     ["cut cost by a third", "served 33 clinics"],
     // Without an amount before it, `a quarter` is still a fraction.
     ["cut cost by a quarter", "saved $20K quarterly"],
+    ["saved $120K a month", "saved $120K a year"],
+    ["saved $120K a month", "saved $120K"],
+    ["saved $120K monthly", "saved $120K quarterly"],
+    ["30 tickets an hour", "30 tickets a day"],
+    ["30 tickets hourly", "30 customer tickets a day"],
+    ["500 requests per second", "500 requests per minute"],
+    ["40 weekly bookings", "40 daily bookings"],
+    ["monthly savings of $120K", "$120K a year"],
     ["tickets fell a quarter", "30 tickets per quarter"],
     ["10 years of work", "a team of 10 engineers"],
     ["30 ms", "30 seconds"],

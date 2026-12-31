@@ -256,6 +256,23 @@ describe("checkDraft: changed metrics", () => {
     assert.match(issue.message, /engineers/);
   });
 
+  // The amount belongs to its period.
+  catches("number_untraced", "bullet", "Saved an estimated $120K a month.", ["e1.b2"]);
+  catches("number_untraced", "bullet", "Saved an estimated $120K a quarter.", ["e1.b2"]);
+  catches("number_untraced", "bullet", "Saved an estimated $120K/mo by retiring a vendor contract.", ["e1.b2"]);
+  catches("number_untraced", "bullet", "Saved an estimated $120K in vendor costs every week.", ["e1.b2"]);
+  catches("number_untraced", "bullet", "Monthly savings of an estimated $120K.", ["e1.b2"]);
+  catches("number_untraced", "bullet", "Cut monthly spend by an estimated $120K.", ["e1.b2"]);
+  passes("bullet", "Saved an estimated $120K by retiring a vendor contract.", ["e1.b2"]);
+  passes("bullet", "Annual savings of an estimated $120K from a retired vendor contract.", ["e1.b2"]);
+  passes("bullet", "Saved an estimated $120K in vendor costs each year.", ["e1.b2"]);
+
+  it("says which period the fact gives", () => {
+    const [issue] = check(draftWith("bullet", "Saved an estimated $120K a month.", ["e1.b2"]));
+    assert.match(issue.message, /\$120K a month/);
+    assert.match(issue.message, /e1\.b2 has "\$120K a year"/);
+  });
+
   // A multiplier is not a count.
   catches("number_untraced", "bullet", "Made bookings 3 x faster.", ["e1.b0"]);
   catches("number_untraced", "bullet", "Made bookings 3× faster.", ["e1.b0"]);
