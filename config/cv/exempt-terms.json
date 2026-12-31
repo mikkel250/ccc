@@ -19,6 +19,9 @@
     "Benefits", "About", "Overview", "Description", "Location", "Remote", "Hybrid", "Office", "Salary", "Compensation", "Equity", "Health", "Insurance", "People", "Culture", "Values", "Mission",
     "Strong", "Excellent", "Ability", "Build", "Own", "Drive", "Collaborate", "Communication", "Leadership", "Nice", "Have", "Must", "Bonus", "Plus", "Will", "Do", "Bring", "Looking", "Join", "Apply", "Equal", "Opportunity", "Employer"
   ],
+  "abbreviations": [
+    "Dr", "Mr", "Mrs", "Ms", "Prof", "Inc", "Ltd", "Co", "Corp", "St", "Jr", "Sr", "No", "Dept", "Univ", "Fig", "cf", "al", "ca", "est", "approx"
+  ],
   "salutation": [
     "Dear", "Hello", "Hi", "Hiring", "Manager", "Team", "Recruiting", "Talent", "Sir", "Madam", "Sincerely", "Regards", "Best", "Kind", "Warm", "Yours", "Truly", "Faithfully", "Thanks", "Thank"
   ],

@@ -9,7 +9,9 @@ import {
   normaliseText,
   numbersMatch,
   sentenceSpans,
+  countsSameNoun,
   strayNumerals,
+  withoutStrayNumerals,
   unsafePatternReason,
   type HedgeClass,
 } from "../../app/api/lib/cv-pipeline/text-signals";
@@ -144,9 +146,23 @@ describe("number extraction and matching", () => {
     assert.deepEqual(subjects("85 clinics, 3 engineers"), [["clinics"], ["engineers"]]);
   });
 
+  it("tells when two numbers count the same noun, whatever stands before it", () => {
+    const [three, clinics] = extractNumbers("Led three engineers on a service for 85 clinics.");
+    const same = (text: string, other: typeof three) => countsSameNoun(extractNumbers(text)[0], other);
+    assert.equal(same("85 senior engineers on call", three), true);
+    assert.equal(same("one engineer", three), true);
+    assert.equal(same("85 engineers building tools", three), true);
+    assert.equal(same("three community clinics", clinics), true);
+    assert.equal(same("85 sites", clinics), false);
+    // A shared describing word is not a shared noun.
+    assert.equal(same("3 new clinics", extractNumbers("85 new sites")[0]), false);
+    assert.equal(same("40%", clinics), false);
+  });
+
   it("lists numeric characters it cannot read as a number", () => {
     assert.deepEqual(strayNumerals("10² clinics, ⅕ of them, phase Ⅳ, item ③"), ["²", "⅕", "Ⅳ", "③"]);
     assert.deepEqual(strayNumerals("½ of 62 and ٦٢ and １２"), []);
+    assert.equal(withoutStrayNumerals("85² clinics, ½ of phase Ⅳ"), "85  clinics, ½ of phase  ");
   });
 
   it("marks plain four-digit years as years", () => {
@@ -355,9 +371,22 @@ describe("normaliseText", () => {
 });
 
 describe("sentenceSpans", () => {
+  const split = (text: string, short: string[] = []) =>
+    sentenceSpans(text, short).map(({ start, end }) => text.slice(start, end).trim());
+
   it("splits on sentence ends but not on abbreviations or decimals", () => {
-    const text = "I led e.g. three teams. Your depots need care! Est. 40 people came? I cut it 3.5 times\nyes";
-    const parts = sentenceSpans(text, ["est"]).map(({ start, end }) => text.slice(start, end).trim());
-    assert.deepEqual(parts, ["I led e.g. three teams.", "Your depots need care!", "Est. 40 people came?", "I cut it 3.5 times", "yes"]);
+    const text = "I led e.g. three teams. Your depots need care! Est. 40 people came? I cut it 3.5 times\n\nyes";
+    assert.deepEqual(split(text, ["est"]), [
+      "I led e.g. three teams.", "Your depots need care!", "Est. 40 people came?", "I cut it 3.5 times", "yes",
+    ]);
+  });
+
+  it("keeps a statement whole when it is unclear that it has ended", () => {
+    // A line break alone, an ellipsis, a small letter after the stop, a listed short form.
+    assert.deepEqual(split("I have run tools for\n500 depots"), ["I have run tools for\n500 depots"]);
+    assert.deepEqual(split("I ran... 500 depots"), ["I ran... 500 depots"]);
+    assert.deepEqual(split("I shipped v2. and then 500 depots"), ["I shipped v2. and then 500 depots"]);
+    assert.deepEqual(split("I worked with Dr. Ash on 500 depots", ["dr"]), ["I worked with Dr. Ash on 500 depots"]);
+    assert.deepEqual(split("I worked with Dr. Ash on 500 depots"), ["I worked with Dr.", "Ash on 500 depots"]);
   });
 });

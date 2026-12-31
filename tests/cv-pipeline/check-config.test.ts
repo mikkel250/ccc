@@ -59,6 +59,7 @@ describe("loadCheckConfig", () => {
     }
     assert.ok((config.terms.knownTools ?? []).length >= 200);
     assert.deepEqual(config.qualifiers.hedges.abbreviations, ["est", "approx", "ca"]);
+    for (const short of ["Dr", "Inc", "Ltd"]) assert.ok(config.terms.abbreviations?.includes(short), short);
     assert.ok(config.qualifiers.hedges.coordination?.joiners.includes("and"));
     assert.ok(config.qualifiers.hedges.coordination?.fillers.includes("another"));
     await assert.rejects(loadCheckConfig(withFile("known-tools.json", '["Terraform", 7]')), /known-tools\.json/);

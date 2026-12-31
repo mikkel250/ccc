@@ -188,6 +188,7 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
       capitalisedOnly: asTexts(t.capitalisedOnly, "exempt-terms.json capitalisedOnly"),
       salutation: asTexts(t.salutation, "exempt-terms.json salutation"),
       aliases: asList(t.aliases, "exempt-terms.json aliases", asTexts),
+      abbreviations: t.abbreviations === undefined ? [] : asTexts(t.abbreviations, "exempt-terms.json abbreviations"),
       knownTools: asTexts(tools, "known-tools.json"),
     },
     qualifiers: {

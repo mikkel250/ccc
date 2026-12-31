@@ -54,6 +54,11 @@ export function strayNumerals(text: string): string[] {
   return [...text.matchAll(/[\p{No}\p{Nl}]/gu)].map((match) => match[0]).filter((char) => !Object.hasOwn(VULGAR_FRACTIONS, char));
 }
 
+/** The text with those characters blanked, so `normaliseText` cannot fold `85²` into `852` or `Ⅳ` into a word. */
+export function withoutStrayNumerals(text: string): string {
+  return text.replace(/[\p{No}\p{Nl}]/gu, (char) => (Object.hasOwn(VULGAR_FRACTIONS, char) ? char : " "));
+}
+
 export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -278,6 +283,19 @@ function nounForms(word: string): string[] {
 export function sharesSubject(a: NumberSignal, b: NumberSignal): boolean {
   const forms = new Set(a.subject.flatMap(nounForms));
   return b.subject.some((word) => nounForms(word).some((form) => forms.has(form)));
+}
+
+/**
+ * True when two numbers count the same noun: a word they share ends one of the
+ * two phrases (`85 senior engineers`, `three engineers`). A shared describing
+ * word (`3 new clinics`, `85 new sites`) is not enough.
+ */
+export function countsSameNoun(a: NumberSignal, b: NumberSignal): boolean {
+  const lastA = a.subject[a.subject.length - 1];
+  const lastB = b.subject[b.subject.length - 1];
+  if (lastA === undefined || lastB === undefined) return false;
+  const same = (x: string, y: string) => nounForms(x).some((form) => nounForms(y).includes(form));
+  return b.subject.some((word) => same(word, lastA)) || a.subject.some((word) => same(word, lastB));
 }
 
 function signal(text: string, start: number, end: number, unitEnd: number, reading: NumberReading, extra: Partial<NumberSignal> = {}): NumberSignal {
@@ -731,6 +749,8 @@ export interface TermRules {
   capitalisedOnly: string[];
   /** Groups of names for the same thing. */
   aliases: string[][];
+  /** Short forms whose full stop does not end a sentence: `Dr. Ash`, `Acme Inc. and`. */
+  abbreviations?: string[];
   /**
    * Tool and technology names that need a source in any case and position (`terraform`, `Kafka pipelines`).
    * A name also listed in `capitalisedOnly` is checked only when capitalised.
@@ -808,18 +828,21 @@ function tokenise(text: string): Token[] {
 }
 
 /**
- * Sentences of a normalised text, as spans. A full stop after an abbreviation
- * or a single letter does not end one, so a claim is never cut loose from the
- * words that introduce it.
+ * Sentences of a normalised text, as spans. When it is unclear that a
+ * statement has ended it is kept whole, so a claim is never cut loose from the
+ * words that introduce it: a full stop does not end a sentence after an
+ * abbreviation or a single letter, inside an ellipsis, or before a small
+ * letter, and a single line break does not end one either (a blank line does).
  */
 export function sentenceSpans(text: string, abbreviations: string[] = []): { start: number; end: number }[] {
   const short = new Set([...ABBREVIATIONS, ...abbreviations.map(termKey)]);
   const spans: { start: number; end: number }[] = [];
   let start = 0;
-  for (const match of text.matchAll(/[.!?]+["')\]]*(?=\s)|\n+/g)) {
+  for (const match of text.matchAll(/[.!?]+["')\]]*(?=\s)|\n{2,}/g)) {
     if (match[0].startsWith(".")) {
       const word = /[\p{L}.]+$/u.exec(text.slice(start, match.index))?.[0] ?? "";
-      if (short.has(termKey(word)) || /^\p{L}$/u.test(word)) continue;
+      const next = text.slice(match.index! + match[0].length).trimStart();
+      if (short.has(termKey(word)) || /^\p{L}$/u.test(word) || match[0].startsWith("..") || /^\p{Ll}/u.test(next)) continue;
     }
     const end = match.index! + match[0].length;
     if (text.slice(start, end).trim() !== "") spans.push({ start, end });
