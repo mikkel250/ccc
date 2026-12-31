@@ -175,7 +175,7 @@ describe("checkDraft: scope", () => {
   catches("fact_scope_mismatch", "bullet", "Rebuilt the onboarding portal.", ["e0.s1.b0"]);
   catches("fact_scope_mismatch", "project", "Sorts claims with a Python service.", ["d.lan.5"]);
   catches("fact_scope_mismatch", "side", "Led the booking service.", ["e1.b0"]);
-  passes("bullet", "Ran a weekly review with designers.", ["d.team-notes.3"]);
+  passes("bullet", "Ran a weekly review with designers.", ["d2.3"]);
   passes("project", "Built software for regional carriers.", ["e0.blurb"]);
   passes("summary", "Led engineers and rebuilt a portal.", ["e1.b0", "e0.s1.b0"]);
 

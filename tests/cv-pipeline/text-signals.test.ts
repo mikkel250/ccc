@@ -8,6 +8,7 @@ import {
   hedgeClassesFor,
   normaliseText,
   numbersMatch,
+  unsafePatternReason,
   type HedgeClass,
 } from "../../app/api/lib/cv-pipeline/text-signals";
 
@@ -170,5 +171,36 @@ describe("terms", () => {
     const terms = extractJobTerms(jd, rules);
     for (const key of ["kafka", "terraform", "snowflake", "airflow"]) assert.equal(terms.has(key), true, key);
     for (const key of ["role", "billing", "team"]) assert.equal(terms.has(key), false, key);
+  });
+});
+
+describe("unsafePatternReason", () => {
+  const MAX = 200;
+  it("rejects backreferences, nested unlimited repeats and over-long patterns", () => {
+    const unsafe: [string, string][] = [
+      ["(a+)+$", "nested_quantifier"],
+      ["(?:a*)*", "nested_quantifier"],
+      ["(\\w+\\s?){2,}", "nested_quantifier"],
+      ["((a+)b)*c", "nested_quantifier"],
+      ["((?:a|b+)?)+", "nested_quantifier"],
+      ["(?<word>[a-z]+\\s*)+end", "nested_quantifier"],
+      ["(a)\\1", "backreference"],
+      ["(?<n>a)\\k<n>", "backreference"],
+      ["a".repeat(MAX + 1), "too_long"],
+    ];
+    for (const [source, reason] of unsafe) assert.equal(unsafePatternReason(source, MAX), reason, source);
+  });
+
+  it("accepts ordinary patterns, escaped brackets and repeats inside a character class", () => {
+    const safe = [
+      "\\bleverag(?:e|es|ed|ing)\\b",
+      "\\ball\\s+(?:of\\s+)?(?:(?:the|our)\\s+)?(?<noun>[a-z0-9]+)",
+      "(?<!\\b(?:above|at)\\s)\\bzero[\\s-]+(?!to\\b)(?<noun>[a-z]+)",
+      "\\(a+\\)+",
+      "(?:[+*]){1,3}x+",
+      "(?:ab|cd){2,5}e*",
+      "(?:[^)]+)\\s",
+    ];
+    for (const source of safe) assert.equal(unsafePatternReason(source, MAX), undefined, source);
   });
 });

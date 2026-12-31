@@ -28,6 +28,46 @@ export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export type UnsafePatternReason = "too_long" | "backreference" | "nested_quantifier";
+
+/**
+ * Static screen for operator-written patterns, so a careless one cannot stall
+ * the process on a long draft. Reads the source only; never runs it. Rejects
+ * backreferences and any group repeated without an upper limit (`*`, `+`,
+ * `{n,}`) whose body also repeats without a limit, e.g. `(a+)+`.
+ */
+export function unsafePatternReason(source: string, maxChars: number): UnsafePatternReason | undefined {
+  if (source.length > maxChars) return "too_long";
+  /** One entry per open group: does its body repeat without a limit? */
+  const open: boolean[] = [false];
+  const unlimited = (at: number): number => {
+    const found = /^(?:[*+]|\{\d+,\})/.exec(source.slice(at));
+    return found ? found[0].length : 0;
+  };
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (char === "\\") {
+      const next = source[i + 1] ?? "";
+      if (/[1-9]/.test(next) || (next === "k" && source[i + 2] === "<")) return "backreference";
+      i += 1;
+    } else if (char === "[") {
+      for (i += 1; i < source.length && source[i] !== "]"; i++) if (source[i] === "\\") i += 1;
+    } else if (char === "(") {
+      open.push(false);
+    } else if (char === ")") {
+      const inner = open.length > 1 ? open.pop() : false;
+      const repeat = unlimited(i + 1);
+      if (repeat > 0 && inner) return "nested_quantifier";
+      if (repeat > 0 || inner) open[open.length - 1] = true;
+      i += repeat;
+    } else if (unlimited(i) > 0) {
+      open[open.length - 1] = true;
+      i += unlimited(i) - 1;
+    }
+  }
+  return undefined;
+}
+
 /** Compile a configured, case-insensitive pattern; falls back for sources the Unicode mode rejects (`\-`). */
 export function compilePattern(source: string, flags = ""): RegExp {
   try {

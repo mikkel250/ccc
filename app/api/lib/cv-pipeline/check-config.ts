@@ -4,7 +4,7 @@
  */
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { getEnvString } from "../../../../lib/env";
+import { getEnvNumber, getEnvString } from "../../../../lib/env";
 import { ServiceError } from "../errors";
 import { compilePattern } from "./text-signals";
 import type { HedgeClass, HedgeConfig, TermRules } from "./text-signals";
@@ -44,8 +44,31 @@ export interface CheckConfig {
   conditionalTopics: ConditionalTopic[];
 }
 
+/** Bounds on what the configured patterns are and what they are run over. */
+export interface CheckLimits {
+  /** Longest pattern source accepted from a config file or the pack manifest. */
+  maxPatternChars: number;
+  /** Longest single piece of draft or fact text handed to a pattern. */
+  maxTextChars: number;
+  /** Longest job description or research text handed to a pattern. */
+  maxSourceChars: number;
+}
+
+const DEFAULT_MAX_PATTERN_CHARS = 1000;
+const DEFAULT_MAX_TEXT_CHARS = 4000;
+const DEFAULT_MAX_SOURCE_CHARS = 100_000;
+
 export function getCheckConfigDir(): string {
   return getEnvString("CV_CHECK_CONFIG_DIR", "config/cv")!;
+}
+
+export function getCheckLimits(): CheckLimits {
+  const atLeastOne = (key: string, fallback: number) => Math.max(1, getEnvNumber(key, fallback));
+  return {
+    maxPatternChars: atLeastOne("CV_CHECK_MAX_PATTERN_CHARS", DEFAULT_MAX_PATTERN_CHARS),
+    maxTextChars: atLeastOne("CV_CHECK_MAX_TEXT_CHARS", DEFAULT_MAX_TEXT_CHARS),
+    maxSourceChars: atLeastOne("CV_CHECK_MAX_SOURCE_CHARS", DEFAULT_MAX_SOURCE_CHARS),
+  };
 }
 
 type Json = Record<string, unknown>;

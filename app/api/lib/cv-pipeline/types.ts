@@ -21,7 +21,10 @@
 export type FactScope = string;
 
 export interface Fact {
-  /** Opaque, safe to log. e.g. `e1.b4`, `e0.s3.b2`, `e1.blurb`, `p2.b1`, `sk3`, `ed1`, `d.nl.57`. */
+  /**
+   * Opaque, safe to log. e.g. `e1.b4`, `e0.s3.b2`, `e1.blurb`, `p2.b1`, `sk3`, `ed1`, and for fact files
+   * `d.nl.57` (slug declared in the manifest) or `d2.57` (file position). Never built from a file name.
+   */
   id: string;
   scope: FactScope;
   /** Verbatim source text. Private. */
@@ -87,6 +90,10 @@ export interface BannedRule {
 }
 
 export interface PackExample {
+  /**
+   * The example's folder name. Private: it can name an employer or client. The pipeline needs it to pick
+   * and exclude examples, but it must never be logged, traced or put in an error, id or `where` path.
+   */
   name: string;
   /** Plain text of the finished CV (style reference only, never a fact source). */
   cvText: string;

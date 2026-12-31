@@ -1,6 +1,6 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -78,16 +78,16 @@ describe("packFromSources", () => {
     assert.equal(pack.facts["e1.b0"].note, undefined);
   });
 
-  it("turns doc lines into global facts numbered by file line, with their heading trail", () => {
+  it("turns doc lines into global facts numbered by file position and line, with their heading trail", () => {
     const pack = packFromSources(sources({ docs: [doc("# Top\n\n## Inner\n1. Ran 3 trials.\n---\n<!-- hidden\nnote -->\nPlain line.")] }));
-    const facts = Object.values(pack.facts).filter((f) => f.id.startsWith("d."));
+    const facts = Object.values(pack.facts).filter((f) => f.kind === "doc");
     assert.deepEqual(
       facts.map((f) => [f.id, f.text, f.section, f.scope]),
       [
-        ["d.notes.1", "Top", undefined, "global"],
-        ["d.notes.3", "Inner", "Top", "global"],
-        ["d.notes.4", "Ran 3 trials.", "Top > Inner", "global"],
-        ["d.notes.8", "Plain line.", "Top > Inner", "global"],
+        ["d1.1", "Top", undefined, "global"],
+        ["d1.3", "Inner", "Top", "global"],
+        ["d1.4", "Ran 3 trials.", "Top > Inner", "global"],
+        ["d1.8", "Plain line.", "Top > Inner", "global"],
       ]
     );
   });
@@ -104,12 +104,81 @@ describe("packFromSources", () => {
       "- Shipped it.",
     ].join("\n");
     const pack = packFromSources(sources({ docs: [doc(text)] }));
-    assert.deepEqual(Object.keys(pack.facts).filter((id) => id.startsWith("d.")), ["d.notes.1", "d.notes.7", "d.notes.8"]);
+    assert.deepEqual(Object.keys(pack.facts).filter((id) => id.startsWith("d1.")), ["d1.1", "d1.7", "d1.8"]);
     assert.equal(pack.guides.avoid.length, 3);
     const claims = pack.banned.filter((b) => b.kind === "claim");
+    assert.equal(claims.length, 3);
+    assert.ok(new RegExp(claims[0].pattern, "iu").test("Zero  downtime deploys"));
+    assert.ok(new RegExp(claims[1].pattern, "iu").test("I ran the whole show."));
+    // A quoted single word is banned too, with its plain inflections, on word boundaries.
+    for (const text of ["a guru of caching", "Gurus welcome", "GURU."]) {
+      assert.ok(new RegExp(claims[2].pattern, "iu").test(text), text);
+    }
+    assert.equal(new RegExp(claims[2].pattern, "iu").test("the gurukul school"), false);
+  });
+
+  it("bans the inflections of a quoted single word and skips empty quotes", () => {
+    const text = '## Don\'t say\n- "leverage", "synergy", "" and " . "';
+    const claims = packFromSources(sources({ docs: [doc(text)] })).banned.filter((b) => b.kind === "claim");
     assert.equal(claims.length, 2);
-    assert.ok(new RegExp(claims[0].pattern, "i").test("Zero  downtime deploys"));
-    assert.ok(new RegExp(claims[1].pattern, "i").test("I ran the whole show."));
+    const [leverage, synergy] = claims.map((claim) => new RegExp(claim.pattern, "iu"));
+    for (const word of ["leverage", "leverages", "Leveraged", "leveraging"]) assert.ok(leverage.test(`We ${word} it`), word);
+    for (const word of ["synergy", "synergies"]) assert.ok(synergy.test(`More ${word}.`), word);
+    assert.equal(leverage.test("a leveraged-buyout"), true);
+    assert.equal(leverage.test("cleverage"), false);
+  });
+
+  it("treats client names and quoted avoid phrases as literal text, never as patterns", () => {
+    const text = '## Claims to avoid\n- "(a+)+$" and "x.y"';
+    const pack = packFromSources(
+      sources({ docs: [doc(text)], manifest: { clientNames: ["(b+)+$", "C++ Labs", ".*"] } })
+    );
+    const test = (index: number, value: string) => new RegExp(pack.banned[index].pattern, "iu").test(value);
+    assert.deepEqual(pack.banned.map((rule) => rule.kind), ["client", "client", "client", "claim", "claim"]);
+    assert.equal(test(0, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb!"), false);
+    assert.equal(test(0, "for (b+)+$ only"), true);
+    assert.equal(test(1, "built for C++ Labs"), true);
+    assert.equal(test(1, "built for Cxx Labs"), false);
+    assert.equal(test(2, "anything at all"), false);
+    assert.equal(test(3, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"), false);
+    assert.equal(test(4, "xzy"), false);
+    assert.equal(test(4, "see x.y here"), true);
+  });
+
+  it("never puts a file name into an id", () => {
+    const pack = packFromSources(
+      sources({
+        docs: [
+          { file: "vossbridge_mutual.md", text: "- A line.\n## Don't say\n- \"magic wand\"" },
+          { file: "acme_notes.md", text: "- Another line." },
+          { file: "zeta.md", text: "- Third line." },
+        ],
+        guides: { voice: '## Don\'t say\n- "top talent"', story: "" },
+        manifest: { docs: [{ file: "zeta.md", slug: "z" }] },
+      })
+    );
+    const docIds = Object.keys(pack.facts).filter((id) => id.startsWith("d"));
+    // Position in sorted file order, 1-based; a declared slug wins.
+    assert.deepEqual(docIds.sort(), ["d.z.1", "d1.1", "d2.1"]);
+    assert.equal(pack.facts["d1.1"].text, "Another line.");
+    assert.deepEqual(pack.banned.map((rule) => rule.id), ["avoid.d2.3.0", "avoid.guide-voice.2.0"]);
+    for (const id of [...Object.keys(pack.facts), ...pack.banned.map((rule) => rule.id)]) {
+      assert.doesNotMatch(id, /vossbridge|mutual|acme|notes|zeta/i);
+    }
+  });
+
+  it("removes superseded skills, education, certifications and subroles from everything printable", () => {
+    const pack = packFromSources(manifestFor({ supersedes: ["sk1", "ed0", "ct0", "e0.s0"] }));
+    assert.deepEqual(pack.skills.map((group) => group.id), ["sk0"]);
+    assert.deepEqual(pack.education, []);
+    assert.deepEqual(pack.certifications, []);
+    assert.deepEqual(pack.roles[0].subroles.map((sub) => sub.id), ["e0.s1"]);
+    const text = JSON.stringify([pack.skills, pack.education, pack.certifications, pack.roles]);
+    assert.doesNotMatch(text, /Docker|Eastmere Institute|Tidewater|Lantern/);
+  });
+
+  it("rejects a fact file tied to a project that was superseded away", () => {
+    assert.throws(() => packFromSources(manifestFor({ scope: "project:e0.s0", supersedes: ["e0.s0"] })), ServiceError);
   });
 
   it("does not turn a stray 'never say' line or an unmarked avoid heading into facts", () => {
@@ -129,11 +198,30 @@ describe("packFromSources", () => {
       manifestFor({ scope: "role:nobody" }),
       manifestFor({ supersedes: ["e9"] }),
       manifestFor({ slug: "has space" }),
+      sources({ docs: [doc("- A."), { file: "b.md", text: "- B." }], manifest: { docs: [{ file: "notes.md", slug: "x" }, { file: "b.md", slug: "x" }] } }),
       sources({ manifest: { referenceExample: "none" } }),
       sources({ manifest: { bannedClaims: [{ pattern: "(", reason: "broken" }] } }),
       sources({ manifest: { clientName: ["typo of clientNames"] } }),
     ];
     for (const input of bad) assert.throws(() => packFromSources(input), ServiceError);
+  });
+
+  it("rejects an unsafe banned-claim pattern without running or quoting it", () => {
+    const pattern = "(?:secret\\s*)+claim+$";
+    const nested = "(secret+)+$";
+    for (const unsafe of [nested, "(secret)\\1", "x".repeat(5000)]) {
+      assert.throws(
+        () => packFromSources(sources({ manifest: { bannedClaims: [{ pattern: unsafe, reason: "r" }] } })),
+        (error: unknown) => {
+          assert.ok(error instanceof ServiceError);
+          assert.match(error.message, /bannedClaims\[0\]/);
+          assert.doesNotMatch(error.message, /secret|xxxx/);
+          return true;
+        }
+      );
+    }
+    assert.throws(() => packFromSources(sources({ manifest: { bannedClaims: [{ pattern, reason: "r" }] } })), ServiceError);
+    assert.doesNotThrow(() => packFromSources(sources({ manifest: { bannedClaims: [{ pattern: "\\bsecret\\s+claims?\\b", reason: "r" }] } })));
   });
 
   it("matches a supersedes prefix on whole ids", () => {
@@ -170,7 +258,9 @@ describe("loadPack", () => {
     assert.equal(pack.facts["e0.s0.b0"], undefined);
     assert.deepEqual(pack.roles[0].subroles[0].factIds, ["e0.s0.h"]);
     assert.equal(pack.facts["d.lan.5"].scope, "project:e0.s0");
-    assert.equal(pack.facts["d.team-notes.3"].scope, "global");
+    assert.equal(pack.facts["d2.3"].scope, "global");
+    assert.equal(pack.facts["d2.3"].text, "Runs a weekly review with designers and support staff.");
+    assert.ok(pack.banned.some((b) => b.kind === "claim" && new RegExp(b.pattern, "iu").test("a Revolutionary tool")));
     assert.ok(pack.banned.some((b) => b.kind === "client" && new RegExp(b.pattern, "i").test("for vossbridge mutual")));
     assert.ok(pack.banned.some((b) => b.reason === "She never held that title."));
     assert.ok(pack.guides.avoid.some((line) => line.includes("fast-moving world")));
@@ -187,9 +277,38 @@ describe("loadPack", () => {
     cpSync(FIXTURE, dir, { recursive: true });
     rmSync(join(dir, "pack.json"));
     const pack = await loadPack(dir, { extractDocxText });
-    assert.equal(pack.facts["d.lantern-facts.5"].scope, "global");
+    assert.equal(pack.facts["d1.5"].scope, "global");
+    assert.match(pack.facts["d1.5"].text, /^Lantern is a proof of concept/);
     assert.ok(pack.facts["e0.s0.b0"]);
-    assert.equal(Object.keys(pack.facts).some((id) => id.startsWith("d.career-story")), false);
+    // The guides are not fact files: only the two fact files produce doc facts.
+    const docFiles = new Set(Object.keys(pack.facts).filter((id) => /^d\d/.test(id)).map((id) => id.split(".")[0]));
+    assert.deepEqual([...docFiles].sort(), ["d1", "d2"]);
+    assert.equal(Object.values(pack.facts).some((fact) => /ticket queue|Plain sentences/.test(fact.text)), false);
+  });
+
+  it("hides the folder path and the cause when the pack cannot be read", async (t) => {
+    if (process.getuid?.() === 0) return t.skip("root ignores folder permissions");
+    dir = mkdtempSync(join(tmpdir(), "cv-pack-private-client-"));
+    cpSync(FIXTURE, dir, { recursive: true });
+    const folder = dir;
+    // Files inside stay readable; listing the folder does not.
+    chmodSync(folder, 0o300);
+    try {
+      await assert.rejects(loadPack(folder, { extractDocxText }), (error: unknown) => {
+        assert.ok(error instanceof ServiceError);
+        assert.equal(error.cause, undefined);
+        assert.doesNotMatch(`${error.message}\n${error.stack ?? ""}`.split("\n    at ")[0], /private-client|cv-pack-/);
+        return true;
+      });
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+    await assert.rejects(loadPack(join(folder, "missing-private-client"), { extractDocxText }), (error: unknown) => {
+      assert.ok(error instanceof ServiceError);
+      assert.equal(error.cause, undefined);
+      assert.doesNotMatch(error.message, /private-client|cv-pack-/);
+      return true;
+    });
   });
 
   it("fails with a safe message when a required file is missing or unreadable", async () => {

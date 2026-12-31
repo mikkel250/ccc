@@ -1,16 +1,32 @@
 /**
  * Loads the private pack (`CV_PACK_DIR`) and turns it into citable facts.
  *
- * Ids: list positions are 0-based (`e0.s1.b2`); doc facts use the 1-based line
- * number in their file (`d.<slug>.<line>`). Errors name files and fields only,
- * never private text, and drop the original error because it can hold a path or
- * a piece of the file.
+ * Ids: list positions are 0-based (`e0.s1.b2`). Doc facts are
+ * `d.<slug>.<line>` when `pack.json` declares a slug for the file, otherwise
+ * `d<n>.<line>` where `n` is the file's 1-based position among the fact files
+ * in sorted order; `line` is the 1-based line number in the file. File and
+ * folder names are private (they can name a client), so they never appear in
+ * an id or an error. Errors name fields and positions only and drop the
+ * original error, because it can hold a path or a piece of the file.
+ *
+ * Avoid sections: in a fact file or guide, every line under a heading that
+ * matches the avoid pattern ("Don't say", "Claims to avoid", ...) goes to
+ * `guides.avoid` instead of the facts. Putting a phrase in double quotes on
+ * such a line BANS it: each non-empty quoted phrase becomes a `claim` rule,
+ * matched as literal text in any case on word boundaries. A quoted single word
+ * also bans its plain inflections (-s, -es, -ed, -ing, -ly). This holds even
+ * when the line recommends the phrase, so quote only what must never be written.
+ *
+ * `supersedes` hides master facts a fact file replaces. A hidden skill group,
+ * education line, certification or project heading also leaves `pack.skills`,
+ * `pack.education`, `pack.certifications` and the role's `subroles`.
  */
-import { promises as fs } from "node:fs";
+import { promises as fs, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { getEnvString } from "../../../../lib/env";
 import { ServiceError } from "../errors";
-import { compilePattern, normaliseText, phrasePattern } from "./text-signals";
+import { getCheckLimits } from "./check-config";
+import { compilePattern, escapeRegExp, normaliseText, phrasePattern, unsafePatternReason } from "./text-signals";
 import type { BannedRule, Fact, FactScope, Pack, PackExample, PackRole, PackSubrole } from "./types";
 
 const DEFAULT_AVOID_HEADING_PATTERN =
@@ -41,8 +57,12 @@ export function getCvPackDir(): string {
 }
 
 function avoidHeadingPattern(): RegExp {
+  const source = getEnvString("CV_PACK_AVOID_HEADING_PATTERN", DEFAULT_AVOID_HEADING_PATTERN)!;
+  if (unsafePatternReason(source, getCheckLimits().maxPatternChars) !== undefined) {
+    throw new ServiceError("CV_PACK_AVOID_HEADING_PATTERN is not a safe regular expression");
+  }
   try {
-    return new RegExp(getEnvString("CV_PACK_AVOID_HEADING_PATTERN", DEFAULT_AVOID_HEADING_PATTERN)!, "i");
+    return new RegExp(source, "i");
   } catch {
     throw new ServiceError("CV_PACK_AVOID_HEADING_PATTERN is not a valid regular expression");
   }
@@ -113,6 +133,12 @@ function parseManifest(value: unknown): Manifest {
       const where = `pack.json bannedClaims[${i}]`;
       const claim = asObject(entry, where);
       const pattern = normaliseText(asText(claim.get("pattern"), `${where}.pattern`));
+      // Screened before it is compiled or run; the pattern itself is private, so it is never quoted.
+      if (unsafePatternReason(pattern, getCheckLimits().maxPatternChars) !== undefined) {
+        throw new ServiceError(
+          `${where}.pattern is not a safe regular expression (too long, a backreference, or a repeat inside a repeat)`
+        );
+      }
       try {
         compilePattern(pattern);
       } catch {
@@ -314,21 +340,25 @@ function readDocLines(markdown: string, avoidHeading: RegExp): DocLine[] {
   return result;
 }
 
-/** Each double-quoted phrase of two or more words in an avoid line becomes a claim rule. */
-function claimRules(slug: string, line: DocLine): BannedRule[] {
-  return [...normaliseText(line.text).matchAll(/"([^"]+)"/g)]
-    .map((match) => match[1].replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, ""))
-    .filter((phrase) => phrase.split(/\s+/).length >= 2)
-    .map((phrase, i) => ({
-      id: `avoid.${slug}.${line.number}.${i}`,
-      kind: "claim",
-      pattern: phrasePattern(phrase),
-      reason: line.text,
-    }));
+/** A single word and its plain inflections (`guru`, `gurus`; `leverage`, `leveraging`), as literal text. */
+function inflectedWordPattern(word: string): string {
+  const forms = [`${escapeRegExp(word)}(?:s|es|d|ed|ing|ly)?`];
+  if (/e$/i.test(word)) forms.push(`${escapeRegExp(word.slice(0, -1))}(?:ing|ed)`);
+  if (/y$/i.test(word)) forms.push(`${escapeRegExp(word.slice(0, -1))}(?:ies|ied|ily)`);
+  return `(?<![\\p{L}\\p{N}])(?:${forms.join("|")})(?![\\p{L}\\p{N}])`;
 }
 
-function slugFor(file: string): string {
-  return file.replace(/\.md$/i, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** Each non-empty double-quoted phrase in an avoid line becomes a claim rule. `key` is the file's opaque id prefix. */
+function claimRules(key: string, line: DocLine): BannedRule[] {
+  return [...normaliseText(line.text).matchAll(/"([^"]*)"/g)]
+    .map((match) => match[1].replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, ""))
+    .filter((phrase) => phrase !== "")
+    .map((phrase, i) => ({
+      id: `avoid.${key}.${line.number}.${i}`,
+      kind: "claim",
+      pattern: /^\p{L}+$/u.test(phrase) ? inflectedWordPattern(phrase) : phrasePattern(phrase),
+      reason: line.text,
+    }));
 }
 
 /** `e1.b1` covers `e1.b1` but not `e1.b10`; `e1.b` covers every bullet of `e1`. */
@@ -339,14 +369,8 @@ function matchesIdPrefix(id: string, prefix: string): boolean {
 export function packFromSources(sources: PackSources): Pack {
   const manifest = parseManifest(sources.manifest);
   const master = buildMaster(sources.master);
-  const { facts, roles, sideProjects } = master;
+  const { facts } = master;
   const avoidHeading = avoidHeadingPattern();
-
-  const scopes = new Set<FactScope>([
-    "global",
-    ...roles.flatMap((role) => [`role:${role.id}`, ...role.subroles.map((sub) => `project:${sub.id}`)]),
-    ...sideProjects.map((project) => `side:${project.id}`),
-  ]);
 
   // Hide replaced master facts before doc facts exist, so a prefix can only match the master.
   manifest.docs.forEach((doc, i) => {
@@ -356,7 +380,24 @@ export function packFromSources(sources: PackSources): Pack {
       for (const id of hidden) delete facts[id];
     }
   });
-  const kept = (ids: string[]) => ids.filter((id) => Object.hasOwn(facts, id));
+  // A hidden fact must not stay printable or checkable through the lists built from the same entry.
+  const isKept = (id: string) => Object.hasOwn(facts, id);
+  const kept = (ids: string[]) => ids.filter(isKept);
+  const roles = master.roles.map((role) => ({
+    ...role,
+    blurbFactId: role.blurbFactId && isKept(role.blurbFactId) ? role.blurbFactId : undefined,
+    factIds: kept(role.factIds),
+    subroles: role.subroles
+      .filter((sub) => isKept(`${sub.id}.h`))
+      .map((sub) => ({ ...sub, factIds: kept(sub.factIds) })),
+  }));
+  const sideProjects = master.sideProjects.map((project) => ({ ...project, factIds: kept(project.factIds) }));
+
+  const scopes = new Set<FactScope>([
+    "global",
+    ...roles.flatMap((role) => [`role:${role.id}`, ...role.subroles.map((sub) => `project:${sub.id}`)]),
+    ...sideProjects.map((project) => `side:${project.id}`),
+  ]);
 
   const avoid: string[] = [];
   const banned: BannedRule[] = [
@@ -365,11 +406,12 @@ export function packFromSources(sources: PackSources): Pack {
     })),
     ...manifest.bannedClaims.map((claim, i): BannedRule => ({ id: `claim.${i}`, kind: "claim", ...claim })),
   ];
-  const collectAvoid = (slug: string, line: DocLine) => {
+  const collectAvoid = (key: string, line: DocLine) => {
     avoid.push(line.text);
-    banned.push(...claimRules(slug, line));
+    banned.push(...claimRules(key, line));
   };
 
+  const slugs = new Set<string>();
   manifest.docs.forEach((doc, i) => {
     if (!sources.docs.some((source) => source.file === doc.file)) {
       throw new ServiceError(`pack.json docs[${i}].file was not found in the pack`);
@@ -377,26 +419,28 @@ export function packFromSources(sources: PackSources): Pack {
     if (doc.scope !== undefined && !scopes.has(doc.scope)) {
       throw new ServiceError(`pack.json docs[${i}].scope does not match a role or project`);
     }
-    if (doc.slug !== undefined && !/^[a-z0-9-]+$/i.test(doc.slug)) {
+    if (doc.slug === undefined) return;
+    if (!/^[a-z0-9-]+$/i.test(doc.slug)) {
       throw new ServiceError(`pack.json docs[${i}].slug may hold only letters, digits and hyphens`);
     }
+    if (slugs.has(doc.slug)) throw new ServiceError(`pack.json docs[${i}].slug is already used by another fact file`);
+    slugs.add(doc.slug);
   });
-  const slugs = new Set<string>();
-  for (const source of sources.docs) {
+  const ordered = [...sources.docs].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  ordered.forEach((source, position) => {
     const entry = manifest.docs.find((doc) => doc.file === source.file);
-    const slug = entry?.slug ?? slugFor(source.file);
-    if (slug === "" || slugs.has(slug)) throw new ServiceError("Two fact files share a slug; set one in pack.json");
-    slugs.add(slug);
+    // Never derived from the file name: that can name a client.
+    const key = entry?.slug === undefined ? `d${position + 1}` : `d.${entry.slug}`;
     const scope = entry?.scope ?? "global";
     for (const line of readDocLines(source.text, avoidHeading)) {
       if (line.avoid) {
-        collectAvoid(slug, line);
+        collectAvoid(key, line);
         continue;
       }
-      const id = `d.${slug}.${line.number}`;
+      const id = `${key}.${line.number}`;
       facts[id] = { id, scope, text: line.text, kind: "doc", ...(line.section ? { section: line.section } : {}) };
     }
-  }
+  });
   for (const [name, text] of Object.entries(sources.guides)) {
     for (const line of readDocLines(text, avoidHeading)) if (line.avoid) collectAvoid(`guide-${name}`, line);
   }
@@ -407,13 +451,11 @@ export function packFromSources(sources: PackSources): Pack {
   }
   return {
     ...master,
-    roles: roles.map((role) => ({
-      ...role,
-      blurbFactId: role.blurbFactId && Object.hasOwn(facts, role.blurbFactId) ? role.blurbFactId : undefined,
-      factIds: kept(role.factIds),
-      subroles: role.subroles.map((sub) => ({ ...sub, factIds: kept(sub.factIds) })),
-    })),
-    sideProjects: sideProjects.map((project) => ({ ...project, factIds: kept(project.factIds) })),
+    roles,
+    sideProjects,
+    skills: master.skills.filter((group) => isKept(group.id)),
+    education: master.education.filter((entry) => isKept(entry.id)),
+    certifications: master.certifications.filter((entry) => isKept(entry.id)),
     guides: { ...sources.guides, avoid },
     banned,
     examples: sources.examples,
@@ -452,11 +494,18 @@ function parseJson(text: string, label: string): unknown {
   }
 }
 
+/** List a pack folder. The OS error holds the private path, so it is dropped, not attached. */
+async function listFolder(dir: string, label: string, missingIsEmpty: boolean): Promise<Dirent[]> {
+  try {
+    return await fs.readdir(dir, { withFileTypes: true });
+  } catch (cause) {
+    if (missingIsEmpty && isNotFound(cause)) return [];
+    throw new ServiceError(`CV pack: ${label} could not be read`);
+  }
+}
+
 async function loadExamples(dir: string, options: LoadPackOptions): Promise<PackExample[]> {
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch((cause: unknown) => {
-    if (isNotFound(cause)) return [];
-    throw new ServiceError("CV pack: examples could not be read");
-  });
+  const entries = await listFolder(dir, "the examples folder", true);
   const names = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   const examples: PackExample[] = [];
   for (const [i, name] of names.entries()) {
@@ -495,7 +544,9 @@ export async function loadPack(dir: string, options: LoadPackOptions): Promise<P
   };
   const guideFiles = Object.values(manifest.guides);
   const listed = new Set(manifest.docs.map((doc) => doc.file));
-  const files = (await fs.readdir(dir))
+  const files = (await listFolder(dir, "the pack folder", false))
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
     .filter((file) => file.endsWith(".md") && (listed.has(file) || !guideFiles.includes(file)))
     .sort();
   const docs = await Promise.all(
