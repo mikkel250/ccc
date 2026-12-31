@@ -167,20 +167,6 @@ function getCliAuthCheckTimeoutMs(): number {
   );
 }
 
-/**
- * The longest one cli call can take by this provider's own timers: the login
- * check, the model run, and for each of the two a process listing and a kill
- * grace period. `chat()` applies no deadline of its own to a cli call; this is
- * for callers that need to size a deadline around one.
- */
-export function getCliCallDeadlineMs(): number {
-  return (
-    getCliAuthCheckTimeoutMs() +
-    getCliTimeoutMs() +
-    2 * (getCliTreeSnapshotTimeoutMs() + getCliKillGraceMs())
-  );
-}
-
 /** Named so the refusal can point at the supported route instead of "unknown tool". */
 const UNSUPPORTED_CODEX_TOOL = "codex";
 

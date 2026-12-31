@@ -339,7 +339,10 @@ function pi(prompt) {
         )
       );
     case "will_retry":
-      return finish(jsonl([session, ...agentRun([assistant({})], true)]));
+      // Complete and settled; all that is wrong is that pi says it will retry.
+      return finish(
+        jsonl([session, ...agentRun([assistant({})], true), settled()])
+      );
     case "settled_missing":
       // The aborted_settled stream cut off right after agent_end.
       return finish(jsonl([session, ...agentRun([assistant({})])]));

@@ -1,4 +1,10 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import {
+  describe,
+  it,
+  beforeEach,
+  afterEach,
+  type TestContext,
+} from "node:test";
 import assert from "node:assert/strict";
 import { constants as bufferConstants } from "node:buffer";
 import {
@@ -17,7 +23,6 @@ import type Anthropic from "@anthropic-ai/sdk";
 import {
   callCli,
   CliProviderError,
-  getCliCallDeadlineMs,
   getCliErrorKind,
   getCliMaxOutputBytes,
   isCliUsageLimitError,
@@ -145,6 +150,24 @@ async function assertFailure(
   assert.doesNotMatch(error.message, /PRIVATE_/);
   assert.equal(isLlmServiceError(error.message), true, error.message);
   return error;
+}
+
+/**
+ * A signal that reads as aborted from the moment something exists in
+ * `tempRoot`. The provider looks at `aborted` right after making its temporary
+ * directory and before it starts anything, so this cancels exactly there,
+ * which no timer in a test could be relied on to hit.
+ */
+function abortedOnceTempDirExists(tempRoot: string): {
+  signal: AbortSignal;
+  sawDirectory: () => boolean;
+} {
+  const { signal } = new AbortController();
+  let seen = false;
+  Object.defineProperty(signal, "aborted", {
+    get: () => (seen ||= readdirSync(tempRoot).length > 0),
+  });
+  return { signal, sawDirectory: () => seen };
 }
 
 const MODELS = {
@@ -583,11 +606,23 @@ describe("cli provider temp directory cleanup", () => {
     assertNothingLeft();
   });
 
-  it("removes it after an abort that lands before any spawn", async () => {
+  for (const tool of ["claude", "pi", "cursor"] as const) {
+    it(`removes it after an abort that lands once it exists, before any spawn (${tool})`, async () => {
+      const { signal, sawDirectory } = abortedOnceTempDirExists(tempRoot);
+      await assert.rejects(run(MODELS[tool], { signal }), { name: "AbortError" });
+      assert.equal(sawDirectory(), true, "the directory existed when the abort landed");
+      assert.deepEqual(records(), [], "nothing was spawned");
+      assertNothingLeft();
+    });
+  }
+
+  it("makes none when the abort lands before it is made", async () => {
     const controller = new AbortController();
     const pending = run(MODELS.claude, { signal: controller.signal });
+    // callCli is suspended on looking up its binary, ahead of the directory.
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
+    assert.deepEqual(records(), []);
     assertNothingLeft();
   });
 
@@ -1775,10 +1810,10 @@ describe("cli provider timeout and abort", () => {
   });
 
   for (const tool of ["claude", "pi"] as const) {
-    it(`spawns nothing for ${tool} when aborted while the temp directory is being made`, async () => {
+    it(`spawns nothing for ${tool} when aborted before the temp directory is made`, async () => {
       const controller = new AbortController();
       const pending = run(MODELS[tool], { signal: controller.signal });
-      // callCli is now suspended on mkdtemp, before any abort listener exists.
+      // callCli is suspended ahead of mkdtemp, before any abort listener exists.
       controller.abort();
       await assert.rejects(pending, { name: "AbortError" });
       assert.deepEqual(records(), []);
@@ -1866,8 +1901,46 @@ describe("chat() with a cli model", () => {
     );
   });
 
-  it("defaults the run timeout to ten minutes and leaves room above it", () => {
-    assert.ok(getCliCallDeadlineMs() > 600_000);
+  /** The delay of every timer armed while `work` runs. */
+  async function timerDelaysDuring(
+    t: TestContext,
+    work: () => Promise<unknown>
+  ): Promise<unknown[]> {
+    const spy = t.mock.method(globalThis, "setTimeout");
+    try {
+      await work();
+      return spy.mock.calls.map((call) => call.arguments[1]);
+    } finally {
+      spy.mock.restore();
+    }
+  }
+
+  it("gives the run ten minutes and the login check thirty seconds by default", async (t) => {
+    const delays = await timerDelaysDuring(t, () => run(MODELS.claude));
+    assert.deepEqual(
+      delays.filter((delay) => delay === 600_000 || delay === 30_000),
+      [30_000, 600_000],
+      "one timer for the login check, then one for the run"
+    );
+  });
+
+  it("gives the run CLI_TIMEOUT_MS and the login check CLI_AUTH_CHECK_TIMEOUT_MS when set", async (t) => {
+    process.env.CLI_TIMEOUT_MS = "123456";
+    process.env.CLI_AUTH_CHECK_TIMEOUT_MS = "23456";
+    const delays = await timerDelaysDuring(t, () => run(MODELS.claude));
+    assert.deepEqual(
+      delays.filter((delay) => typeof delay === "number" && delay > 10_000),
+      [23_456, 123_456]
+    );
+  });
+
+  it("ends a run at the configured timeout and names it", { timeout: 10_000 }, async () => {
+    process.env.CLI_TIMEOUT_MS = "400";
+    setScenario("hang");
+    const startedAt = Date.now();
+    const error = await assertFailure(run(MODELS.pi), "timeout");
+    assert.equal(error.message, "CLI provider (pi): timed out after 400ms");
+    assert.ok(Date.now() - startedAt >= 400, "it ended before its time");
   });
 });
 
