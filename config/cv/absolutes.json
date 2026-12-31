@@ -5,7 +5,7 @@
   { "id": "never", "pattern": "\\bnever\\b" },
   { "id": "always", "pattern": "\\balways\\b" },
   { "id": "every", "pattern": "\\bevery\\s+(?<noun>[a-z0-9]+)" },
-  { "id": "all", "pattern": "(?<!\\b(?:above|at|after)\\s)\\ball\\s+(?!while\\b|about\\b|in\\b|at\\b|over\\b|that\\b)(?:of\\s+)?(?:(?:the|our|my|its|their|your)\\s+)?(?<noun>[a-z0-9]+)" },
+  { "id": "all", "pattern": "(?<!\\b(?:above|at|after)\\s)\\ball\\s+(?!the\\s+best[\\s,.!]*$|while\\b|about\\b|in\\b|at\\b|over\\b|that\\b)(?:of\\s+)?(?:(?:the|our|my|its|their|your)\\s+)?(?<noun>[a-z0-9]+)" },
   { "id": "flawless", "pattern": "\\bflawless(?:ly)?\\b" },
   { "id": "perfect", "pattern": "\\bperfect(?:ly)?\\b" }
 ]

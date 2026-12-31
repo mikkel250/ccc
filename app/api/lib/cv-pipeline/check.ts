@@ -778,11 +778,33 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return packSkills.some(same) || wordedFacts.hasPhrase(text);
   }
 
+  const plainForm = (text: string) => normaliseText(text).trim().toLowerCase();
+
+  /**
+   * Text that cites no fact states no number and no absolute. `ownValues` are
+   * the values the pack or the request has for this field; the whole text has
+   * to be one of them. Whole names of the request are read as names.
+   */
+  function checkUncited(where: string, text: string, ownValues: string[], names: string[]): void {
+    if (ownValues.some((value) => plainForm(value) === plainForm(text))) return;
+    const scanned = withoutNames(text, names);
+    const flagged = checkAbsolutes(where, scanned, []);
+    for (const number of extractNumbers(scanned)) {
+      if (number.wordOrdinal || isInside(number, flagged)) continue;
+      report(
+        number.isYear ? "year_untraced" : "number_untraced",
+        where,
+        `"${number.raw}" may not stand here: this text cites no fact. Remove it, or say it in a line that cites one.`
+      );
+    }
+  }
+
   function checkSkillGroup(group: DraftSkillGroup, i: number): void {
     const where = `cv.skills.${i}`;
     if (group.category.trim() === "" || group.items.length === 0) {
       report("structure", where, "This skill group needs a category and at least one skill.");
     }
+    checkUncited(where, normaliseText(group.category), pack.skills.map((known) => known.category), []);
     const labels = supportFrom([
       ...pack.skills.flatMap((known) => [known.category, ...known.items]),
       ...plannedFacts.map((fact) => fact.text),
@@ -793,6 +815,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       if (isName) report("term_untraced", where, `The label uses "${term.text}", which is in no planned fact or master CV skill. Rename the group.`);
     }
     for (const item of group.items) {
+      checkUncited(where, normaliseText(item), [...packSkills, ...(config.terms.knownTools ?? [])], []);
       const parts = skillParts(item);
       if (isKnownSkill(item) || (parts.length > 1 && parts.every(isKnownSkill))) continue;
       report("skill_untraced", where, `"${item}" is not in the master CV skills or any planned fact. Remove it.`);
@@ -803,7 +826,8 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
    * The headline describes the candidate, so the job description is not a
    * source. It may use the role title the request names (or the plan's, when
    * the job text has it), the titles and project headings of the roles the
-   * plan keeps, the planned facts and the master CV skills.
+   * plan keeps, the planned facts and the master CV skills. It cites nothing,
+   * so it states no number unless it is one of those titles.
    */
   function checkHeadline(headline: string): void {
     const where = "cv.headline";
@@ -823,8 +847,8 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       ...pack.skills.flatMap((group) => group.items),
     ]);
     const place: Place = { ...cvPlace(where, undefined, [], true), requestNames: roleNames };
-    const flagged = checkAbsolutes(where, text, plannedFacts);
-    checkNumbers(place, text, plannedFacts, flagged, NEVER_OUTSIDE);
+    const ownTitles = titles.flatMap((title) => [title, title.split(",")[0]]);
+    checkUncited(where, text, [...roleNames, ...ownTitles], roleNames);
     reportUntracedTerms(place, text, plannedFacts, own, NEVER_OUTSIDE);
   }
 
@@ -868,11 +892,19 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     const text = normaliseText(raw);
     const place = { ...prosePlace(where, true), ownNames: config.terms.salutation };
     const outsideAllowed = outsideAllowedIn(place, text);
-    checkNumbers(place, text, [], [], outsideAllowed);
+    checkUncited(where, text, [], place.requestNames);
     checkTerms(place, text, [], outsideAllowed);
   }
 
   // --- Rules for every string that can be printed ------------------------------
+
+  const factIds = new Set(Object.keys(pack.facts).map((id) => id.toLowerCase()));
+  /** A fact id or a bracketed placeholder left in the text, as it is written there. */
+  function leftover(text: string): string | undefined {
+    const bracket = /[[\]{}]/.exec(text)?.[0];
+    if (bracket !== undefined) return bracket;
+    return [...text.matchAll(/[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/gu)].map((m) => m[0]).find((token) => factIds.has(token.toLowerCase()));
+  }
 
   function checkPrintable(): void {
     for (const { where, text, source } of printableStrings(draft, pack)) {
@@ -886,6 +918,11 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         );
       }
       const normalised = normaliseText(text);
+      const left = leftover(normalised);
+      if (left !== undefined) {
+        const subject = source === "pack" ? "The master CV text printed here has" : "Remove";
+        report("structure", where, `${subject} "${left}": fact ids, brackets and braces are never printed.`);
+      }
       for (const { rule, pattern } of banned) {
         const match = pattern.exec(normalised);
         if (!match) continue;
