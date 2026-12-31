@@ -128,6 +128,41 @@ export function phrasePattern(phrase: string): string {
   return `(?<![\\p{L}\\p{N}])${words.join("[\\s-]+")}(?![\\p{L}\\p{N}])`;
 }
 
+const WORD_START = "(?<![\\p{L}\\p{N}])";
+const WORD_END = "(?![\\p{L}\\p{N}])";
+/** Anything that is not a letter or digit. */
+const SEPARATOR = "[^\\p{L}\\p{N}]";
+/** A word with the signs that change what it says: `$90K`, `100%`, `C++`, `C#`. */
+const SIGNED_WORD = /([$€£¥])?\s?([\p{L}\p{N}]+)(\s?%|[+#]+)?/gu;
+
+/**
+ * Pattern source for a name or phrase compared on its skeleton: letters and
+ * digits in any case, with every run of other characters read as one space, so
+ * `acme/labs` and `Acme. Labs` are `Acme Labs`. Matches whole words only.
+ * `keepSigns` keeps a currency, percent, plus or hash sign that stands on a
+ * word, so banning `100% automated` does not ban `100 automated tests`.
+ */
+export function skeletonPattern(phrase: string, keepSigns = false): string {
+  const words = [...normaliseText(phrase).matchAll(SIGNED_WORD)].map(([, lead, word, trail]) =>
+    keepSigns
+      ? `${lead ? `${escapeRegExp(lead)}\\s?` : ""}${escapeRegExp(word)}${trail ? `\\s?${escapeRegExp(trail.trim())}` : ""}`
+      : escapeRegExp(word)
+  );
+  // Nothing but signs: no skeleton to compare, so the text is taken literally.
+  if (words.length === 0) return phrasePattern(phrase);
+  return `${WORD_START}${words.join(`${SEPARATOR}+`)}${WORD_END}`;
+}
+
+/** The letters and digits of a name, lower-cased and run together: `Acme Labs` gives `acmelabs`. */
+export function squashedName(name: string): string {
+  return normaliseText(name).toLowerCase().replace(new RegExp(SEPARATOR, "gu"), "");
+}
+
+/** Pattern source for a name whatever separates its letters, or nothing: `AcmeLabs`, `ac-me labs`. Whole words only. */
+export function squashedPattern(name: string): string {
+  return `${WORD_START}${[...squashedName(name)].join(`${SEPARATOR}*`)}${WORD_END}`;
+}
+
 // ---------------------------------------------------------------------------
 // Numbers
 // ---------------------------------------------------------------------------

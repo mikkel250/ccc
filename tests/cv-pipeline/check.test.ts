@@ -567,6 +567,13 @@ describe("checkDraft: banned text", () => {
   passes("bullet", "Built the booking service with a team of three.", ["e1.b0"]);
   passes("bullet", "Led the evolution of the booking service.", ["e1.b0"]);
 
+  // Any run of characters that are not letters or digits separates words; a client name also matches with none.
+  for (const name of ["vossbridge/mutual", "Vossbridge. Mutual", "Vossbridge_Mutual", "Vossbridge & Mutual", "VossbridgeMutual", "Vossbridge-Mutual", "Voss-bridge Mutual", "V.o.s.s.b.r.i.d.g.e Mutual", "Vossbridge Mutual's"]) {
+    catches("client_name", "bullet", `Led the booking service for ${name}.`, ["e1.b0"]);
+  }
+  passes("bullet", "Led the booking service with mutual respect.", ["e1.b0"]);
+  catches("banned_claim", "letter", "I led three engineers in today's fast, moving world.", ["e1.b0"]);
+
   it("covers strings that carry no fact ids", () => {
     const draft = cleanDraft();
     draft.letter!.closing = "Passionate regards,";

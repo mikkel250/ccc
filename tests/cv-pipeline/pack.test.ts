@@ -145,6 +145,42 @@ describe("packFromSources", () => {
     assert.equal(test(4, "see x.y here"), true);
   });
 
+  describe("client names and quoted phrases match on letters and digits", () => {
+    const rules = (clientNames: string[], quoted: string[] = []) =>
+      packFromSources(
+        sources({
+          docs: [doc(`## Claims to avoid\n- ${quoted.map((phrase) => `"${phrase}"`).join(" and ")}`)],
+          manifest: { clientNames },
+        })
+      ).banned.map((rule) => new RegExp(rule.pattern, "iu"));
+
+    it("ignores separators inside a client name long enough to be unmistakable", () => {
+      const saved = process.env.CV_CHECK_MIN_SQUASHED_NAME_CHARS;
+      try {
+        delete process.env.CV_CHECK_MIN_SQUASHED_NAME_CHARS;
+        const [long, short] = rules(["Vossbridge Mutual", "Ox Inc"]);
+        for (const text of ["vossbridge/mutual", "VossbridgeMutual", "Voss bridge-Mutual"]) assert.ok(long.test(text), text);
+        assert.equal(long.test("Vossbridge Mutuality"), false);
+        assert.ok(short.test("for Ox, Inc."));
+        assert.equal(short.test("OxInc"), false);
+        process.env.CV_CHECK_MIN_SQUASHED_NAME_CHARS = "5";
+        assert.ok(rules(["Ox Inc"])[0].test("OxInc"));
+      } finally {
+        if (saved === undefined) delete process.env.CV_CHECK_MIN_SQUASHED_NAME_CHARS;
+        else process.env.CV_CHECK_MIN_SQUASHED_NAME_CHARS = saved;
+      }
+    });
+
+    it("keeps the signs that make a quoted figure or name what it is", () => {
+      const [percent, amount, language] = rules([], ["100% automated", "$90K saved", "C++ expert"]);
+      assert.ok(percent.test("a 100% (automated) flow"));
+      assert.equal(percent.test("100 automated tests"), false);
+      assert.ok(amount.test("$90K, saved"));
+      assert.equal(amount.test("90K saved searches"), false);
+      assert.equal(language.test("C expert"), false);
+    });
+  });
+
   it("never puts a file name into an id", () => {
     const pack = packFromSources(
       sources({

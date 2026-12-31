@@ -23,10 +23,12 @@
  */
 import { promises as fs, type Dirent } from "node:fs";
 import { join } from "node:path";
-import { getEnvString } from "../../../../lib/env";
+import { getEnvNumber, getEnvString } from "../../../../lib/env";
 import { ServiceError } from "../errors";
 import { getCheckLimits } from "./check-config";
-import { compilePattern, escapeRegExp, normaliseText, phrasePattern, unsafePatternReason } from "./text-signals";
+import {
+  compilePattern, escapeRegExp, normaliseText, skeletonPattern, squashedName, squashedPattern, unsafePatternReason,
+} from "./text-signals";
 import type { BannedRule, Fact, FactScope, Pack, PackExample, PackRole, PackSubrole } from "./types";
 
 const DEFAULT_AVOID_HEADING_PATTERN =
@@ -35,6 +37,7 @@ const DEFAULT_AVOID_HEADING_PATTERN =
 const AVOID_LINE = /^(?:don't|do not|never)\s+(?:say|copy|claim|mention)\b/i;
 /** Longest text treated as an unmarked heading such as `**Claims to avoid**`. */
 const MAX_UNMARKED_HEADING_WORDS = 8;
+const DEFAULT_MIN_SQUASHED_NAME_CHARS = 6;
 
 export interface PackDocSource { file: string; text: string }
 
@@ -348,6 +351,16 @@ function inflectedWordPattern(word: string): string {
   return `(?<![\\p{L}\\p{N}])(?:${forms.join("|")})(?![\\p{L}\\p{N}])`;
 }
 
+/**
+ * A client name as whole words with anything between them. A long enough name
+ * also matches with its separators moved or removed; in a short one that would
+ * hit ordinary words.
+ */
+function clientNamePattern(name: string): string {
+  const minChars = Math.max(1, getEnvNumber("CV_CHECK_MIN_SQUASHED_NAME_CHARS", DEFAULT_MIN_SQUASHED_NAME_CHARS));
+  return [...squashedName(name)].length >= minChars ? squashedPattern(name) : skeletonPattern(name);
+}
+
 /** Each non-empty double-quoted phrase in an avoid line becomes a claim rule. `key` is the file's opaque id prefix. */
 function claimRules(key: string, line: DocLine): BannedRule[] {
   return [...normaliseText(line.text).matchAll(/"([^"]*)"/g)]
@@ -356,7 +369,7 @@ function claimRules(key: string, line: DocLine): BannedRule[] {
     .map((phrase, i) => ({
       id: `avoid.${key}.${line.number}.${i}`,
       kind: "claim",
-      pattern: /^\p{L}+$/u.test(phrase) ? inflectedWordPattern(phrase) : phrasePattern(phrase),
+      pattern: /^\p{L}+$/u.test(phrase) ? inflectedWordPattern(phrase) : skeletonPattern(phrase, true),
       reason: line.text,
     }));
 }
@@ -402,7 +415,7 @@ export function packFromSources(sources: PackSources): Pack {
   const avoid: string[] = [];
   const banned: BannedRule[] = [
     ...manifest.clientNames.map((name, i): BannedRule => ({
-      id: `client.${i}`, kind: "client", pattern: phrasePattern(name), reason: "Client names stay private. Describe the client instead.",
+      id: `client.${i}`, kind: "client", pattern: clientNamePattern(name), reason: "Client names stay private. Describe the client instead.",
     })),
     ...manifest.bannedClaims.map((claim, i): BannedRule => ({ id: `claim.${i}`, kind: "claim", ...claim })),
   ];
