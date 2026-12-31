@@ -8,6 +8,8 @@ import {
   hedgeClassesFor,
   normaliseText,
   numbersMatch,
+  sentenceSpans,
+  strayNumerals,
   unsafePatternReason,
   type HedgeClass,
 } from "../../app/api/lib/cv-pipeline/text-signals";
@@ -53,6 +55,41 @@ describe("number extraction and matching", () => {
     ["a 3-day setup", "setup took three days"],
     ["cut from 40 minutes to 5", "from 40 minutes to 5 minutes"],
     ["30ms responses", "responses in 30 milliseconds"],
+    // Multiplier signs with or without a space.
+    ["made it 3 x faster", "3x faster"],
+    ["made it 3× faster", "three times faster"],
+    ["made it 3 × faster", "3x faster"],
+    ["made it 3X faster", "tripled speed"],
+    // Percent in every spelling is one unit; percentage points are another.
+    ["cut it 35 percent", "cut it 35%"],
+    ["cut it 35 pct", "cut it by 35 per cent"],
+    ["a gain of 35 percentage points", "up 35 points"],
+    ["a gain of 35 pp", "up 35 percentage points"],
+    ["a 35-point gain", "up 35 percentage points"],
+    // Number words, scale suffixes and currency signs.
+    ["twenty clinics", "20 clinics"],
+    ["seventeen clinics", "17 clinics"],
+    ["3 engineers", "three engineers"],
+    ["saved $120K", "saved $120,000"],
+    ["saved $120k", "saved 120,000 dollars"],
+    ["2bn requests", "2 billion requests"],
+    ["5M users", "5 million users"],
+    ["5m users", "5,000,000 users"],
+    ["£3 million", "£3M"],
+    // A four-digit count is a quantity, with or without the separator.
+    ["served 2000 users", "served 2,000 users"],
+    ["served 2,019 users", "served 2019 users"],
+    // Digits of any script, odd spaces and odd dashes.
+    ["raised it by ٦٢%", "raised it by 62%"],
+    ["raised it by ६२٪", "raised it by 62%"],
+    ["served １２０ clinics", "served 120 clinics"],
+    ["served 1٬200 users", "served 1,200 users"],
+    ["served 85\u00A0clinics", "served 85 clinics"],
+    ["made it 3\u2009x faster", "3x faster"],
+    ["a 10\u202F% rise", "a 10% rise"],
+    ["$50\u2013100K", "from $50K to $100K"],
+    ["$50\u2012100K", "from $50K to $100K"],
+    ["5\u22127 days", "5 to 7 days"],
   ];
   for (const [line, fact] of same) {
     it(`"${line}" traces to "${fact}"`, () => assert.equal(matches(line, fact), true));
@@ -70,10 +107,47 @@ describe("number extraction and matching", () => {
     ["doubled output", "3x output"],
     ["eleven clinics", "12 clinics"],
     ["10K-20K users", "10K users"],
+    ["made it 3 x faster", "led three engineers"],
+    ["made it 3x faster", "led 3 engineers"],
+    ["made it 3 × faster", "cut it 3%"],
+    ["cut it by 35 percentage points", "cut it by 35%"],
+    ["cut it by 35 points", "cut it by 35 percent"],
+    ["cut it by 35 pp", "cut it by about 35%"],
+    ["cut it by 35%", "cut it by 35 percentage points"],
+    ["cut it by a third", "cut it by 33 percentage points"],
+    ["served 2019 users", "joined in 2019"],
+    ["in 2019", "served 2019 users"],
+    ["raised it by ٦٢%", "served 85 clinics with three engineers"],
+    ["saved $120K", "saved $120"],
+    ["twenty clinics", "12 clinics"],
   ];
   for (const [line, fact] of different) {
     it(`"${line}" does not trace to "${fact}"`, () => assert.equal(matches(line, fact), false));
   }
+
+  it("reads a four-digit number before a counted noun as a quantity unless a date word leads it", () => {
+    const years = (text: string) => extractNumbers(text).map((n) => n.isYear);
+    assert.deepEqual(years("served 2000 users"), [false]);
+    assert.deepEqual(years("since 2019 engineers have used it"), [true]);
+    assert.deepEqual(years("shipped in 2021."), [true]);
+    assert.deepEqual(years("the 2022 migration"), [true]);
+    assert.deepEqual(years("2019 - 2021"), [true, true]);
+  });
+
+  it("names what each number counts", () => {
+    const subjects = (text: string) => extractNumbers(text).map((n) => n.subject);
+    assert.deepEqual(subjects("Led three engineers on a service for 85 clinics."), [["engineers"], ["clinics"]]);
+    assert.deepEqual(subjects("software for 40 regional carriers"), [["regional", "carriers"]]);
+    assert.deepEqual(subjects("answered 30+ customer tickets a day"), [["customer", "tickets"]]);
+    assert.deepEqual(subjects("moved 5 GB files and 3 to 5 engineers"), [["files"], ["engineers"], ["engineers"]]);
+    assert.deepEqual(subjects("cut it by 35% with caching, an estimated 40% of test claims"), [[], []]);
+    assert.deepEqual(subjects("85 clinics, 3 engineers"), [["clinics"], ["engineers"]]);
+  });
+
+  it("lists numeric characters it cannot read as a number", () => {
+    assert.deepEqual(strayNumerals("10² clinics, ⅕ of them, phase Ⅳ, item ③"), ["²", "⅕", "Ⅳ", "③"]);
+    assert.deepEqual(strayNumerals("½ of 62 and ٦٢ and １２"), []);
+  });
 
   it("marks plain four-digit years as years", () => {
     assert.deepEqual(
@@ -103,6 +177,21 @@ describe("hedgeClassesFor", () => {
     { id: "lower_bound", label: "more than", before: ["over", "more than"], after: ["+", "or more"] },
   ];
   const config = { windowTokens: 4, wideWindowTokens: 8, afterWindowTokens: 3, ignore: ["over the past"], classes };
+  const joined = {
+    ...config,
+    abbreviations: ["est", "approx", "ca"],
+    coordination: { joiners: ["and", "or", "plus"], fillers: ["a", "an", "another", "of", "by"] },
+    classes: [
+      { ...classes[0], before: ["about", "~", "approx", "ca."] },
+      { ...classes[1], before: ["estimated", "est"], after: ["estimated", "est"] },
+      { ...classes[2], changesValue: true },
+      { ...classes[3], changesValue: true },
+    ],
+  };
+  function joinedHedges(text: string, index = 0): string[] {
+    const normalised = normaliseText(text);
+    return [...hedgeClassesFor(normalised, extractNumbers(normalised), index, joined)].sort();
+  }
   function hedges(text: string, index = 0): string[] {
     const normalised = normaliseText(text);
     return [...hedgeClassesFor(normalised, extractNumbers(normalised), index, config)].sort();
@@ -121,6 +210,32 @@ describe("hedgeClassesFor", () => {
   it("shares a hedge across a range but not across separate numbers", () => {
     assert.deepEqual(hedges("about 30 to 40 people", 1), ["approximate"]);
     assert.deepEqual(hedges("about 30 people, 40 sites", 1), []);
+  });
+
+  it("keeps a hedge across the full stop of a configured abbreviation", () => {
+    assert.deepEqual(joinedHedges("Est. $120K saved"), ["estimate"]);
+    assert.deepEqual(joinedHedges("Saved approx. 40 hours a week"), ["approximate"]);
+    assert.deepEqual(joinedHedges("Served ca. 40 clinics"), ["approximate"]);
+    assert.deepEqual(joinedHedges("Saved $120K (est.) a year"), ["estimate"]);
+    // An ordinary full stop still ends the sentence.
+    assert.deepEqual(joinedHedges("The saving was estimated. 40 people joined."), []);
+    assert.deepEqual(joinedHedges("We looked at the west. 40 people joined."), []);
+  });
+
+  it("carries a hedge to the quantities joined to the one it stands before", () => {
+    assert.deepEqual(joinedHedges("Estimated savings of $40K annually and $20K quarterly", 1), ["estimate"]);
+    assert.deepEqual(joinedHedges("an estimated $40K a year plus another $20K a quarter", 1), ["estimate"]);
+    assert.deepEqual(joinedHedges("about 30 people and 40 sites or 5 regions", 2), ["approximate"]);
+    // A new statement, a semicolon or a full stop ends it.
+    assert.deepEqual(joinedHedges("an estimated $40K a year and hired 3 engineers", 1), []);
+    assert.deepEqual(joinedHedges("an estimated $40K a year; and $20K a quarter", 1), []);
+    assert.deepEqual(joinedHedges("an estimated $40K a year. And $20K a quarter", 1), []);
+    assert.deepEqual(joinedHedges("an estimated $40K for the whole of the eastern clinic group and $20K", 1), []);
+    // A bound belongs to its own number; a trailing hedge does not travel forward.
+    assert.deepEqual(joinedHedges("more than 40 clinics and 5 regions", 1), []);
+    assert.deepEqual(joinedHedges("40+ clinics and 5 regions", 1), []);
+    // The joined number keeps its own hedge too.
+    assert.deepEqual(joinedHedges("an estimated $40K and about $20K", 1), ["approximate", "estimate"]);
   });
 
   it("prefers the longer phrase and skips ignored phrases and distant words", () => {
@@ -159,6 +274,26 @@ describe("terms", () => {
   it("keeps .NET apart from the ordinary word net", () => {
     const [dotnet] = extractTerms(".NET", rules, { includeInitial: true });
     assert.equal(buildSupport(["net savings"], rules).has(dotnet.key), false);
+  });
+
+  describe("known tools", () => {
+    const known = { ...rules, capitalisedOnly: ["team", "Slack"], knownTools: ["Terraform", "Power BI", "Slack", "Kafka", "Node.js"] };
+    const found = (text: string) => extractTerms(text, known).map((t) => t.text);
+
+    it("checks a known tool in any case and at the start of a sentence", () => {
+      assert.deepEqual(found("ran it on terraform and power bi with nodejs"), ["terraform", "power", "bi", "nodejs"]);
+      assert.deepEqual(found("Kafka pipelines. Slack alerts. Terraform modules"), ["Kafka", "Slack", "Terraform"]);
+    });
+
+    it("leaves a tool that is also an ordinary word alone unless it is capitalised", () => {
+      assert.deepEqual(found("picked up the slack with more power"), []);
+      assert.deepEqual(found("sent alerts to Slack"), ["Slack"]);
+    });
+
+    it("makes a known tool a job term whatever its case", () => {
+      const terms = extractJobTerms("we use terraform and kafka daily, and slack off never", known);
+      assert.deepEqual([...terms].sort(), ["kafka", "terraform"]);
+    });
   });
 
   it("collects names from a job description but not its ordinary words", () => {
@@ -202,5 +337,27 @@ describe("unsafePatternReason", () => {
       "(?:[^)]+)\\s",
     ];
     for (const source of safe) assert.equal(unsafePatternReason(source, MAX), undefined, source);
+  });
+});
+
+describe("normaliseText", () => {
+  it("writes every decimal digit in ASCII and every space and range dash plainly", () => {
+    assert.equal(normaliseText("٦٢٪ ६२ １２ 𝟗"), "62% 62 12 9");
+    assert.equal(normaliseText("85\u00A0clinics\u2009or\u202F90\tsites"), "85 clinics or 90 sites");
+    assert.equal(normaliseText("5\u20137, 5\u20127, 5\u22127"), "5-7, 5-7, 5-7");
+    assert.equal(normaliseText("line one\nline two — three"), "line one\nline two — three");
+  });
+
+  it("is idempotent", () => {
+    const once = normaliseText("½ of ٦٢٪\u00A0–\u2009“x”");
+    assert.equal(normaliseText(once), once);
+  });
+});
+
+describe("sentenceSpans", () => {
+  it("splits on sentence ends but not on abbreviations or decimals", () => {
+    const text = "I led e.g. three teams. Your depots need care! Est. 40 people came? I cut it 3.5 times\nyes";
+    const parts = sentenceSpans(text, ["est"]).map(({ start, end }) => text.slice(start, end).trim());
+    assert.deepEqual(parts, ["I led e.g. three teams.", "Your depots need care!", "Est. 40 people came?", "I cut it 3.5 times", "yes"]);
   });
 });

@@ -12,16 +12,46 @@
 
 const VULGAR_FRACTIONS: Record<string, string> = { "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4" };
 
-/** Straight quotes, plain spaces and hyphens, no invisible characters. Idempotent; keeps em and en dashes. */
+/** ASCII digit for a decimal digit of any script. Unicode encodes every script's digits in runs of ten, zero first. */
+function asciiDigit(char: string): string {
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 128) return char;
+  let zero = code;
+  while (/^\p{Nd}$/u.test(String.fromCodePoint(zero - 1))) zero -= 1;
+  return String((code - zero) % 10);
+}
+
+/**
+ * One spelling for everything the extractors read: ASCII digits whatever the
+ * script, plain spaces (no-break, thin, tab), a hyphen for the en dash, figure
+ * dash and minus, straight quotes, no invisible characters. Idempotent; keeps
+ * line breaks and the em dash.
+ */
 export function normaliseText(text: string): string {
   return text
     .replace(/[½⅓⅔¼¾]/g, (char) => ` ${VULGAR_FRACTIONS[char]}`)
     .normalize("NFKC")
     .replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, "")
+    .replace(/\p{Nd}/gu, asciiDigit)
+    // Arabic decimal point, thousands separator and percent sign.
+    .replace(/\u066B/g, ".")
+    .replace(/\u066C/g, ",")
+    .replace(/\u066A/g, "%")
+    .replace(/[^\S\r\n]/g, " ")
     .replace(/[\u2018\u2019\u201B]/g, "'")
     .replace(/[\u201C\u201D\u201E]/g, '"')
-    .replace(/[\u2010\u2011\u2212]/g, "-")
+    .replace(/[\u2010-\u2013\u2212]/g, "-")
     .replace(/[\u223C\u2248]/g, "~");
+}
+
+/**
+ * Numeric characters the extractors cannot read as a number: superscripts,
+ * circled digits, Roman-numeral code points, fractions other than the five
+ * common ones. Pass the text as written, before `normaliseText` folds them
+ * into ordinary digits and letters.
+ */
+export function strayNumerals(text: string): string[] {
+  return [...text.matchAll(/[\p{No}\p{Nl}]/gu)].map((match) => match[0]).filter((char) => !Object.hasOwn(VULGAR_FRACTIONS, char));
 }
 
 export function escapeRegExp(text: string): string {
@@ -89,6 +119,8 @@ export function phrasePattern(phrase: string): string {
 
 export type NumberUnit =
   | "plain" | "percent" | "usd" | "eur" | "gbp" | "times"
+  /** Percentage points: `35 points`, `35 pp`. Not the same claim as 35%. */
+  | "points"
   /** `half`, `a third`, `1/4`: value between 0 and 1. */
   | "fraction"
   /** `3rd`, `third hire`. */
@@ -117,6 +149,8 @@ export interface NumberSignal {
   wordOrdinal: boolean;
   /** True when this is the second half of a range, so it shares the first half's hedge. */
   continuesRange: boolean;
+  /** Lower-case words right after the number that say what it counts: `85 regional clinics` gives `regional`, `clinics`. */
+  subject: string[];
 }
 
 const SCALES: Record<string, number> = {
@@ -176,27 +210,74 @@ function lookup<T>(table: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+const PERCENT_SIGN = "(?:\\s?%|[\\s-]?(?:percent|per cent|pct)\\b)";
+/** First match wins, so percentage points are tried before percent. */
+const UNIT_SIGNS: [RegExp, NumberUnit][] = [
+  [new RegExp(`^${PERCENT_SIGN}?[\\s-]?(?:percentage[\\s-]points?|points?|pts|pp)\\b`, "i"), "points"],
+  [new RegExp(`^${PERCENT_SIGN}`, "i"), "percent"],
+  // `3x`, `3 x faster`, `3 × faster`: a multiplier sign may stand apart from its number.
+  [/^(?:\s?[x×](?![\p{L}\p{N}])|[\s-]?fold\b|\s+times\b)/iu, "times"],
+  [/^\s?(?:USD|dollars?)\b/i, "usd"],
+  [/^\s?(?:EUR|euros?)\b/i, "eur"],
+  [/^\s?(?:GBP|pounds?)\b/i, "gbp"],
+];
+
 /** Unit sign, multiplier, currency word and unit of measure right after a number. */
 function readUnit(text: string, from: number): { unit?: NumberUnit; end: number; measure?: string; unitEnd: number } {
-  let end = from;
-  let unit: NumberUnit | undefined;
+  const end = from;
   const rest = text.slice(from);
-  const sign =
-    /^(?:\s?%|[\s-]?(?:percent|per cent|pct)\b|[\s-]percentage[\s-]points?\b|\s?pp\b)/i.exec(rest) ??
-    /^(?:x\b|\s?×|[\s-]?fold\b|\s+times\b)/i.exec(rest) ??
-    /^\s?(?:USD|EUR|GBP|dollars?|euros?|pounds?)\b/i.exec(rest);
-  if (sign) {
-    end += sign[0].length;
-    const word = sign[0].trim().toLowerCase();
-    if (/^(?:usd|dollar)/.test(word)) unit = "usd";
-    else if (/^eur/.test(word)) unit = "eur";
-    else if (/^(?:gbp|pound)/.test(word)) unit = "gbp";
-    else unit = /^(?:x|×|-?fold|times)/.test(word) ? "times" : "percent";
-    return { unit, end, unitEnd: end };
+  for (const [pattern, unit] of UNIT_SIGNS) {
+    const sign = pattern.exec(rest);
+    if (sign) return { unit, end: end + sign[0].length, unitEnd: end + sign[0].length };
   }
   const measured = /^\+?[\s-]?(?:(?:business|working|calendar|full|consecutive|straight)\s)?([a-z]+)\b/i.exec(rest);
   const measure = measured ? canonicalMeasure(measured[1]) : undefined;
   return { end, measure, unitEnd: measure && measured ? end + measured[0].length : end };
+}
+
+/** Words that end the phrase naming what a number counts. */
+const SUBJECT_STOP: ReadonlySet<string> = new Set([
+  "a", "an", "the", "of", "on", "in", "at", "for", "to", "from", "by", "with", "per", "and", "or", "but", "as", "than",
+  "that", "who", "which", "whose", "while", "when", "where", "across", "over", "under", "into", "onto", "during",
+  "through", "via", "within", "without", "after", "before", "each", "every", "is", "was", "were", "are", "be", "been",
+  "had", "has", "have", "did", "do", "does", "we", "i", "it", "they", "he", "she", "you", "this", "these", "those",
+  "its", "their", "our", "my", "your", "more", "less", "fewer", "faster", "slower", "higher", "lower", "better",
+  "worse", "times", "plus", "minus", "about", "around", "up", "down", "out", "off", "so", "if", "then", "now", "not", "no",
+]);
+const MAX_SUBJECT_WORDS = 3;
+
+/** The words after a number that say what it counts, up to the first stop word, number or punctuation mark. */
+function countedWords(text: string, from: number): string[] {
+  const words: string[] = [];
+  const next = /\+?[ -]+(\p{L}[\p{L}']*)/uy;
+  let at = from;
+  while (words.length < MAX_SUBJECT_WORDS) {
+    next.lastIndex = at;
+    const found = next.exec(text);
+    if (!found) break;
+    const word = found[1].toLowerCase();
+    const isNumberWord =
+      lookup(SMALL_NUMBERS, word) !== undefined || lookup(TENS, word) !== undefined || lookup(SCALES, word) !== undefined;
+    if (SUBJECT_STOP.has(word) || isNumberWord) break;
+    words.push(word);
+    at = next.lastIndex;
+  }
+  return words;
+}
+
+/** Spellings of one noun, singular or plural: `clinics` and `clinic`, `boxes` and `box`. */
+function nounForms(word: string): string[] {
+  const forms = [word];
+  if (word.endsWith("ies")) forms.push(`${word.slice(0, -3)}y`);
+  if (word.endsWith("es")) forms.push(word.slice(0, -2));
+  if (word.endsWith("s")) forms.push(word.slice(0, -1));
+  return forms;
+}
+
+/** True when two numbers count a thing with the same name (`85 clinics`, `one clinic`). */
+export function sharesSubject(a: NumberSignal, b: NumberSignal): boolean {
+  const forms = new Set(a.subject.flatMap(nounForms));
+  return b.subject.some((word) => nounForms(word).some((form) => forms.has(form)));
 }
 
 function signal(text: string, start: number, end: number, unitEnd: number, reading: NumberReading, extra: Partial<NumberSignal> = {}): NumberSignal {
@@ -207,8 +288,22 @@ function signal(text: string, start: number, end: number, unitEnd: number, readi
     isYear: false,
     wordOrdinal: false,
     continuesRange: false,
+    subject: countedWords(text, unitEnd),
     ...extra,
   };
+}
+
+const IRREGULAR_PLURALS: ReadonlySet<string> = new Set(["people", "staff", "children", "men", "women"]);
+const NOT_PLURAL = /(?:ss|us|is)$/;
+/** Words that make the four digits after them a date even when a plural noun follows: `since 2019 engineers have ...`. */
+const DATE_LEAD =
+  /(?<![\p{L}\p{N}])(?:in|since|during|until|till|throughout|early|late|mid|jan\p{L}*|feb\p{L}*|mar\p{L}*|apr\p{L}*|may|jun\p{L}*|jul\p{L}*|aug\p{L}*|sep\p{L}*|oct\p{L}*|nov\p{L}*|dec\p{L}*)[\s-]+$/iu;
+
+/** `2000 users`, `2019 active clinics`: four digits that count something are a quantity, not a year. */
+function countsSomething(text: string, start: number, end: number): boolean {
+  const last = countedWords(text, end).pop();
+  if (last === undefined || DATE_LEAD.test(text.slice(0, start))) return false;
+  return IRREGULAR_PLURALS.has(last) || (last.length > 2 && last.endsWith("s") && !NOT_PLURAL.test(last));
 }
 
 /** `1/3`, `3/4`. Other slashed pairs (`24/7`) stay two numbers. */
@@ -255,7 +350,7 @@ function scanDigits(text: string, taken: NumberSignal[]): NumberSignal[] {
     if (attachedScale !== undefined) {
       value *= attachedScale;
       end += attached.length;
-    } else if (attached && !/^(?:x|fold|percent|pct|pp|usd|eur|gbp)$/.test(attachedLower) && !canonicalMeasure(attached)) {
+    } else if (attached && !/^(?:x|fold|percent|pct|pp|pts|points?|usd|eur|gbp)$/.test(attachedLower) && !canonicalMeasure(attached)) {
       continue; // `2FA`, `3D`: a name, not a quantity.
     }
     const scaleWord = /^[\s-](hundred|thousand|million|billion|trillion|dozen)\b/i.exec(text.slice(end));
@@ -267,7 +362,7 @@ function scanDigits(text: string, taken: NumberSignal[]): NumberSignal[] {
     if (after.unit && unit === "plain") unit = after.unit;
     const isYear =
       /^(?:19|20)\d{2}$/.test(digits) && end === start + 4 && after.end === end &&
-      unit === "plain" && !after.measure && text[end] !== "+";
+      unit === "plain" && !after.measure && text[end] !== "+" && !countsSomething(text, start, end);
     found.push(signal(text, start, after.end, after.unitEnd, { value, unit, measure: after.measure }, { isYear }));
   }
   return found;
@@ -401,9 +496,11 @@ function linkRanges(text: string, signals: NumberSignal[]): void {
     const right = signals[i];
     if (!/^\s*(?:-|–|—|to|and|or)\s*$/i.test(text.slice(left.unitEnd, right.start))) continue;
     right.continuesRange = true;
+    // `3 to 5 engineers`: both halves count engineers.
+    if (left.subject.length === 0) left.subject = right.subject;
     const [a] = left.readings;
     const [b] = right.readings;
-    const rangeUnits: NumberUnit[] = ["plain", "percent", "usd", "eur", "gbp", "times"];
+    const rangeUnits: NumberUnit[] = ["plain", "percent", "points", "usd", "eur", "gbp", "times"];
     if (!rangeUnits.includes(a.unit) || !rangeUnits.includes(b.unit) || left.isYear || right.isYear) continue;
     const share = (own: NumberReading, other: NumberReading): NumberReading => ({
       value: own.value,
@@ -515,37 +612,112 @@ function consume(text: string, phrases: { phrase: string; classId?: string }[]):
   return hits;
 }
 
-/** Hedge classes attached to `numbers[index]`. `text` must already be normalised. */
-export function hedgeClassesFor(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): Set<string> {
-  const number = numbers[index];
-  if (number.continuesRange && index > 0) {
-    return new Set([
-      ...hedgeClassesFor(text, numbers, index - 1, config),
-      ...hedgesAround(text, numbers, index, config),
-    ]);
-  }
-  return hedgesAround(text, numbers, index, config);
+interface HedgeRules {
+  /** A sentence end before a number, and one after it. A full stop after an abbreviation is not one. */
+  endBefore: RegExp;
+  endAfter: RegExp;
+  joiners: ReadonlySet<string>;
+  /** Fillers plus every word of every hedge phrase. */
+  fillers: ReadonlySet<string>;
+  /** Classes that state a bound; a bound belongs to its own number only. */
+  bounds: ReadonlySet<string>;
 }
 
-function hedgesAround(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): Set<string> {
+const hedgeRulesCache = new WeakMap<HedgeConfig, HedgeRules>();
+function hedgeRules(config: HedgeConfig): HedgeRules {
+  const cached = hedgeRulesCache.get(config);
+  if (cached) return cached;
+  const short = (config.abbreviations ?? []).map(escapeRegExp).join("|");
+  const guard = short === "" ? "" : `(?<!(?<![\\p{L}\\p{N}])(?:${short}))`;
+  const words = (phrases: string[]) => phrases.flatMap((phrase) => phrase.toLowerCase().split(/\s+/));
+  const rules: HedgeRules = {
+    endBefore: new RegExp(`${guard}[.!?;](?=\\s)|\\n`, "iu"),
+    endAfter: new RegExp(`${guard}[.!?;](?=\\s|$)|\\n`, "iu"),
+    joiners: new Set(words(config.coordination?.joiners ?? [])),
+    fillers: new Set([
+      ...words(config.coordination?.fillers ?? []),
+      ...config.classes.flatMap((c) => words([...c.before, ...(c.wide ?? [])])),
+    ]),
+    bounds: new Set(config.classes.filter((c) => c.changesValue).map((c) => c.id)),
+  };
+  hedgeRulesCache.set(config, rules);
+  return rules;
+}
+
+/**
+ * Hedge classes attached to `numbers[index]`. `text` must already be normalised.
+ * A hedge standing before one quantity also covers the quantities joined to it
+ * in the same statement ("an estimated $40K a year and $20K a quarter").
+ */
+export function hedgeClassesFor(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): Set<string> {
+  const { before, after } = hedgesAround(text, numbers, index, config);
+  const classes = new Set([...before, ...after]);
+  if (index === 0) return classes;
+  if (numbers[index].continuesRange) {
+    for (const id of hedgeClassesFor(text, numbers, index - 1, config)) classes.add(id);
+  } else if (joinsPrevious(text, numbers, index, config)) {
+    const { bounds } = hedgeRules(config);
+    for (const id of leadingHedges(text, numbers, index - 1, config)) if (!bounds.has(id)) classes.add(id);
+  }
+  return classes;
+}
+
+/** Hedges standing before `numbers[index]`: its own, and those carried to it from the quantities it is joined to. */
+function leadingHedges(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): Set<string> {
+  const classes = hedgesAround(text, numbers, index, config).before;
+  if (index === 0) return classes;
+  if (numbers[index].continuesRange) {
+    for (const id of hedgeClassesFor(text, numbers, index - 1, config)) classes.add(id);
+  } else if (joinsPrevious(text, numbers, index, config)) {
+    for (const id of leadingHedges(text, numbers, index - 1, config)) classes.add(id);
+  }
+  return classes;
+}
+
+/**
+ * True when `numbers[index]` is joined to the number before it: a joiner word
+ * stands between them, at most a few words precede the joiner, only fillers
+ * follow it, and no sentence end or semicolon intervenes. Any other word after
+ * the joiner reads as a new statement ("... and hired 3 engineers").
+ */
+function joinsPrevious(text: string, numbers: NumberSignal[], index: number, config: HedgeConfig): boolean {
+  const rules = hedgeRules(config);
+  if (index === 0 || rules.joiners.size === 0) return false;
+  const gap = text.slice(numbers[index - 1].unitEnd, numbers[index].start);
+  if (rules.endBefore.test(`${gap} `)) return false;
+  const words = gap
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^[("'[]+|[,)"'\]:]+$/g, ""))
+    .filter(Boolean);
+  const joiner = words.findLastIndex((word) => rules.joiners.has(word));
+  if (joiner < 0 || joiner > config.windowTokens) return false;
+  return words.slice(joiner + 1).every((word) => rules.fillers.has(word));
+}
+
+function hedgesAround(
+  text: string, numbers: NumberSignal[], index: number, config: HedgeConfig
+): { before: Set<string>; after: Set<string> } {
   const number = numbers[index];
+  const rules = hedgeRules(config);
   const from = numbers[index - 1]?.unitEnd ?? 0;
-  const sentence = text.slice(from, number.start).split(/[.!?;](?=\s)|\n/).pop() ?? "";
+  const sentence = text.slice(from, number.start).split(rules.endBefore).pop() ?? "";
   const ignored = config.ignore.map((phrase) => ({ phrase }));
   const phrases = (pick: (c: HedgeClass) => string[]) => [
     ...ignored,
     ...config.classes.flatMap((c) => pick(c).map((phrase) => ({ phrase, classId: c.id }))),
   ];
-  const classes = consume(lastTokens(sentence, config.windowTokens), phrases((c) => c.before));
-  for (const id of consume(lastTokens(sentence, config.wideWindowTokens), phrases((c) => c.wide ?? []))) classes.add(id);
+  const before = consume(lastTokens(sentence, config.windowTokens), phrases((c) => c.before));
+  for (const id of consume(lastTokens(sentence, config.wideWindowTokens), phrases((c) => c.wide ?? []))) before.add(id);
 
+  const after = new Set<string>();
   const until = numbers[index + 1]?.start ?? text.length;
-  const following = text.slice(number.end, until).split(/[.!?;](?=\s|$)|\n/)[0];
+  const following = text.slice(number.end, until).split(rules.endAfter)[0];
   const plus = config.classes.find((c) => c.after.includes("+"));
-  if (plus && (text[number.end] === "+" || text[number.unitEnd] === "+")) classes.add(plus.id);
+  if (plus && (text[number.end] === "+" || text[number.unitEnd] === "+")) after.add(plus.id);
   const afterWords = following.trim().split(/\s+/).slice(0, config.afterWindowTokens).join(" ");
-  for (const id of consume(afterWords, phrases((c) => c.after.filter((p) => p !== "+")))) classes.add(id);
-  return classes;
+  for (const id of consume(afterWords, phrases((c) => c.after.filter((p) => p !== "+")))) after.add(id);
+  return { before, after };
 }
 
 // ---------------------------------------------------------------------------
@@ -635,6 +807,68 @@ function tokenise(text: string): Token[] {
   return tokens;
 }
 
+/**
+ * Sentences of a normalised text, as spans. A full stop after an abbreviation
+ * or a single letter does not end one, so a claim is never cut loose from the
+ * words that introduce it.
+ */
+export function sentenceSpans(text: string, abbreviations: string[] = []): { start: number; end: number }[] {
+  const short = new Set([...ABBREVIATIONS, ...abbreviations.map(termKey)]);
+  const spans: { start: number; end: number }[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/[.!?]+["')\]]*(?=\s)|\n+/g)) {
+    if (match[0].startsWith(".")) {
+      const word = /[\p{L}.]+$/u.exec(text.slice(start, match.index))?.[0] ?? "";
+      if (short.has(termKey(word)) || /^\p{L}$/u.test(word)) continue;
+    }
+    const end = match.index! + match[0].length;
+    if (text.slice(start, end).trim() !== "") spans.push({ start, end });
+    start = end;
+  }
+  if (text.slice(start).trim() !== "") spans.push({ start, end: text.length });
+  return spans;
+}
+
+interface ToolIndex {
+  single: ReadonlySet<string>;
+  /** Multi-word names by the key of their first word. */
+  phrases: ReadonlyMap<string, string[][]>;
+  capitalisedOnly: ReadonlySet<string>;
+}
+
+const toolIndexCache = new WeakMap<TermRules, ToolIndex>();
+function toolIndex(rules: TermRules): ToolIndex {
+  const cached = toolIndexCache.get(rules);
+  if (cached) return cached;
+  const single = new Set<string>();
+  const phrases = new Map<string, string[][]>();
+  for (const name of rules.knownTools ?? []) {
+    const keys = tokenise(name).map((token) => token.key);
+    if (keys.length === 1) single.add(keys[0]);
+    else if (keys.length > 1) phrases.set(keys[0], [...(phrases.get(keys[0]) ?? []), keys]);
+  }
+  const index: ToolIndex = { single, phrases, capitalisedOnly: new Set(rules.capitalisedOnly.map(termKey)) };
+  toolIndexCache.set(rules, index);
+  return index;
+}
+
+/** Positions of the tokens that spell a known tool, in any case. */
+function knownToolTokens(text: string, tokens: Token[], rules: TermRules): Set<number> {
+  const tools = toolIndex(rules);
+  const found = new Set<number>();
+  tokens.forEach((token, i) => {
+    if (tools.single.has(token.key) && (token.capitalised || !tools.capitalisedOnly.has(token.key))) found.add(i);
+    for (const phrase of tools.phrases.get(token.key) ?? []) {
+      const matches = phrase.every((key, k) => {
+        const part = tokens[i + k];
+        return part?.key === key && (k === 0 || /^[\s-]*$/.test(text.slice(tokens[i + k - 1].end, part.start)));
+      });
+      if (matches) phrase.forEach((_, k) => found.add(i + k));
+    }
+  });
+  return found;
+}
+
 function toTerm({ text, key, index, start, end, strong }: Token): Term {
   return { text, key, index, start, end, strong };
 }
@@ -652,9 +886,12 @@ export interface TermOptions {
 export function extractTerms(text: string, rules: TermRules, options: TermOptions = {}): Term[] {
   const exempt = new Set(rules.exempt.map(termKey));
   const canonical = aliasLookup(rules.aliases);
-  return tokenise(text)
-    .filter((token) => {
+  const tokens = tokenise(text);
+  const tools = knownToolTokens(normaliseText(text), tokens, rules);
+  return tokens
+    .filter((token, i) => {
       if (token.numeric || exempt.has(token.key)) return false;
+      if (tools.has(i)) return true;
       if (token.strong || (token.capitalised && (!token.initial || options.includeInitial))) return true;
       const key = canonical(token.key);
       return hasKey(options.watch, key) || (token.capitalised && hasKey(options.watchInitial, key));
@@ -729,6 +966,10 @@ export function extractJobTerms(text: string, rules: TermRules): Set<string> {
   const keys = new Set<string>();
   for (const { line, tokens } of lines) {
     const heading = /:\s*\**$|^\s*#|^\s*\*\*[^*]+\*\*\s*$/.test(line) || (tokens.length > 1 && !/[\p{Ll},/]/u.test(line));
+    const tools = knownToolTokens(line, tokens, rules);
+    tokens.forEach((token, i) => {
+      if (tools.has(i) && !token.numeric) keys.add(canonical(token.key));
+    });
     for (const token of tokens) {
       if (token.numeric || skip.has(token.key) || lowercase.has(token.key)) continue;
       const plain = !token.strong || /^\p{Lu}+$/u.test(token.text);
