@@ -890,6 +890,17 @@ describe("cli provider errors", () => {
     });
   }
 
+  for (const [scenario, kind] of [
+    ["success_api_401", "auth"],
+    ["success_api_403", "auth"],
+    ["success_api_429", "usage_limit"],
+  ] as const) {
+    it(`fails a claude run that reports an HTTP error beside a success (${scenario}) as ${kind}`, async () => {
+      setScenario(scenario);
+      await assertFailure(run(MODELS.claude), kind);
+    });
+  }
+
   it("does not read a usage limit out of stderr when the tool reported its own error", async () => {
     setScenario("failed_with_stderr_limit");
     await assertFailure(run(MODELS.claude), "failed");

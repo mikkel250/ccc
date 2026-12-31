@@ -93,6 +93,24 @@ describe("claude output", () => {
     );
   });
 
+  for (const apiStatus of [401, 403, 429, 500]) {
+    it(`rejects an envelope that reports HTTP ${apiStatus}, even one that also says success`, () => {
+      assert.deepEqual(parse(result({ api_error_status: apiStatus })), {
+        status: "rejected",
+        errorMessage: "",
+        apiStatus,
+      });
+    });
+  }
+
+  it("rejects an envelope whose HTTP error status is not a number", () => {
+    assert.deepEqual(parse(result({ api_error_status: "401" })), REJECTED_SILENT);
+  });
+
+  it("accepts an envelope whose HTTP error status is null", () => {
+    assertSuccess(parse(result({ api_error_status: null })), "the answer");
+  });
+
   for (const stdout of ["", "not json", '{"type":"result"', "[1]", '"text"']) {
     it(`does not parse ${JSON.stringify(stdout)}`, () => {
       assert.deepEqual(parse(stdout), { status: "unparsed" });

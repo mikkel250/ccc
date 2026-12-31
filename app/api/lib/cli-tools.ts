@@ -134,13 +134,18 @@ function success(
 /**
  * The `{"type":"result","subtype":"success","is_error":false}` envelope Claude
  * Code and Cursor both print. Returns the rejection when `body` is not one.
+ *
+ * A reported HTTP error status (`api_error_status` other than null) always
+ * rejects, whatever the other fields say: a run that names a 401 is not a
+ * success because it also printed `subtype: "success"` and some text.
  */
 function rejectUnlessSuccessResult(
   body: Record<string, unknown>
 ): CliOutcome | undefined {
-  if (body.is_error === true) {
-    // Only here is `result` the tool's error text rather than a reply.
-    return rejected(asString(body.result), body.api_error_status);
+  // Only with `is_error: true` is `result` the tool's error text, not a reply.
+  const errorMessage = body.is_error === true ? asString(body.result) : "";
+  if (body.is_error === true || body.api_error_status != null) {
+    return rejected(errorMessage, body.api_error_status);
   }
   if (
     body.type !== "result" ||

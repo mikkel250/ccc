@@ -154,6 +154,17 @@ function claude() {
         }),
         { code: 1 }
       );
+    case "success_api_401":
+    case "success_api_403":
+    case "success_api_429":
+      // Says success in every other field, and exits 0.
+      return finish(
+        reply({
+          is_error: false,
+          api_error_status: Number(scenario.slice(-3)),
+          result: "claude says hi",
+        })
+      );
     case "failed":
       return finish(
         reply({ is_error: true, result: said("PRIVATE_OUTPUT broke") }),
