@@ -69,6 +69,7 @@ const DEFAULT_CLI_AUTH_CHECK_TIMEOUT_MS = 30_000;
 const DEFAULT_CLI_AUTH_CHECK_TTL_MS = 600_000;
 const DEFAULT_CLI_USAGE_LIMIT_PATTERNS =
   "hit your .* limit,usage limit,out of usage,rate limit,quota";
+const DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex";
 const DEFAULT_CLI_FIXED_SYSTEM_PROMPT =
   "Follow the instructions in the <system> block of the input and reply with the requested output only.";
 
@@ -116,6 +117,21 @@ const UNSUPPORTED_CODEX_TOOL = "codex";
 const CLI_MODEL_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:@+[\]-]*$/;
 const CLI_EFFORT_VALUE = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
+/**
+ * Pi has no login check to run and takes any provider it has credentials for,
+ * API keys included. Only the providers listed here are started: the ones the
+ * owner has signed in to with a subscription account.
+ */
+function getPiSubscriptionProviders(): string[] {
+  return getEnvString(
+    "CLI_PI_SUBSCRIPTION_PROVIDERS",
+    DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS
+  )!
+    .split(",")
+    .map((provider) => provider.trim())
+    .filter(Boolean);
+}
+
 /** Messages here are fixed: a refused value is never repeated. */
 export function parseCliModel(model: string): { tool: CliTool; model: string } {
   const [prefix, tool = "", ...rest] = model.split("/");
@@ -147,6 +163,12 @@ export function parseCliModel(model: string): { tool: CliTool; model: string } {
     throw new CliProviderError(
       "config",
       "CLI provider: the model name may only use letters, digits and . _ : @ + [ ] -, each /-separated part starting with a letter or digit"
+    );
+  }
+  if (tool === "pi" && !getPiSubscriptionProviders().includes(rest[0]!)) {
+    throw new CliProviderError(
+      "config",
+      "CLI provider: this pi provider is not listed in CLI_PI_SUBSCRIPTION_PROVIDERS, so it may bill an API key"
     );
   }
   return { tool, model: rest.join("/") };

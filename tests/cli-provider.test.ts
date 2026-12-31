@@ -201,13 +201,45 @@ describe("cli provider routing", () => {
     });
   }
 
+  for (const model of [
+    "cli/pi/anthropic/claude-sonnet-4-6",
+    "cli/pi/openrouter/openai/gpt-x",
+    "cli/pi/openai/gpt-x",
+    "cli/pi/OPENAI-CODEX/gpt-x",
+  ]) {
+    it(`refuses the pi provider of ${model} unless it is listed as a subscription provider`, async () => {
+      const error = await assertFailure(run(model), "config");
+      assert.equal(
+        error.message,
+        "CLI provider: this pi provider is not listed in CLI_PI_SUBSCRIPTION_PROVIDERS, so it may bill an API key"
+      );
+      assert.throws(() => parseCliModel(model), CliProviderError);
+      assert.deepEqual(records(), []);
+    });
+  }
+
+  it("runs pi on a provider added to CLI_PI_SUBSCRIPTION_PROVIDERS", async () => {
+    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex, github-copilot";
+    const reply = await run("cli/pi/github-copilot/gpt-x");
+    assert.equal(reply.content, "pi says hi");
+    const { argv } = modelRun();
+    assert.equal(argv[argv.indexOf("--model") + 1], "github-copilot/gpt-x");
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+  });
+
+  it("replaces the default pi list instead of adding to it", async () => {
+    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "github-copilot";
+    await assertFailure(run(MODELS.pi), "config");
+    assert.deepEqual(records(), []);
+  });
+
   it("accepts the punctuation real model names use", () => {
     for (const name of ["opus[1m]", "claude-sonnet-4.5", "gpt-5.4:max", "auto"]) {
       assert.equal(parseCliModel(`cli/claude/${name}`).model, name);
     }
     assert.equal(
-      parseCliModel("cli/pi/openrouter/vendor/model_v2@beta").model,
-      "openrouter/vendor/model_v2@beta"
+      parseCliModel("cli/pi/openai-codex/vendor/model_v2@beta").model,
+      "openai-codex/vendor/model_v2@beta"
     );
   });
 
