@@ -84,6 +84,9 @@ export interface PrintableString {
   source: "draft" | "pack";
 }
 
+/** A printable string with the facts it cites; strings that cannot cite have none. */
+interface CitedString extends PrintableString { factIds?: string[] }
+
 /** Where a line stands and what it may lean on. */
 interface Place {
   where: string;
@@ -170,11 +173,18 @@ function sideProjectWhere(pack: Pack, projectId: string, position: number): stri
  * list, so add a new printable field here and it is covered.
  */
 export function printableStrings(draft: Draft, pack: Pack): PrintableString[] {
-  const found: PrintableString[] = [];
+  return citedStrings(draft, pack);
+}
+
+function citedStrings(draft: Draft, pack: Pack): CitedString[] {
+  const found: CitedString[] = [];
   const add = (source: PrintableString["source"], where: string, text: string | undefined) => {
     if (text !== undefined) found.push({ where, text, source });
   };
-  const bullets = (where: string, lines: DraftLine[]) => lines.forEach((line, i) => add("draft", `${where}.b${i}`, line.text));
+  const addLine = (where: string, line: DraftLine | undefined) => {
+    if (line) found.push({ where, text: line.text, source: "draft", factIds: line.factIds });
+  };
+  const bullets = (where: string, lines: DraftLine[]) => lines.forEach((line, i) => addLine(`${where}.b${i}`, line));
   const { cv, letter, reply } = draft;
 
   add("pack", "cv.name", pack.name);
@@ -186,7 +196,7 @@ export function printableStrings(draft: Draft, pack: Pack): PrintableString[] {
     add("pack", `cv.contact.links.${i}`, link.url);
   });
   add("draft", "cv.headline", cv.headline);
-  add("draft", "cv.summary", cv.summary.text);
+  addLine("cv.summary", cv.summary);
 
   cv.roles.forEach((role, position) => {
     const source = pack.roles.find((r) => r.id === role.roleId);
@@ -194,13 +204,13 @@ export function printableStrings(draft: Draft, pack: Pack): PrintableString[] {
     add("pack", `${where}.title`, source?.title);
     add("pack", `${where}.location`, source?.location);
     add("pack", `${where}.years`, source?.years);
-    add("draft", `${where}.blurb`, role.blurb?.text);
+    addLine(`${where}.blurb`, role.blurb);
     bullets(where, role.bullets ?? []);
     (role.projects ?? []).forEach((project, i) => {
       const at = projectWhere(pack, role.roleId, project.subroleId, where, i);
       add("pack", `${at}.title`, source?.subroles.find((sub) => sub.id === project.subroleId)?.heading);
-      add("draft", `${at}.heading`, project.heading.text);
-      add("draft", `${at}.tech`, project.tech?.text);
+      addLine(`${at}.heading`, project.heading);
+      addLine(`${at}.tech`, project.tech);
       bullets(at, project.bullets);
     });
   });
@@ -223,10 +233,10 @@ export function printableStrings(draft: Draft, pack: Pack): PrintableString[] {
 
   if (letter) {
     add("draft", "letter.greeting", letter.greeting);
-    letter.paragraphs.forEach((line, i) => add("draft", `letter.p${i}`, line.text));
+    letter.paragraphs.forEach((line, i) => addLine(`letter.p${i}`, line));
     add("draft", "letter.closing", letter.closing);
   }
-  if (reply) add("draft", "reply", reply.text);
+  addLine("reply", reply);
   return found;
 }
 
@@ -917,7 +927,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   }
 
   function checkPrintable(): void {
-    for (const { where, text, source } of printableStrings(draft, pack)) {
+    for (const { where, text, source, factIds: citedIds = [] } of citedStrings(draft, pack)) {
       if (text.trim() === "" || !fits(where, text)) continue;
       const odd = disallowedCharacters(text, extraCharacters);
       if (odd.length > 0) {
@@ -933,7 +943,9 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         const subject = source === "pack" ? "The master CV text printed here has" : "Remove";
         report("structure", where, `${subject} "${left}": fact ids, brackets and braces are never printed.`);
       }
+      const scopes = new Set(citedIds.map((id) => (Object.hasOwn(pack.facts, id) ? pack.facts[id].scope : undefined)));
       for (const { rule, pattern } of banned) {
+        if (rule.scope !== undefined && !scopes.has(rule.scope)) continue;
         const match = pattern.exec(normalised);
         if (!match) continue;
         const quote = match[0].trim();

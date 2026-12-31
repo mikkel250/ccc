@@ -13,9 +13,18 @@
  * matches the avoid pattern ("Don't say", "Claims to avoid", ...) goes to
  * `guides.avoid` instead of the facts. Putting a phrase in double quotes on
  * such a line BANS it: each non-empty quoted phrase becomes a `claim` rule,
- * matched as literal text in any case on word boundaries. A quoted single word
- * also bans its plain inflections (-s, -es, -ed, -ing, -ly). This holds even
- * when the line recommends the phrase, so quote only what must never be written.
+ * matched on its letters and digits as whole words in any case
+ * (`skeletonPattern`). A quoted single word also bans its plain inflections
+ * (-s, -es, -ed, -ing, -ly). Exceptions, so a line can also recommend wording:
+ * - The sentence starts with Say, Use, Write, Prefer or Call it. A quote that
+ *   sentence warns against (`Say "x", not "y"`) is still banned.
+ * - The quote is followed by "is/are (always/also) safe, fine, ok, okay,
+ *   correct, accurate or acceptable".
+ * - The manifest lists the phrase under `notBanned` (whole phrase, any case).
+ *
+ * A rule from a fact file that the manifest ties to a role or project carries
+ * that `scope` and applies only to draft lines citing a fact of it. Rules from
+ * unscoped files, the guides and the manifest apply to every printed string.
  *
  * `supersedes` hides master facts a fact file replaces. A hidden skill group,
  * education line, certification or project heading also leaves `pack.skills`,
@@ -27,7 +36,7 @@ import { getEnvNumber, getEnvString } from "../../../../lib/env";
 import { ServiceError } from "../errors";
 import { getCheckLimits } from "./check-config";
 import {
-  compilePattern, escapeRegExp, normaliseText, skeletonPattern, squashedName, squashedPattern, unsafePatternReason,
+  compilePattern, escapeRegExp, normaliseText, sentenceSpans, skeletonPattern, squashedName, squashedPattern, unsafePatternReason,
 } from "./text-signals";
 import type { BannedRule, Fact, FactScope, Pack, PackExample, PackRole, PackSubrole } from "./types";
 
@@ -102,6 +111,7 @@ interface Manifest {
   docs: { file: string; slug?: string; scope?: string; supersedes: string[] }[];
   clientNames: string[];
   bannedClaims: { pattern: string; reason: string }[];
+  notBanned: string[];
   referenceExample?: string;
   guides: { voice: string; story: string };
 }
@@ -116,7 +126,7 @@ function rejectUnknownKeys(object: Json, allowed: string[], where: string): void
 
 function parseManifest(value: unknown): Manifest {
   const root = value === undefined ? new Map<string, unknown>() : asObject(value, "pack.json");
-  rejectUnknownKeys(root, ["docs", "clientNames", "referenceExample", "bannedClaims", "guides"], "pack.json");
+  rejectUnknownKeys(root, ["docs", "clientNames", "referenceExample", "bannedClaims", "notBanned", "guides"], "pack.json");
   const guides = optional(root.get("guides"), (v) => asObject(v, "pack.json guides")) ?? new Map<string, unknown>();
   rejectUnknownKeys(guides, ["voice", "story"], "pack.json guides");
   return {
@@ -149,6 +159,7 @@ function parseManifest(value: unknown): Manifest {
       }
       return { pattern, reason: asText(claim.get("reason"), `${where}.reason`) };
     }),
+    notBanned: optional(root.get("notBanned"), (v) => textList(v, "pack.json notBanned")) ?? [],
     referenceExample: optional(root.get("referenceExample"), (v) => asText(v, "pack.json referenceExample")),
     guides: {
       voice: optional(guides.get("voice"), (v) => asText(v, "pack.json guides.voice")) ?? DEFAULT_GUIDES.voice,
@@ -361,16 +372,51 @@ function clientNamePattern(name: string): string {
   return [...squashedName(name)].length >= minChars ? squashedPattern(name) : skeletonPattern(name);
 }
 
-/** Each non-empty double-quoted phrase in an avoid line becomes a claim rule. `key` is the file's opaque id prefix. */
-function claimRules(key: string, line: DocLine): BannedRule[] {
-  return [...normaliseText(line.text).matchAll(/"([^"]*)"/g)]
-    .map((match) => match[1].replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, ""))
-    .filter((phrase) => phrase !== "")
+/** A sentence that gives the wording to use. `Use of "x"` and `Say nothing about "x"` do not. */
+const RECOMMENDS = /^["'*_\s-]*(?:say|use|write|prefer|call it)\b(?!\s+(?:of|no|nothing|neither|never)\b)/i;
+/** Inside such a sentence, the wording it warns against: `Say "x", not "y"`. */
+const WARNS_BEFORE_QUOTE = /\b(?:not|never|avoid|instead of|rather than|than|over)\s+$/i;
+const PREFERS_TO = /^\W*prefer\b.*\bto\s+$/i;
+const LISTED_WITH_PREVIOUS = /^[\s,]*(?:or|and|nor)?\s*$/i;
+const CALLED_SAFE = /^\s*(?:is|are)\s+(?:(?:always|also)\s+)?(?:safe|fine|ok|okay|correct|accurate|acceptable)\b/i;
+
+/** The double-quoted phrases of an avoid line that it does not recommend. */
+function quotesToBan(line: string): string[] {
+  const text = normaliseText(line);
+  const quotes = [...text.matchAll(/"([^"]*)"/g)].map((match) => ({
+    phrase: match[1], start: match.index!, end: match.index! + match[0].length,
+  }));
+  // A full stop inside a quote does not end the sentence around it, unless it is the quote's last character.
+  const masked = text.replace(/"([^"]*)"/g, (_, inner: string) => `"${"x".repeat(Math.max(0, inner.length - 1))}${inner.slice(-1)}"`);
+  const sentences = sentenceSpans(masked);
+  let warned = false;
+  return quotes
+    .filter(({ start, end }, i) => {
+      const sentence = sentences.findLast((span) => span.start <= start)?.start ?? 0;
+      const previous = quotes[i - 1];
+      const listed = previous !== undefined && previous.start >= sentence && LISTED_WITH_PREVIOUS.test(text.slice(previous.end, start));
+      const lead = text.slice(sentence, start);
+      warned = (listed && warned) || WARNS_BEFORE_QUOTE.test(lead) || PREFERS_TO.test(lead);
+      return !CALLED_SAFE.test(text.slice(end)) && (warned || !RECOMMENDS.test(lead));
+    })
+    .map(({ phrase }) => phrase);
+}
+
+/** A quoted phrase without the spaces and punctuation around it. */
+const trimPhrase = (phrase: string) => phrase.replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, "");
+const phraseKey = (phrase: string) => trimPhrase(normaliseText(phrase)).toLowerCase();
+
+/** Each phrase an avoid line bans becomes a claim rule. `key` is the file's opaque id prefix. */
+function claimRules(key: string, line: DocLine, notBanned: ReadonlySet<string>, scope?: FactScope): BannedRule[] {
+  return quotesToBan(line.text)
+    .map(trimPhrase)
+    .filter((phrase) => phrase !== "" && !notBanned.has(phraseKey(phrase)))
     .map((phrase, i) => ({
       id: `avoid.${key}.${line.number}.${i}`,
       kind: "claim",
       pattern: /^\p{L}+$/u.test(phrase) ? inflectedWordPattern(phrase) : skeletonPattern(phrase, true),
       reason: line.text,
+      ...(scope === undefined ? {} : { scope }),
     }));
 }
 
@@ -419,9 +465,10 @@ export function packFromSources(sources: PackSources): Pack {
     })),
     ...manifest.bannedClaims.map((claim, i): BannedRule => ({ id: `claim.${i}`, kind: "claim", ...claim })),
   ];
-  const collectAvoid = (key: string, line: DocLine) => {
+  const notBanned = new Set(manifest.notBanned.map(phraseKey));
+  const collectAvoid = (key: string, line: DocLine, ruleScope?: FactScope) => {
     avoid.push(line.text);
-    banned.push(...claimRules(key, line));
+    banned.push(...claimRules(key, line, notBanned, ruleScope));
   };
 
   const slugs = new Set<string>();
@@ -447,7 +494,7 @@ export function packFromSources(sources: PackSources): Pack {
     const scope = entry?.scope ?? "global";
     for (const line of readDocLines(source.text, avoidHeading)) {
       if (line.avoid) {
-        collectAvoid(key, line);
+        collectAvoid(key, line, scope === "global" ? undefined : scope);
         continue;
       }
       const id = `${key}.${line.number}`;

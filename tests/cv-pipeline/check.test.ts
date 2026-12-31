@@ -703,14 +703,26 @@ describe("checkDraft: absolutes", () => {
 describe("checkDraft: banned text", () => {
   catches("banned_phrase", "bullet", "Leveraged the booking service.", ["e1.b0"]);
   catches("banned_phrase", "bullet", "Led engineers — and the booking service.", ["e1.b0"]);
-  catches("banned_claim", "project", "Portal that replaced the claims team.", ["e0.s1.b0"]);
   catches("banned_claim", "summary", "Acting head of engineering.", ["e1.b0"]);
   catches("client_name", "bullet", "Led the booking service for Vossbridge Mutual.", ["e1.b0"]);
   catches("client_name", "letter", "I led work for vossbridge mutual.", ["e1.b0"]);
   passes("bullet", "Led engineers on the booking service.", ["e1.b0"]);
-  // A single quoted word in an avoid section is banned, with its plain inflections.
-  catches("banned_claim", "bullet", "Built a revolutionary booking service.", ["e1.b0"]);
-  catches("banned_claim", "letter", "I led three engineers on a REVOLUTIONARY service.", ["e1.b0"]);
+  // A quote from a fact file tied to a project is banned in lines that cite that project, and only there.
+  catches("banned_claim", "letter", "I built a proof of concept that replaced the claims team.", ["d.lan.5"]);
+  catches("banned_claim", "letter", "I led three engineers and built a REVOLUTIONARY proof of concept.", ["e1.b0", "d.lan.5"]);
+  passes("project", "Portal that replaced the claims team.", ["e0.s1.b0"]);
+  passes("bullet", "Built a revolutionary booking service.", ["e1.b0"]);
+  // From a file with no scope it is banned everywhere, with the plain inflections of a single word.
+  it("bans a quote from an unscoped file in every field", () => {
+    const unscoped = packWith((p) => { for (const rule of p.banned) delete rule.scope; });
+    assert.deepEqual(codesAt("bullet", "Built a revolutionary booking service.", ["e1.b0"], {}, unscoped), ["banned_claim"]);
+    assert.deepEqual(codesAt("project", "Portal that replaced the claims team.", ["e0.s1.b0"], {}, unscoped), ["banned_claim"]);
+    const draft = cleanDraft();
+    draft.cv.headline = "Revolutionary Product Engineer";
+    const codes = (usePack: Pack) => check(draft, {}, {}, usePack).filter((i) => i.code === "banned_claim").map((i) => i.where);
+    assert.deepEqual(codes(unscoped), ["cv.headline"]);
+    assert.deepEqual(codes(pack), []);
+  });
   passes("bullet", "Built the booking service with a team of three.", ["e1.b0"]);
   passes("bullet", "Led the evolution of the booking service.", ["e1.b0"]);
 

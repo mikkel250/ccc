@@ -181,6 +181,74 @@ describe("packFromSources", () => {
     });
   });
 
+  describe("quotes in an avoid section that recommend wording", () => {
+    const quotes = (lines: string[], manifest?: unknown) => {
+      const rules = packFromSources(sources({ docs: [doc(`## Claims to avoid\n${lines.join("\n")}`)], manifest })).banned;
+      return (text: string) => rules.some((rule) => new RegExp(rule.pattern, "iu").test(text));
+    };
+
+    it("does not ban what a sentence says to use", () => {
+      const lines = [
+        '- "Worked at Glimmer." Say "Glimmer Labs (contract)".',
+        '- "4-tier" for the final version, which had three. "Multi-tier" is always safe',
+        '- "Zero downtime" for the cutover. Say "only a few minutes of downtime" for the first and "minimal downtime" for the second.',
+      ];
+      const banned = quotes(lines);
+      for (const text of ["worked at Glimmer", "a 4-tier app", "zero downtime"]) assert.equal(banned(text), true, text);
+      for (const text of ["Glimmer Labs (contract)", "a multi-tier app", "only a few minutes of downtime", "minimal downtime"]) {
+        assert.equal(banned(text), false, text);
+      }
+    });
+
+    it("reads every recommending shape", () => {
+      const banned = quotes([
+        '- Use "plain alpha". Write "plain beta". Prefer "plain gamma". Call it "plain delta".',
+        '- "plain epsilon" is fine, "plain zeta" are also acceptable, and "plain eta" is ok.',
+      ]);
+      for (const word of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]) assert.equal(banned(`plain ${word}`), false, word);
+    });
+
+    it("still bans a quote the sentence does not recommend", () => {
+      const banned = quotes([
+        '- Do not use "odd alpha". "odd beta" is not safe. "odd gamma" is never fine.',
+        '- Say "plain one", not "odd delta". Use "plain two" instead of "odd epsilon".',
+        '- Use of "odd zeta" is out. Say nothing about "odd eta".',
+        '- "We shipped. Say odd theta" was a draft.',
+      ]);
+      for (const word of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]) assert.equal(banned(`odd ${word}`), true, word);
+      assert.equal(banned("We shipped. Say odd theta"), true);
+      assert.equal(banned("plain one"), false);
+      assert.equal(banned("plain two"), false);
+    });
+
+    it("never bans a phrase the manifest lists under notBanned, ignoring case", () => {
+      const lines = ['- "Odd Alpha" and "odd beta" need care.'];
+      const banned = quotes(lines, { notBanned: ["odd alpha"] });
+      assert.equal(banned("odd alpha"), false);
+      assert.equal(banned("odd beta"), true);
+      assert.throws(() => quotes(lines, { notBanned: "odd alpha" }), ServiceError);
+    });
+  });
+
+  it("ties a quoted phrase to the scope the manifest gives its file, and to no scope otherwise", () => {
+    const pack = packFromSources(
+      sources({
+        docs: [
+          { file: "a.md", text: '## Don\'t say\n- "one thing"' },
+          { file: "b.md", text: '## Don\'t say\n- "two things"' },
+          { file: "c.md", text: '## Don\'t say\n- "three things"' },
+        ],
+        guides: { voice: '## Don\'t say\n- "four things"', story: "" },
+        manifest: {
+          docs: [{ file: "a.md", scope: "role:e1" }, { file: "c.md", scope: "global" }],
+          clientNames: ["Vossbridge Mutual"],
+          bannedClaims: [{ pattern: "x", reason: "r" }],
+        },
+      })
+    );
+    assert.deepEqual(pack.banned.map((rule) => rule.scope), [undefined, undefined, "role:e1", undefined, undefined, undefined]);
+  });
+
   it("never puts a file name into an id", () => {
     const pack = packFromSources(
       sources({

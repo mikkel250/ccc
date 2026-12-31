@@ -87,6 +87,8 @@ export interface BannedRule {
   pattern: string;
   /** Human reason shown to the reviser. May quote private text; never log. */
   reason: string;
+  /** Set for a rule from a fact file tied to one role or project: it applies only to lines citing a fact of that scope. */
+  scope?: FactScope;
 }
 
 export interface PackExample {
