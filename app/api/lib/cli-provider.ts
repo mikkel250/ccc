@@ -66,6 +66,7 @@ export function isCliUsageLimitError(error: unknown): boolean {
 const DEFAULT_CLI_TIMEOUT_MS = 600_000;
 const DEFAULT_CLI_KILL_GRACE_MS = 5_000;
 const DEFAULT_CLI_AUTH_CHECK_TIMEOUT_MS = 30_000;
+const DEFAULT_CLI_MAX_OUTPUT_BYTES = 8_388_608;
 const DEFAULT_CLI_USAGE_LIMIT_PATTERNS =
   "hit your .* limit,usage limit,out of usage,rate limit,quota";
 const DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex";
@@ -80,6 +81,13 @@ function getCliKillGraceMs(): number {
   return Math.max(
     1,
     getEnvNumber("CLI_KILL_GRACE_MS", DEFAULT_CLI_KILL_GRACE_MS)
+  );
+}
+
+function getCliMaxOutputBytes(): number {
+  return Math.max(
+    1,
+    getEnvNumber("CLI_MAX_OUTPUT_BYTES", DEFAULT_CLI_MAX_OUTPUT_BYTES)
   );
 }
 
@@ -282,17 +290,17 @@ const CLI_FLAG_ERROR_LINE =
 
 /** Facts about a finished process that are safe in a message or a log line. */
 function describeProcess(result: CliProcessResult): string {
-  const bytes = (text: string): number => Buffer.byteLength(text, "utf8");
   const ending = result.killedBy
     ? `signal ${result.killedBy}`
     : `exit ${result.exitCode}`;
-  return `${ending}; stdout ${bytes(result.stdout)} bytes, stderr ${bytes(result.stderr)} bytes`;
+  return `${ending}; stdout ${result.stdoutBytes} bytes, stderr ${result.stderrBytes} bytes`;
 }
 
 /**
- * Name the failure of a run that did not exit 0 with complete, successful
- * output. Checked in order: usage limit, auth, timeout, bad output, other.
- * stdout and stderr are read here and never copied into the message.
+ * Name the failure of a run that was not a complete success. Checked in
+ * order: output limit, usage limit, auth, timeout, prompt delivery, bad
+ * output, other. stdout and stderr are read here and never copied into the
+ * message.
  */
 function classifyFailure(
   tool: CliTool,
@@ -301,13 +309,20 @@ function classifyFailure(
   timeoutMs: number,
   usageLimitPatterns: RegExp[]
 ): CliProviderError {
+  if (result.overflowed) {
+    return new CliProviderError(
+      "bad_output",
+      `CLI provider (${tool}): printed more than ${getCliMaxOutputBytes()} bytes of output (CLI_MAX_OUTPUT_BYTES)`
+    );
+  }
   // `Warning:` lines are harmless and may mention limits.
   const stderr = result.stderr.replace(/^Warning:.*$/gm, "");
-  const apiStatus = outcome.status === "error" ? outcome.apiStatus : undefined;
+  const apiStatus =
+    outcome.status === "rejected" ? outcome.apiStatus : undefined;
   // Raw stdout is searched only when it is plain text: JSON event streams echo
   // the prompt, which may itself mention a quota or a limit.
   let reported = "";
-  if (outcome.status === "error") reported = outcome.errorText;
+  if (outcome.status === "rejected") reported = outcome.errorMessage;
   else if (
     outcome.status === "unparsed" &&
     result.exitCode !== 0 &&
@@ -333,7 +348,13 @@ function classifyFailure(
     );
   }
   if (result.timedOut) return timeoutError(tool, timeoutMs);
-  if (outcome.status === "unparsed" && result.exitCode === 0) {
+  if (!result.stdinDelivered) {
+    return new CliProviderError(
+      "failed",
+      `CLI provider (${tool}): the CLI did not take the whole prompt (${describeProcess(result)})`
+    );
+  }
+  if (outcome.status !== "success" && result.exitCode === 0) {
     return new CliProviderError(
       "bad_output",
       `CLI provider (${tool}): unusable output (${describeProcess(result)})`
@@ -350,7 +371,7 @@ function classifyFailure(
 
 type LoginProcessInput = Pick<
   CliProcessInput,
-  "bin" | "cwd" | "env" | "signal" | "killGraceMs"
+  "bin" | "cwd" | "env" | "signal" | "killGraceMs" | "maxOutputBytes"
 >;
 
 /**
@@ -443,6 +464,7 @@ export async function callCli(
       env,
       signal,
       killGraceMs: getCliKillGraceMs(),
+      maxOutputBytes: getCliMaxOutputBytes(),
     };
     await assertSubscriptionLogin(tool, processInput);
     // The caller may have aborted while the login check was finishing.
@@ -458,20 +480,24 @@ export async function callCli(
     assertProcessStarted(tool, result);
 
     const outcome = adapter.parse(result.stdout);
-    // Text is returned only from a run that exited 0 by itself.
+    // A reply is returned only when everything a complete run shows was seen:
+    // the whole prompt went in, the CLI exited 0 by itself within its time and
+    // output limits, and its output is a complete success by its own shape.
     if (
       outcome.status !== "success" ||
+      !result.stdinDelivered ||
       result.exitCode !== 0 ||
-      result.timedOut
+      result.killedBy !== null ||
+      result.timedOut ||
+      result.overflowed
     ) {
-      const failure = classifyFailure(
+      throw classifyFailure(
         tool,
         result,
         outcome,
         timeoutMs,
         usageLimitPatterns
       );
-      throw failure;
     }
     const { promptTokens, completionTokens } = outcome.usage;
     return {
@@ -481,7 +507,7 @@ export async function callCli(
         totalTokens: promptTokens + completionTokens,
       },
       model: requestedModel,
-      finishReason: "stop",
+      finishReason: outcome.finishReason,
       ...optionalNumber("costUsd", outcome.costUsd),
     };
   } finally {

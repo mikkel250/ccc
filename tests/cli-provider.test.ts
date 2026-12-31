@@ -367,6 +367,62 @@ describe("cli provider prompt delivery", () => {
   });
 });
 
+describe("cli provider prompt delivery failures", () => {
+  // Far larger than a pipe buffer, so a CLI that never reads cannot receive it.
+  const LARGE_MESSAGES = [
+    { role: "user" as const, content: `PRIVATE_USER ${"p".repeat(4 << 20)}` },
+  ];
+
+  for (const [tool, model] of Object.entries(MODELS)) {
+    it(`rejects a ${tool} success printed by a run that closed stdin before the prompt arrived`, async () => {
+      setScenario("stdin_closed_early");
+      const error = await assertFailure(
+        callCli(LARGE_MESSAGES, SYSTEM, { model }),
+        "failed"
+      );
+      assert.match(error.message, /did not take the whole prompt/);
+      assert.equal(modelRun().stdin, "", "the fake never read the prompt");
+    });
+  }
+
+  it("delivers a prompt larger than a pipe buffer to a CLI that reads it", async () => {
+    // Claude, because Pi's stream repeats the prompt and would pass the output limit.
+    const reply = await callCli(LARGE_MESSAGES, SYSTEM, { model: MODELS.claude });
+    assert.equal(reply.content, "claude says hi");
+    assert.ok(modelRun().stdin.length > 4 << 20);
+  });
+});
+
+describe("cli provider output limit", () => {
+  beforeEach(() => {
+    process.env.CLI_MAX_OUTPUT_BYTES = "65536";
+    process.env.CLI_TIMEOUT_MS = "8000";
+    process.env.CLI_KILL_GRACE_MS = "200";
+  });
+
+  for (const scenario of ["oversized_success", "oversized_stderr"]) {
+    it(`rejects a run whose output passed CLI_MAX_OUTPUT_BYTES (${scenario})`, { timeout: 10_000 }, async () => {
+      setScenario(scenario);
+      const error = await assertFailure(run(MODELS.claude), "bad_output");
+      assert.match(error.message, /more than 65536 bytes of output/);
+    });
+  }
+
+  it("accepts the same output under a larger limit", async () => {
+    process.env.CLI_MAX_OUTPUT_BYTES = String(4 << 20);
+    setScenario("oversized_success");
+    assert.equal((await run(MODELS.claude)).content.length, 1 << 20);
+  });
+
+  it("kills a CLI that prints without end, well before the run timeout", { timeout: 10_000 }, async () => {
+    setScenario("flood_hang");
+    const startedAt = Date.now();
+    await assertFailure(run(MODELS.pi), "bad_output");
+    assert.ok(Date.now() - startedAt < 6_000, "not left to the timeout");
+    assert.equal(isAlive(modelRun().pid), false);
+  });
+});
+
 describe("cli provider isolation", () => {
   it("uses a fresh empty temp directory and removes it", async () => {
     await run(MODELS.claude);
@@ -719,7 +775,11 @@ describe("cli provider errors", () => {
 
     it(`classifies a ${tool} structured failure without repeating its text`, async () => {
       setScenario("failed");
-      const error = await assertFailure(run(model), "failed");
+      // Pi's JSON mode exits 0 when the model call failed; the others exit 1.
+      const error = await assertFailure(
+        run(model),
+        tool === "pi" ? "bad_output" : "failed"
+      );
       assert.equal(isCliUsageLimitError(error), false);
     });
 
@@ -765,8 +825,10 @@ describe("cli provider errors", () => {
     ["malformed_line", "bad_output"],
     ["no_completion", "bad_output"],
     ["will_retry", "bad_output"],
-    ["aborted_settled", "failed"],
-    ["success_then_error", "failed"],
+    ["aborted_settled", "bad_output"],
+    ["success_then_error", "bad_output"],
+    ["settled_missing", "bad_output"],
+    ["error_then_stale_turn_end", "bad_output"],
   ] as const) {
     it(`never returns an earlier pi message when the stream is ${scenario}`, async () => {
       setScenario(scenario);
@@ -792,11 +854,23 @@ describe("cli provider errors", () => {
     await assertFailure(run(MODELS.claude), "auth");
   });
 
-  it("classifies an empty reply and a truncated reply as bad_output", async () => {
+  it("classifies an empty reply as bad_output", async () => {
     setScenario("empty");
     await assertFailure(run(MODELS.claude), "bad_output");
+  });
+
+  it("reports finishReason length when claude stopped at the token limit", async () => {
+    setScenario("max_tokens");
+    const reply = await run(MODELS.claude);
+    assert.equal(reply.finishReason, "length");
+    assert.equal(reply.content, "partial");
+  });
+
+  it("reports finishReason length when pi stopped at the token limit", async () => {
     setScenario("length");
-    await assertFailure(run(MODELS.pi), "bad_output");
+    const reply = await run(MODELS.pi);
+    assert.equal(reply.finishReason, "length");
+    assert.equal(reply.content, "pi says hi");
   });
 
   it("does not read a usage limit out of an echoed prompt", async () => {

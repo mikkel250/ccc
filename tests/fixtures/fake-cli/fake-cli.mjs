@@ -151,6 +151,17 @@ function claude() {
       );
     case "empty":
       return finish(reply({ is_error: false, result: "" }));
+    case "max_tokens":
+      return finish(
+        reply({ is_error: false, result: "partial", stop_reason: "max_tokens" })
+      );
+    case "oversized_success":
+      // A well-formed success that is far larger than any test's output cap.
+      return finish(reply({ is_error: false, result: "x".repeat(1 << 20) }));
+    case "oversized_stderr":
+      return finish(reply({ is_error: false, result: "claude says hi" }), {
+        stderr: "e".repeat(1 << 20),
+      });
     case "result_not_string":
       return finish(reply({ is_error: false, result: { text: "claude says hi" } }));
     default:
@@ -273,6 +284,16 @@ function pi(prompt) {
       );
     case "will_retry":
       return finish(jsonl([session, ...agentRun([assistant({})], true)]));
+    case "settled_missing":
+      // The aborted_settled stream cut off right after agent_end.
+      return finish(jsonl([session, ...agentRun([assistant({})])]));
+    case "error_then_stale_turn_end": {
+      // The final message failed, but the turn_end after it repeats a good one.
+      const events = stream([failure(said("PRIVATE_OUTPUT broke"))]);
+      const turnEnd = events.findLastIndex((event) => event.type === "turn_end");
+      events[turnEnd] = { ...events[turnEnd], message: assistant({}) };
+      return finish(jsonl(events));
+    }
     case "aborted_settled":
       return finish(
         jsonl([session, ...agentRun([assistant({})]), settled(true)])
@@ -309,6 +330,7 @@ function cursor() {
       return finish(
         JSON.stringify({
           type: "result",
+          subtype: "success",
           is_error: false,
           result:
             scenario === "result_not_string"
@@ -367,6 +389,17 @@ function run(prompt) {
       setInterval(() => {}, 1000);
       return undefined;
     }
+    case "flood_hang": {
+      // Prints without end and never exits by itself.
+      record({ ready: true });
+      const chunk = "x".repeat(1 << 16);
+      const pump = () => {
+        while (process.stdout.write(chunk));
+        process.stdout.once("drain", pump);
+      };
+      pump();
+      return undefined;
+    }
     case "bad_json":
       return finish(said("PRIVATE_OUTPUT {not json"));
     case "flag_error":
@@ -385,10 +418,7 @@ function run(prompt) {
   }
 }
 
-const chunks = [];
-process.stdin.on("data", (chunk) => chunks.push(chunk));
-process.stdin.on("end", () => {
-  const prompt = Buffer.concat(chunks).toString("utf8");
+function recordInvocation(prompt) {
   record({
     argv,
     // The launcher's own two variables are not part of what the provider passed.
@@ -400,5 +430,19 @@ process.stdin.on("end", () => {
     bin: process.env.FAKE_CLI_BIN,
     home: process.env.HOME,
   });
-  run(prompt);
-});
+}
+
+if (scenario === "stdin_closed_early" && !isAuthCheck) {
+  // Closes stdin without reading the prompt, then reports success anyway.
+  process.stdin.destroy();
+  recordInvocation("");
+  ({ claude, pi, cursor })[tool]("");
+} else {
+  const chunks = [];
+  process.stdin.on("data", (chunk) => chunks.push(chunk));
+  process.stdin.on("end", () => {
+    const prompt = Buffer.concat(chunks).toString("utf8");
+    recordInvocation(prompt);
+    run(prompt);
+  });
+}

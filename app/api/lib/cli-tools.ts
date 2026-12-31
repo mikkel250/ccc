@@ -13,13 +13,25 @@ export interface CliUsage {
 }
 
 /**
- * What a tool's stdout says happened. `success` needs the whole output to parse
- * and the tool's own success marker; `unparsed` covers malformed, truncated and
- * unfinished output. `errorText` is for classification only.
+ * What a tool's stdout says happened.
+ *
+ * - `success`: the output is complete by the tool's own documented shape.
+ *   Anything short of that is one of the other two.
+ * - `rejected`: stdout is the tool's JSON, but not a complete success.
+ *   `errorMessage` is the tool's own error field ("" when it reported none)
+ *   and `apiStatus` the HTTP status it reported. Neither holds reply text.
+ * - `unparsed`: stdout is not the tool's JSON at all.
  */
 export type CliOutcome =
-  | { status: "success"; content: string; usage: CliUsage; costUsd?: number }
-  | { status: "error"; errorText: string; apiStatus?: number }
+  | {
+      status: "success";
+      content: string;
+      /** `length` when the reply was cut off at the model's token limit. */
+      finishReason: "stop" | "length";
+      usage: CliUsage;
+      costUsd?: number;
+    }
+  | { status: "rejected"; errorMessage: string; apiStatus?: number }
   | { status: "unparsed" };
 
 /** The part of a finished login-check process that decides the login kind. */
@@ -57,16 +69,18 @@ function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
 }
 
 /**
- * Split a JSONL stream. `malformed` is set when any line is not a JSON object,
- * which is how a cut-off record shows up.
+ * Split a JSONL stream on LF. Returns undefined when any line is not a JSON
+ * object, which is how a cut-off record shows up, or when there is no record.
  */
-function parseJsonLines(raw: string): {
-  records: Record<string, unknown>[];
-  malformed: boolean;
-} {
-  const lines = raw.split("\n").filter((line) => line.trim() !== "");
+function parseJsonLines(raw: string): Record<string, unknown>[] | undefined {
+  const lines = raw
+    .split("\n")
+    .map((line) => line.replace(/\r$/, ""))
+    .filter((line) => line.trim() !== "");
   const records = lines.map(parseJsonRecord).filter(isRecord);
-  return { records, malformed: records.length !== lines.length };
+  return records.length > 0 && records.length === lines.length
+    ? records
+    : undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -90,38 +104,84 @@ export function optionalNumber<K extends string>(
   >;
 }
 
+const UNPARSED: CliOutcome = { status: "unparsed" };
+
+function rejected(errorMessage = "", apiStatus?: unknown): CliOutcome {
+  return {
+    status: "rejected",
+    errorMessage,
+    ...optionalNumber("apiStatus", apiStatus),
+  };
+}
+
+/** The last step of every parser: a reply must be a non-empty string. */
 function success(
   content: unknown,
+  finishReason: "stop" | "length",
   usage: CliUsage,
   costUsd?: unknown
 ): CliOutcome {
-  if (typeof content !== "string" || content.length === 0) {
-    return { status: "unparsed" };
-  }
+  if (typeof content !== "string" || content.length === 0) return rejected();
   return {
     status: "success",
     content,
+    finishReason,
     usage,
     ...optionalNumber("costUsd", costUsd),
   };
 }
 
+/**
+ * The `{"type":"result","subtype":"success","is_error":false}` envelope Claude
+ * Code and Cursor both print. Returns the rejection when `body` is not one.
+ */
+function rejectUnlessSuccessResult(
+  body: Record<string, unknown>
+): CliOutcome | undefined {
+  if (body.is_error === true) {
+    // Only here is `result` the tool's error text rather than a reply.
+    return rejected(asString(body.result), body.api_error_status);
+  }
+  if (
+    body.type !== "result" ||
+    body.subtype !== "success" ||
+    body.is_error !== false
+  ) {
+    return rejected("", body.api_error_status);
+  }
+  return undefined;
+}
+
+/** Claude stop reasons that mean the reply is whole. */
+const CLAUDE_COMPLETE_STOP_REASONS = new Set(["end_turn", "stop_sequence"]);
+const CLAUDE_TOKEN_LIMIT_STOP_REASON = "max_tokens";
+
+/**
+ * Claude Code prints one JSON object. A reply counts only when it is a
+ * successful result; `stop_reason`, when the CLI reports one, must say the
+ * model finished or ran into its token limit.
+ */
 function parseClaudeOutput(stdout: string): CliOutcome {
   const body = parseJsonRecord(stdout);
-  if (!body || typeof body.is_error !== "boolean") {
-    return { status: "unparsed" };
+  if (!body) return UNPARSED;
+  const rejection = rejectUnlessSuccessResult(body);
+  if (rejection) return rejection;
+
+  const stopReason: unknown = body.stop_reason;
+  let finishReason: "stop" | "length" = "stop";
+  if (stopReason === CLAUDE_TOKEN_LIMIT_STOP_REASON) finishReason = "length";
+  else if (
+    // Absent or null means the CLI did not report one.
+    stopReason != null &&
+    !(typeof stopReason === "string" && CLAUDE_COMPLETE_STOP_REASONS.has(stopReason))
+  ) {
+    return rejected();
   }
-  // A failed call can still say `subtype: "success"`, so only is_error counts.
-  if (body.is_error) {
-    return {
-      status: "error",
-      errorText: `${asString(body.result)} ${asString(body.subtype)}`,
-      ...optionalNumber("apiStatus", body.api_error_status),
-    };
-  }
+
   const usage = asRecord(body.usage);
   return success(
     body.result,
+    finishReason,
     {
       promptTokens:
         asCount(usage.input_tokens) +
@@ -148,69 +208,84 @@ function isPiWorkEvent(event: Record<string, unknown>): boolean {
   return PI_WORK_EVENT_TYPES.has(asString(event.type));
 }
 
-/** Error text Pi reports in an event, wherever that event type keeps it. */
-function piReportedErrors(event: Record<string, unknown>): string[] {
-  return [
-    asRecord(event.message).errorMessage,
-    event.errorMessage,
-    event.finalError,
-  ]
-    .map(asString)
-    .filter(Boolean);
+function isPiAssistantMessageEnd(event: Record<string, unknown>): boolean {
+  return (
+    event.type === "message_end" && asRecord(event.message).role === "assistant"
+  );
 }
 
-/**
- * Pi's JSON mode exits 0 even when the model call failed, and an earlier
- * assistant message may precede the real answer. The answer is therefore read
- * only from the `turn_end` that directly precedes the closing `agent_end`.
- */
-function parsePiOutput(stdout: string): CliOutcome {
-  const { records: events, malformed } = parseJsonLines(stdout);
-  const errorText = events.flatMap(piReportedErrors).join(" ");
-  const unfinished: CliOutcome = errorText
-    ? { status: "error", errorText }
-    : { status: "unparsed" };
-
-  const runEnd = events.findLastIndex((event) => event.type === "agent_end");
-  if (malformed || runEnd === -1) return unfinished;
-  if (
-    events[runEnd]!.willRetry === true ||
-    events.slice(runEnd + 1).some(isPiWorkEvent)
-  ) {
-    return unfinished;
-  }
-  if (
-    events.some(
-      (event) => event.type === "agent_settled" && event.aborted === true
-    )
-  ) {
-    return { status: "error", errorText };
-  }
-  const turnEnd = events
-    .slice(0, runEnd)
-    .findLastIndex((event) => event.type === "turn_end");
-  if (
-    turnEnd === -1 ||
-    events.slice(turnEnd + 1, runEnd).some(isPiWorkEvent)
-  ) {
-    return unfinished;
-  }
-
-  const message = asRecord(events[turnEnd]!.message);
-  if (message.role !== "assistant") return unfinished;
-  if (message.stopReason === "error" || message.stopReason === "aborted") {
-    return { status: "error", errorText };
-  }
-  if (message.stopReason !== "stop") return { status: "unparsed" };
+function piMessageText(message: Record<string, unknown>): string {
   const parts = Array.isArray(message.content) ? message.content : [];
-  const content = parts
+  return parts
     .map(asRecord)
     .filter((part) => part.type === "text")
     .map((part) => asString(part.text))
     .join("");
-  const usage = asRecord(message.usage);
+}
+
+/**
+ * Pi's `--mode json` stream (pi 1.12 docs/json.md and message-types.md). JSON
+ * mode exits 0 even when the model call failed, so the stream alone decides.
+ * A reply counts only when every one of these holds:
+ *
+ * - every line is a JSON object;
+ * - the last record is `agent_settled` with `aborted: false`;
+ * - the last `agent_end` before it has `willRetry: false` and no work follows;
+ * - the last assistant `message_end`, the authoritative final message, has
+ *   stop reason `stop` (or `length`, reported as such);
+ * - the last `turn_end` comes after that message and carries the same text.
+ *
+ * The answer is never taken from an earlier turn or message.
+ */
+function parsePiOutput(stdout: string): CliOutcome {
+  const events = parseJsonLines(stdout);
+  if (!events) return UNPARSED;
+
+  const finalMessage = asRecord(
+    events.findLast(isPiAssistantMessageEnd)?.message
+  );
+  const retryEnd = events.findLast((event) => event.type === "auto_retry_end");
+  // Pi's own error fields only: the stream also echoes the prompt.
+  const reject = (): CliOutcome =>
+    rejected(
+      [finalMessage.errorMessage, retryEnd?.finalError]
+        .map(asString)
+        .filter(Boolean)
+        .join(" ")
+    );
+
+  const settled = events.at(-1)!;
+  if (settled.type !== "agent_settled" || settled.aborted !== false) {
+    return reject();
+  }
+  const runEnd = events.findLastIndex((event) => event.type === "agent_end");
+  if (
+    runEnd === -1 ||
+    events[runEnd]!.willRetry !== false ||
+    events.slice(runEnd + 1).some(isPiWorkEvent)
+  ) {
+    return reject();
+  }
+  const messageEnd = events.findLastIndex(isPiAssistantMessageEnd);
+  const turnEnd = events.findLastIndex((event) => event.type === "turn_end");
+  if (messageEnd === -1 || !(messageEnd < turnEnd && turnEnd < runEnd)) {
+    return reject();
+  }
+  const turnMessage = asRecord(events[turnEnd]!.message);
+  const content = piMessageText(finalMessage);
+  if (
+    turnMessage.role !== "assistant" ||
+    piMessageText(turnMessage) !== content
+  ) {
+    return reject();
+  }
+  const { stopReason } = finalMessage;
+  if (stopReason !== "stop" && stopReason !== "length") return reject();
+
+  const usage = asRecord(finalMessage.usage);
   return success(
     content,
+    stopReason,
     {
       promptTokens:
         asCount(usage.input) +
@@ -223,18 +298,15 @@ function parsePiOutput(stdout: string): CliOutcome {
   );
 }
 
+/** Cursor prints one JSON object: a successful result, or `{"type":"error"}`. */
 function parseCursorOutput(stdout: string): CliOutcome {
   const body = parseJsonRecord(stdout);
-  if (!body) return { status: "unparsed" };
-  if (body.type === "error") {
-    return { status: "error", errorText: asString(body.message) };
-  }
-  if (typeof body.is_error !== "boolean") return { status: "unparsed" };
-  if (body.is_error) {
-    return { status: "error", errorText: asString(body.result) };
-  }
+  if (!body) return UNPARSED;
+  if (body.type === "error") return rejected(asString(body.message));
+  const rejection = rejectUnlessSuccessResult(body);
+  if (rejection) return rejection;
   const usage = asRecord(body.usage);
-  return success(body.result, {
+  return success(body.result, "stop", {
     promptTokens: asCount(usage.input_tokens),
     completionTokens: asCount(usage.output_tokens),
   });

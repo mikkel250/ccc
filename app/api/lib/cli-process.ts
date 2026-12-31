@@ -8,13 +8,21 @@ import { access, stat } from "node:fs/promises";
 import path from "node:path";
 
 export interface CliProcessResult {
+  /** Empty when `overflowed`: output past the limit is dropped, not kept. */
   stdout: string;
   stderr: string;
+  /** Bytes received on each stream, counted up to the limit. */
+  stdoutBytes: number;
+  stderrBytes: number;
   exitCode: number | null;
   /** Signal that ended the process, when it did not exit by itself. */
   killedBy: NodeJS.Signals | null;
   timedOut: boolean;
   aborted: boolean;
+  /** stdout and stderr together passed `maxOutputBytes`; the run was killed. */
+  overflowed: boolean;
+  /** All of `stdin` was written and the pipe closed without an error. */
+  stdinDelivered: boolean;
   spawnError?: NodeJS.ErrnoException;
 }
 
@@ -27,6 +35,8 @@ export interface CliProcessInput {
   timeoutMs: number;
   /** Wait between SIGTERM and SIGKILL. */
   killGraceMs: number;
+  /** Most bytes of stdout and stderr, together, a run may print. */
+  maxOutputBytes: number;
   signal: AbortSignal | undefined;
 }
 
@@ -34,24 +44,29 @@ export interface CliProcessInput {
 const HAS_PROCESS_GROUPS = process.platform !== "win32";
 
 /**
- * Spawn without a shell and collect output. On POSIX the CLI leads its own
- * process group, so timeout or abort reaches everything it started: SIGTERM to
- * the group, then SIGKILL after the grace period.
+ * Spawn without a shell and collect output. The promise settles only once the
+ * process has gone. On POSIX the CLI leads its own process group, so timeout,
+ * abort or too much output reaches everything it started: SIGTERM to the
+ * group, then SIGKILL after the grace period.
  */
 export function runCliProcess(
   input: CliProcessInput
 ): Promise<CliProcessResult> {
   return new Promise((resolve) => {
+    const notRun = {
+      stdout: "",
+      stderr: "",
+      stdoutBytes: 0,
+      stderrBytes: 0,
+      exitCode: null,
+      killedBy: null,
+      timedOut: false,
+      overflowed: false,
+      stdinDelivered: false,
+    };
     // An already-aborted signal never fires its listener, so check it here.
     if (input.signal?.aborted) {
-      resolve({
-        stdout: "",
-        stderr: "",
-        exitCode: null,
-        killedBy: null,
-        timedOut: false,
-        aborted: true,
-      });
+      resolve({ ...notRun, aborted: true });
       return;
     }
     const child = spawn(input.bin, input.args, {
@@ -63,8 +78,13 @@ export function runCliProcess(
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
     let aborted = false;
+    let overflowed = false;
+    let stdinFinished = false;
+    let stdinFailed = false;
     let terminating = false;
     let killTimer: NodeJS.Timeout | undefined;
 
@@ -116,22 +136,54 @@ export function runCliProcess(
       resolve({
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: Buffer.concat(stderr).toString("utf8"),
+        stdoutBytes,
+        stderrBytes,
         exitCode,
         killedBy,
         timedOut,
         aborted,
+        overflowed,
+        stdinDelivered: stdinFinished && !stdinFailed,
         spawnError,
       });
     };
 
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    /**
+     * Keep a chunk unless the run has printed too much. Past the limit the
+     * run is killed and what was kept is dropped, so memory stays bounded and
+     * no oversized string is ever built.
+     */
+    const keep = (chunks: Buffer[], chunk: Buffer): void => {
+      if (overflowed) return;
+      if (stdoutBytes + stderrBytes > input.maxOutputBytes) {
+        overflowed = true;
+        stdout.length = 0;
+        stderr.length = 0;
+        terminate();
+        return;
+      }
+      chunks.push(chunk);
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (!overflowed) stdoutBytes += chunk.length;
+      keep(stdout, chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (!overflowed) stderrBytes += chunk.length;
+      keep(stderr, chunk);
+    });
     child.on("error", (error: NodeJS.ErrnoException) =>
       finish(null, null, error)
     );
     child.on("close", (exitCode, killedBy) => finish(exitCode, killedBy));
-    // A CLI that exits without reading stdin must not crash this process.
-    child.stdin.on("error", () => {});
+    // A CLI that stops reading stdin (EPIPE) must not crash this process, but
+    // whatever it then prints was not produced from the whole prompt.
+    child.stdin.on("error", () => {
+      stdinFailed = true;
+    });
+    child.stdin.on("finish", () => {
+      stdinFinished = true;
+    });
     child.stdin.end(input.stdin);
   });
 }
