@@ -9,7 +9,6 @@
  * The direct Codex CLI is refused: `codex exec --sandbox read-only` still lets
  * the model read files. OpenAI models run through Pi (`cli/pi/openai-codex/...`).
  */
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,10 +17,23 @@ import {
   getEnvString,
   type ReasoningEffort,
 } from "../../../lib/env";
+import {
+  runCliProcess,
+  type CliProcessInput,
+  type CliProcessResult,
+} from "./cli-process";
+import {
+  CLI_TOOLS,
+  isCliTool,
+  optionalNumber,
+  type CliOutcome,
+  type CliTool,
+  type CliToolAdapter,
+} from "./cli-tools";
 import { isProductionLikeDeploy } from "./tailor-auth";
 import type { ChatMessage, ChatOptions, ChatResponse } from "./llm";
 
-export type CliTool = "claude" | "pi" | "cursor";
+export type { CliTool } from "./cli-tools";
 
 export type CliErrorKind =
   | "usage_limit"
@@ -92,331 +104,8 @@ export function getCliCallDeadlineMs(): number {
   );
 }
 
-interface CliUsage {
-  promptTokens: number;
-  completionTokens: number;
-  cachedPromptTokens?: number;
-}
-
-/**
- * What a tool's stdout says happened. `success` needs the whole output to parse
- * and the tool's own success marker; `unparsed` covers malformed, truncated and
- * unfinished output. `errorText` is for classification only.
- */
-type CliOutcome =
-  | { status: "success"; content: string; usage: CliUsage; costUsd?: number }
-  | { status: "error"; errorText: string; apiStatus?: number }
-  | { status: "unparsed" };
-
-interface ProcessResult {
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-  /** Signal that ended the process, when it did not exit by itself. */
-  killedBy: NodeJS.Signals | null;
-  timedOut: boolean;
-  aborted: boolean;
-  spawnError?: NodeJS.ErrnoException;
-}
-
-interface CliToolAdapter {
-  binEnv: string;
-  defaultBin: string;
-  args(
-    model: string,
-    effort: ReasoningEffort | undefined,
-    fixedSystemPrompt: string
-  ): string[];
-  parse(stdout: string): CliOutcome;
-  login?: {
-    args: string[];
-    isSubscription(result: ProcessResult): boolean;
-  };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(raw);
-    return isRecord(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Split a JSONL stream. `malformed` is set when any line is not a JSON object,
- * which is how a cut-off record shows up.
- */
-function parseJsonLines(raw: string): {
-  records: Record<string, unknown>[];
-  malformed: boolean;
-} {
-  const lines = raw.split("\n").filter((line) => line.trim() !== "");
-  const records = lines.map(parseJsonRecord).filter(isRecord);
-  return { records, malformed: records.length !== lines.length };
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return isRecord(value) ? value : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function asCount(value: unknown): number {
-  return typeof value === "number" ? value : 0;
-}
-
-function optionalNumber<K extends string>(
-  key: K,
-  value: unknown
-): Partial<Record<K, number>> {
-  return (typeof value === "number" ? { [key]: value } : {}) as Partial<
-    Record<K, number>
-  >;
-}
-
-function success(
-  content: unknown,
-  usage: CliUsage,
-  costUsd?: unknown
-): CliOutcome {
-  if (typeof content !== "string" || content.length === 0) {
-    return { status: "unparsed" };
-  }
-  return {
-    status: "success",
-    content,
-    usage,
-    ...optionalNumber("costUsd", costUsd),
-  };
-}
-
-function parseClaudeOutput(stdout: string): CliOutcome {
-  const body = parseJsonRecord(stdout);
-  if (!body || typeof body.is_error !== "boolean") {
-    return { status: "unparsed" };
-  }
-  // A failed call can still say `subtype: "success"`, so only is_error counts.
-  if (body.is_error) {
-    return {
-      status: "error",
-      errorText: `${asString(body.result)} ${asString(body.subtype)}`,
-      ...optionalNumber("apiStatus", body.api_error_status),
-    };
-  }
-  const usage = asRecord(body.usage);
-  return success(
-    body.result,
-    {
-      promptTokens:
-        asCount(usage.input_tokens) +
-        asCount(usage.cache_read_input_tokens) +
-        asCount(usage.cache_creation_input_tokens),
-      completionTokens: asCount(usage.output_tokens),
-      ...optionalNumber("cachedPromptTokens", usage.cache_read_input_tokens),
-    },
-    body.total_cost_usd
-  );
-}
-
-/** Pi events that mean a run is still producing output. */
-const PI_WORK_EVENT_TYPES = new Set([
-  "agent_start",
-  "turn_start",
-  "message_start",
-  "message_update",
-  "message_end",
-  "turn_end",
-]);
-
-function isPiWorkEvent(event: Record<string, unknown>): boolean {
-  return PI_WORK_EVENT_TYPES.has(asString(event.type));
-}
-
-/** Error text Pi reports in an event, wherever that event type keeps it. */
-function piReportedErrors(event: Record<string, unknown>): string[] {
-  return [
-    asRecord(event.message).errorMessage,
-    event.errorMessage,
-    event.finalError,
-  ]
-    .map(asString)
-    .filter(Boolean);
-}
-
-/**
- * Pi's JSON mode exits 0 even when the model call failed, and an earlier
- * assistant message may precede the real answer. The answer is therefore read
- * only from the `turn_end` that directly precedes the closing `agent_end`.
- */
-function parsePiOutput(stdout: string): CliOutcome {
-  const { records: events, malformed } = parseJsonLines(stdout);
-  const errorText = events.flatMap(piReportedErrors).join(" ");
-  const unfinished: CliOutcome = errorText
-    ? { status: "error", errorText }
-    : { status: "unparsed" };
-
-  const runEnd = events.findLastIndex((event) => event.type === "agent_end");
-  if (malformed || runEnd === -1) return unfinished;
-  if (
-    events[runEnd]!.willRetry === true ||
-    events.slice(runEnd + 1).some(isPiWorkEvent)
-  ) {
-    return unfinished;
-  }
-  if (
-    events.some(
-      (event) => event.type === "agent_settled" && event.aborted === true
-    )
-  ) {
-    return { status: "error", errorText };
-  }
-  const turnEnd = events
-    .slice(0, runEnd)
-    .findLastIndex((event) => event.type === "turn_end");
-  if (
-    turnEnd === -1 ||
-    events.slice(turnEnd + 1, runEnd).some(isPiWorkEvent)
-  ) {
-    return unfinished;
-  }
-
-  const message = asRecord(events[turnEnd]!.message);
-  if (message.role !== "assistant") return unfinished;
-  if (message.stopReason === "error" || message.stopReason === "aborted") {
-    return { status: "error", errorText };
-  }
-  if (message.stopReason !== "stop") return { status: "unparsed" };
-  const parts = Array.isArray(message.content) ? message.content : [];
-  const content = parts
-    .map(asRecord)
-    .filter((part) => part.type === "text")
-    .map((part) => asString(part.text))
-    .join("");
-  const usage = asRecord(message.usage);
-  return success(
-    content,
-    {
-      promptTokens:
-        asCount(usage.input) +
-        asCount(usage.cacheRead) +
-        asCount(usage.cacheWrite),
-      completionTokens: asCount(usage.output),
-      ...optionalNumber("cachedPromptTokens", usage.cacheRead),
-    },
-    asRecord(usage.cost).total
-  );
-}
-
-function parseCursorOutput(stdout: string): CliOutcome {
-  const body = parseJsonRecord(stdout);
-  if (!body) return { status: "unparsed" };
-  if (body.type === "error") {
-    return { status: "error", errorText: asString(body.message) };
-  }
-  if (typeof body.is_error !== "boolean") return { status: "unparsed" };
-  if (body.is_error) {
-    return { status: "error", errorText: asString(body.result) };
-  }
-  const usage = asRecord(body.usage);
-  return success(body.result, {
-    promptTokens: asCount(usage.input_tokens),
-    completionTokens: asCount(usage.output_tokens),
-  });
-}
-
-const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {
-  claude: {
-    binEnv: "CLI_CLAUDE_BIN",
-    defaultBin: "claude",
-    args: (model, effort, fixedSystemPrompt) => [
-      "-p",
-      "--output-format",
-      "json",
-      "--model",
-      model,
-      "--tools",
-      "",
-      "--strict-mcp-config",
-      "--disable-slash-commands",
-      "--no-session-persistence",
-      "--setting-sources",
-      "",
-      "--system-prompt",
-      fixedSystemPrompt,
-      ...(effort ? ["--effort", effort] : []),
-    ],
-    parse: parseClaudeOutput,
-    login: {
-      args: ["auth", "status"],
-      isSubscription: (result) => {
-        const status = parseJsonRecord(result.stdout);
-        return (
-          result.exitCode === 0 &&
-          status?.loggedIn === true &&
-          status.authMethod === "claude.ai"
-        );
-      },
-    },
-  },
-  pi: {
-    binEnv: "CLI_PI_BIN",
-    defaultBin: "pi",
-    args: (model, effort, fixedSystemPrompt) => [
-      "-p",
-      "--no-tools",
-      "--no-extensions",
-      "--no-skills",
-      "--no-prompt-templates",
-      "--no-context-files",
-      "--no-mcp",
-      "--no-session",
-      "--mode",
-      "json",
-      "--model",
-      model,
-      // Pi spells "no reasoning" as `off`.
-      ...(effort ? ["--thinking", effort === "none" ? "off" : effort] : []),
-      "--system-prompt",
-      fixedSystemPrompt,
-    ],
-    parse: parsePiOutput,
-  },
-  cursor: {
-    binEnv: "CLI_CURSOR_BIN",
-    defaultBin: "agent",
-    // Cursor has no effort flag; the model name carries it.
-    args: (model, _effort, fixedSystemPrompt) => [
-      "-p",
-      "--output-format",
-      "json",
-      "--model",
-      model,
-      "--tools",
-      "",
-      "--disable-web-search",
-      "--no-memory",
-      "--no-subagents",
-      "--no-plan",
-      "--system-prompt-override",
-      fixedSystemPrompt,
-    ],
-    parse: parseCursorOutput,
-  },
-};
-
 /** Named so the refusal can point at the supported route instead of "unknown tool". */
 const UNSUPPORTED_CODEX_TOOL = "codex";
-
-function isCliTool(value: string): value is CliTool {
-  return Object.prototype.hasOwnProperty.call(CLI_TOOLS, value);
-}
 
 /**
  * Model names and effort values come from configuration and become argv, so
@@ -506,126 +195,12 @@ function buildCliEnv(): NodeJS.ProcessEnv {
   return env as NodeJS.ProcessEnv;
 }
 
-interface RunProcessInput {
-  bin: string;
-  args: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  stdin: string;
-  timeoutMs: number;
-  signal: AbortSignal | undefined;
-}
-
-/** Process groups exist on POSIX only; elsewhere only the CLI itself is signalled. */
-const HAS_PROCESS_GROUPS = process.platform !== "win32";
-
-/**
- * Spawn without a shell and collect output. On POSIX the CLI leads its own
- * process group, so timeout or abort reaches everything it started: SIGTERM to
- * the group, then SIGKILL after the grace period.
- */
-function runProcess(input: RunProcessInput): Promise<ProcessResult> {
-  return new Promise((resolve) => {
-    // An already-aborted signal never fires its listener, so check it here.
-    if (input.signal?.aborted) {
-      resolve({
-        stdout: "",
-        stderr: "",
-        exitCode: null,
-        killedBy: null,
-        timedOut: false,
-        aborted: true,
-      });
-      return;
-    }
-    const child = spawn(input.bin, input.args, {
-      cwd: input.cwd,
-      env: input.env,
-      shell: false,
-      stdio: ["pipe", "pipe", "pipe"],
-      detached: HAS_PROCESS_GROUPS,
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let timedOut = false;
-    let aborted = false;
-    let terminating = false;
-    let killTimer: NodeJS.Timeout | undefined;
-
-    const signalProcessTree = (signal: NodeJS.Signals): void => {
-      // No pid means the spawn itself failed.
-      if (child.pid === undefined) return;
-      if (!HAS_PROCESS_GROUPS) {
-        child.kill(signal);
-        return;
-      }
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        // The group is already gone (or holds only an unreaped process).
-        child.kill(signal);
-      }
-    };
-    const terminate = (): void => {
-      if (terminating) return;
-      terminating = true;
-      signalProcessTree("SIGTERM");
-      killTimer = setTimeout(() => {
-        signalProcessTree("SIGKILL");
-        // A process that left the group can still hold the pipes open.
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, getCliKillGraceMs());
-    };
-    const onAbort = (): void => {
-      aborted = true;
-      terminate();
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminate();
-    }, input.timeoutMs);
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-
-    const finish = (
-      exitCode: number | null,
-      killedBy: NodeJS.Signals | null,
-      spawnError?: NodeJS.ErrnoException
-    ): void => {
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      input.signal?.removeEventListener("abort", onAbort);
-      // The CLI has gone; anything of its group that ignored SIGTERM goes now.
-      if (terminating) signalProcessTree("SIGKILL");
-      resolve({
-        stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
-        exitCode,
-        killedBy,
-        timedOut,
-        aborted,
-        spawnError,
-      });
-    };
-
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-    child.on("error", (error: NodeJS.ErrnoException) =>
-      finish(null, null, error)
-    );
-    child.on("close", (exitCode, killedBy) => finish(exitCode, killedBy));
-    // A CLI that exits without reading stdin must not crash this process.
-    child.stdin.on("error", () => {});
-    child.stdin.end(input.stdin);
-  });
-}
-
 function abortError(): DOMException {
   return new DOMException("The operation was aborted", "AbortError");
 }
 
 /** Throw when the process never started or the caller cancelled it. */
-function assertProcessStarted(tool: CliTool, result: ProcessResult): void {
+function assertProcessStarted(tool: CliTool, result: CliProcessResult): void {
   if (result.spawnError) {
     if (result.spawnError.code === "ENOENT") {
       throw new CliProviderError(
@@ -681,7 +256,7 @@ const CLI_FLAG_ERROR_LINE =
   /^(error: option |(error: )?(unknown|unrecognized|unexpected|invalid) (option|argument|flag)\b)/im;
 
 /** Facts about a finished process that are safe in a message or a log line. */
-function describeProcess(result: ProcessResult): string {
+function describeProcess(result: CliProcessResult): string {
   const bytes = (text: string): number => Buffer.byteLength(text, "utf8");
   const ending = result.killedBy
     ? `signal ${result.killedBy}`
@@ -696,7 +271,7 @@ function describeProcess(result: ProcessResult): string {
  */
 function classifyFailure(
   tool: CliTool,
-  result: ProcessResult,
+  result: CliProcessResult,
   outcome: CliOutcome,
   timeoutMs: number,
   usageLimitPatterns: RegExp[]
@@ -780,7 +355,10 @@ function loginCheckKey(tool: CliTool, bin: string): string {
   return `${tool}:${bin}`;
 }
 
-type LoginProcessInput = Pick<RunProcessInput, "cwd" | "env" | "signal">;
+type LoginProcessInput = Pick<
+  CliProcessInput,
+  "cwd" | "env" | "signal" | "killGraceMs"
+>;
 
 async function runLoginCheck(
   tool: CliTool,
@@ -789,7 +367,7 @@ async function runLoginCheck(
   processInput: LoginProcessInput
 ): Promise<void> {
   const timeoutMs = getCliAuthCheckTimeoutMs();
-  const result = await runProcess({
+  const result = await runCliProcess({
     ...processInput,
     bin,
     args: login.args,
@@ -902,13 +480,18 @@ export async function callCli(
   try {
     // The caller may have aborted while the directory was being made.
     if (signal?.aborted) throw abortError();
-    const processInput = { cwd, env: buildCliEnv(), signal };
+    const processInput = {
+      cwd,
+      env: buildCliEnv(),
+      signal,
+      killGraceMs: getCliKillGraceMs(),
+    };
     await assertSubscriptionLogin(tool, bin, processInput);
     // The caller may have aborted while the login check was finishing.
     if (signal?.aborted) throw abortError();
 
     const timeoutMs = getCliTimeoutMs();
-    const result = await runProcess({
+    const result = await runCliProcess({
       ...processInput,
       bin,
       args: adapter.args(model, reasoningEffort, fixedSystemPrompt),
