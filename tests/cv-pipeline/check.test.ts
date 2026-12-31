@@ -1,9 +1,10 @@
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkDraft, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
+import { checkDraft, printableStrings, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
-import { loadPack } from "../../app/api/lib/cv-pipeline/pack";
+import { loadPack, packFromSources } from "../../app/api/lib/cv-pipeline/pack";
 import type { Draft, DraftLine, Issue, IssueCode, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
 
 const JOB = [
@@ -132,13 +133,29 @@ function draftWith(name: LineName, text: string, factIds: string[]): Draft {
   return draft;
 }
 
-function check(draft: Draft, overrides: Partial<CheckContext> = {}, planOverrides: Partial<Plan> = {}): Issue[] {
-  return checkDraft(draft, { ...plan, ...planOverrides }, pack, { ...ctx, ...overrides });
+function check(
+  draft: Draft, overrides: Partial<CheckContext> = {}, planOverrides: Partial<Plan> = {}, usePack: Pack = pack
+): Issue[] {
+  return checkDraft(draft, { ...plan, ...planOverrides }, usePack, { ...ctx, ...overrides });
 }
-function codesAt(name: LineName, text: string, factIds: string[], overrides: Partial<CheckContext> = {}): IssueCode[] {
-  return check(draftWith(name, text, factIds), overrides)
+function codesAt(
+  name: LineName, text: string, factIds: string[], overrides: Partial<CheckContext> = {}, usePack: Pack = pack
+): IssueCode[] {
+  return check(draftWith(name, text, factIds), overrides, {}, usePack)
     .filter((issue) => issue.where === WHERE[name])
     .map((issue) => issue.code);
+}
+/** The fixture pack with one change. */
+function packWith(change: (copy: Pack) => void): Pack {
+  const copy = structuredClone(pack);
+  change(copy);
+  return copy;
+}
+/** The fixture pack with the text of some facts replaced. */
+function packWithFacts(texts: Record<string, string>): Pack {
+  return packWith((copy) => {
+    for (const [id, text] of Object.entries(texts)) copy.facts[id].text = text;
+  });
 }
 
 function catches(code: IssueCode, name: LineName, text: string, factIds: string[]): void {
@@ -195,7 +212,11 @@ describe("checkDraft: numbers and years", () => {
   catches("number_untraced", "bullet", "Led more than three engineers.", ["e1.b0"]);
   passes("bullet", "Led 3 engineers for 85 clinics.", ["e1.b0"]);
   passes("bullet", "Was the first to lead the booking service.", ["e1.b0"]);
-  passes("letter", "I led engineers and want to serve your 500 depots.", ["e1.b0"]);
+  // A sentence about the candidate takes its numbers from the cited facts only.
+  catches("number_untraced", "letter", "I led engineers and want to serve your 500 depots.", ["e1.b0"]);
+  passes("letter", "I led engineers. Your 500 depots need the same care.", ["e1.b0"]);
+  catches("number_untraced", "reply", "Thanks for writing. I have run tools for 500 depots.", ["e0.s1.b0"]);
+  passes("reply", "Thanks for writing. I have built portals in React. Your 500 depots sound like a good fit.", ["e0.s1.b0"]);
 
   it("names the number and the fact that has it", () => {
     const [issue] = check(draftWith("bullet", "Cut load time by about 35%.", ["e1.b0"]));
@@ -207,7 +228,68 @@ describe("checkDraft: numbers and years", () => {
   it("lets the letter, not the CV, take a number from research", () => {
     const research = "Fernhollow opened 77 sites.";
     assert.deepEqual(codesAt("letter", "You opened 77 sites.", ["e1.b0"], { research }), []);
+    assert.deepEqual(codesAt("letter", "I opened 77 sites.", ["e1.b0"], { research }), ["number_untraced"]);
     assert.deepEqual(codesAt("bullet", "Opened 77 sites.", ["e1.b0"], { research }), ["number_untraced"]);
+  });
+
+  it("tells the reviser to move the company's detail into its own sentence", () => {
+    const [issue] = check(draftWith("letter", "I led engineers and want to serve your 500 depots.", ["e1.b0"]));
+    assert.equal(issue.code, "number_untraced");
+    assert.match(issue.message, /only the cited facts/);
+    assert.match(issue.message, /sentence of its own/);
+  });
+});
+
+describe("checkDraft: changed metrics", () => {
+  // The number is in the fact, but the fact counts something else with it.
+  catches("number_untraced", "bullet", "Led 85 engineers.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Led 85 senior engineers on the booking service.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Booking service used by three clinics.", ["e1.b0"]);
+  passes("bullet", "Booking service for 85 sites, built with 3 engineers.", ["e1.b0"]);
+  passes("bullet", "Three-engineer team; 85 clinics on the booking service.", ["e1.b0"]);
+  passes("bullet", "Led a team of three serving 85 community clinics.", ["e1.b0", "e1.blurb"]);
+
+  it("names both nouns when a number is moved to another noun", () => {
+    const [issue] = check(draftWith("bullet", "Led 85 engineers.", ["e1.b0"]));
+    assert.equal(issue.code, "number_untraced");
+    assert.match(issue.message, /e1\.b0/);
+    assert.match(issue.message, /engineers/);
+  });
+
+  // A multiplier is not a count.
+  catches("number_untraced", "bullet", "Made bookings 3 x faster.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Made bookings 3× faster.", ["e1.b0"]);
+  it("accepts a multiplier in any spelling when the fact has one, and never as a count", () => {
+    const faster = packWithFacts({ "e1.b1": "Made search 3x faster with server-side caching." });
+    for (const text of ["Made search 3 x faster.", "Made search 3 × faster.", "Made search three times faster.", "Tripled search speed."]) {
+      assert.deepEqual(codesAt("bullet", text, ["e1.b1"], {}, faster), [], text);
+    }
+    assert.deepEqual(codesAt("bullet", "Led 3 engineers on search.", ["e1.b1"], {}, faster), ["number_untraced"]);
+  });
+
+  // Percent and percentage points are different claims.
+  catches("number_untraced", "bullet", "Cut load time by about 35 percentage points.", ["e1.b1"]);
+  catches("number_untraced", "bullet", "Cut load time by about 35 points.", ["e1.b1"]);
+  catches("number_untraced", "bullet", "Cut load time by about 35 pp.", ["e1.b1"]);
+  passes("bullet", "Cut load time by about 35 percent.", ["e1.b1"]);
+  passes("bullet", "Cut load time by roughly 35 per cent with caching.", ["e1.b1"]);
+});
+
+describe("checkDraft: digits and number characters of any script", () => {
+  catches("number_untraced", "bullet", "Raised bookings by ٦٢%.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Raised bookings by ６２%.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Led ٨٥ engineers.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Served 85² clinics.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Ran phase Ⅳ of the booking service.", ["e1.b0"]);
+  catches("number_untraced", "bullet", "Served ⑧⑤ clinics with ⅕ of the staff.", ["e1.b0"]);
+  passes("bullet", "Led 3\u00A0engineers for 85\u202Fclinics.", ["e1.b0"]);
+  passes("bullet", "Led ٣ engineers for ８５ clinics.", ["e1.b0"]);
+  passes("bullet", "Cut load time by about 35\u2009%.", ["e1.b1"]);
+
+  it("accepts a number character the cited fact itself uses", () => {
+    const squared = packWithFacts({ "e1.b0": "Mapped 85 clinics over 40 km² with three engineers." });
+    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics across 40 km².", ["e1.b0"], {}, squared), []);
+    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics across 40 km³.", ["e1.b0"], {}, squared), ["number_untraced"]);
   });
 });
 
@@ -221,7 +303,15 @@ describe("checkDraft: terms", () => {
   catches("term_untraced", "letter", "At Quillmere I led three engineers.", ["e1.b0"]);
   passes("bullet", "Led three engineers at Bramblewick Health.", ["e1.b0"]);
   passes("project", "Rebuilt the portal in react and NodeJS.", ["e0.s1.b0"]);
-  passes("letter", "I led three engineers and would like to learn Terraform.", ["e1.b0"]);
+  // A sentence about the candidate takes its names from the cited facts only.
+  catches("term_untraced", "letter", "I led three engineers and would like to learn Terraform.", ["e1.b0"]);
+  passes("letter", "I led three engineers. Terraform is part of your stack.", ["e1.b0"]);
+  catches("term_untraced", "reply", "Thanks for writing. I have built portals in React and Terraform.", ["e0.s1.b0"]);
+  // Known tools need a source in lower case and at the start of a line too.
+  catches("term_untraced", "bullet", "Ran the booking service on kafka.", ["e1.b0"]);
+  catches("term_untraced", "bullet", "docker images for the booking service.", ["e1.b0"]);
+  catches("term_untraced", "bullet", "Kept zendesk queues short for the booking service.", ["e1.b0"]);
+  passes("side", "Weather alerts for hikers, built with typescript and docker.", ["p0.b0"]);
 
   it("reports a multi-word name once and points at the fact that has it", () => {
     const issues = check(draftWith("letter", "I rebuilt a portal on AWS Lambda.", ["e0.s1.b0"]));
@@ -236,10 +326,77 @@ describe("checkDraft: terms", () => {
     assert.doesNotMatch(issue.message, /sk1: cite/);
   });
 
-  it("checks the headline against the job, the titles and the planned facts", () => {
+  it("checks the headline against the role, the titles, the skills and the planned facts", () => {
     const draft = cleanDraft();
     draft.cv.headline = "Senior Product Engineer, React and Salesforce";
     assert.deepEqual(check(draft).map((i) => [i.code, i.where]), [["term_untraced", "cv.headline"]]);
+  });
+
+  it("does not let the headline take a tool or a number from the job description", () => {
+    const headline = (text: string, overrides: Partial<CheckContext> = {}, planOverrides: Partial<Plan> = {}) => {
+      const draft = cleanDraft();
+      draft.cv.headline = text;
+      return check(draft, overrides, planOverrides).filter((i) => i.where === "cv.headline").map((i) => [i.code, i.where]);
+    };
+    assert.deepEqual(headline("Product Engineer, Terraform"), [["term_untraced", "cv.headline"]]);
+    assert.deepEqual(headline("Product Engineer for 500 depots"), [["number_untraced", "cv.headline"]]);
+    assert.deepEqual(headline("Product Engineer, React and PostgreSQL"), []);
+    assert.deepEqual(headline("Senior Product Engineer, Harbor and Lantern"), []);
+    // A title is a source only while the plan keeps its role.
+    const roles: Plan["roles"] = [{ roleId: "e0", treatment: "omit" }, { roleId: "e1", treatment: "full" }];
+    assert.deepEqual(headline("Senior Product Engineer", {}, { roles }), [["term_untraced", "cv.headline"]]);
+    // The role title the request gave is a source; one only the plan gives is not.
+    assert.deepEqual(headline("Depot Systems Lead", {}, { jobTitle: "Depot Systems Lead" }), [["term_untraced", "cv.headline"]]);
+    assert.deepEqual(headline("Depot Systems Lead", { role: "Depot Systems Lead" }), []);
+  });
+});
+
+describe("checkDraft: where support may come from", () => {
+  it("does not let the job description support a statement about the candidate", () => {
+    const codes = codesAt("letter", "I ran 500 depots using Terraform.", ["e1.b0"]);
+    assert.deepEqual([...new Set(codes)].sort(), ["number_untraced", "term_untraced"]);
+    assert.deepEqual(codesAt("letter", "I led three engineers. You run 500 depots using Terraform.", ["e1.b0"]), []);
+  });
+
+  // The skills list proves the skill, not that it was used in this job.
+  catches("term_untraced", "bullet", "Ran bookings on Docker.", ["sk1"]);
+  catches("term_untraced", "bullet", "Ran bookings on Docker for 85 clinics.", ["e1.b0", "sk1"]);
+  catches("term_untraced", "side", "Weather alerts for hikers, deployed to AWS.", ["p0.b0", "sk1"]);
+  passes("summary", "Product engineer who works with Docker and React.", ["sk1"]);
+  passes("letter", "I have worked with Docker and PostgreSQL.", ["sk1"]);
+  passes("side", "Weather alerts for hikers, packaged with Docker.", ["p0.b0"]);
+
+  it("applies the same rule to a project's technology line and heading", () => {
+    const draft = cleanDraft();
+    draft.cv.roles[0].projects![1].tech = { text: "React, Node.js, Docker", factIds: ["e0.s1.b0", "sk1"] };
+    assert.deepEqual(check(draft).map((i) => [i.code, i.where]), [["term_untraced", "cv.e0.s1.tech"]]);
+    draft.cv.roles[0].projects![1].tech = { text: "React, Node.js", factIds: ["e0.s1.b0", "sk1"] };
+    assert.deepEqual(check(draft), []);
+  });
+
+  it("says the skills list is not proof of use", () => {
+    const [issue] = check(draftWith("bullet", "Ran bookings on SQL.", ["sk0"]));
+    assert.equal(issue.code, "term_untraced");
+    assert.match(issue.message, /skills list/);
+  });
+
+  it("takes the company and role from the request or the job description, not from the plan", () => {
+    const draft = cleanDraft();
+    draft.letter!.greeting = "Dear Zephyrine Labs team,";
+    draft.letter!.paragraphs[0] = { text: "I am applying for the Depot Systems Lead role at Zephyrine Labs.", factIds: [] };
+    const planned = { company: "Zephyrine Labs", jobTitle: "Depot Systems Lead" };
+    const issues = check(draft, {}, planned);
+    assert.deepEqual([...new Set(issues.map((i) => `${i.code}@${i.where}`))].sort(), [
+      "missing_fact_ids@letter.p0", "term_untraced@letter.greeting", "term_untraced@letter.p0",
+    ]);
+    assert.deepEqual(check(draft, { company: "Zephyrine Labs", role: "Depot Systems Lead" }, planned), []);
+  });
+
+  it("needs no fact for a paragraph that only restates the job", () => {
+    assert.deepEqual(codesAt("letter", "Your 500 depots run on Terraform and React.", []), []);
+    assert.deepEqual(codesAt("letter", "Your 900 depots run on Kubernetes.", []).sort(), [
+      "missing_fact_ids", "number_untraced", "term_untraced",
+    ]);
   });
 });
 
@@ -250,6 +407,28 @@ describe("checkDraft: qualifiers", () => {
   catches("qualifier_dropped", "letter", "I saved a former employer $120K a year.", ["e1.b2"]);
   passes("bullet", "Saved a projected $120K a year.", ["e1.b2"]);
   passes("bullet", "Cut load time by ~35%.", ["e1.b1"]);
+
+  it("keeps a hedge the fact writes as an abbreviation", () => {
+    const short = packWithFacts({ "e1.b2": "Est. $120K saved by retiring a vendor contract." });
+    assert.deepEqual(codesAt("bullet", "Saved $120K.", ["e1.b2"], {}, short), ["qualifier_dropped"]);
+    assert.deepEqual(codesAt("bullet", "Saved $120K by retiring a vendor contract.", ["e1.b2"], {}, short), ["qualifier_dropped"]);
+    assert.deepEqual(codesAt("bullet", "Saved an estimated $120K.", ["e1.b2"], {}, short), []);
+    assert.deepEqual(codesAt("bullet", "Est. $120,000 saved on a vendor contract.", ["e1.b2"], {}, short), []);
+    const about = packWithFacts({ "e1.b2": "Saved approx. 40 hours a week." });
+    assert.deepEqual(codesAt("bullet", "Saved 40 hours a week.", ["e1.b2"], {}, about), ["qualifier_dropped"]);
+    assert.deepEqual(codesAt("bullet", "Saved about 40 hours a week.", ["e1.b2"], {}, about), []);
+  });
+
+  it("keeps a hedge on every amount it covers", () => {
+    const both = packWithFacts({ "e1.b2": "Estimated savings of $40K annually and $20K quarterly." });
+    const codes = (text: string) => codesAt("bullet", text, ["e1.b2"], {}, both);
+    assert.deepEqual(codes("Saved $40K annually and $20K quarterly."), ["qualifier_dropped", "qualifier_dropped"]);
+    assert.deepEqual(codes("Saved $20K quarterly."), ["qualifier_dropped"]);
+    assert.deepEqual(codes("Saved an estimated $40K annually. Saved $20K quarterly."), ["qualifier_dropped"]);
+    assert.deepEqual(codes("Saved an estimated $40K annually and $20K quarterly."), []);
+    assert.deepEqual(codes("Projected savings: $20K a quarter."), []);
+    assert.deepEqual(codes("Saved an estimated $20K quarterly and an estimated $40K annually."), []);
+  });
 
   it("treats a trailing plus and a bound as part of the number", () => {
     const draft = cleanDraft();
@@ -304,6 +483,11 @@ describe("checkDraft: banned text", () => {
   catches("client_name", "bullet", "Led the booking service for Vossbridge Mutual.", ["e1.b0"]);
   catches("client_name", "letter", "I led work for vossbridge mutual.", ["e1.b0"]);
   passes("bullet", "Led engineers on the booking service.", ["e1.b0"]);
+  // A single quoted word in an avoid section is banned, with its plain inflections.
+  catches("banned_claim", "bullet", "Built a revolutionary booking service.", ["e1.b0"]);
+  catches("banned_claim", "letter", "I led three engineers on a REVOLUTIONARY service.", ["e1.b0"]);
+  passes("bullet", "Built the booking service with a team of three.", ["e1.b0"]);
+  passes("bullet", "Led the evolution of the booking service.", ["e1.b0"]);
 
   it("covers strings that carry no fact ids", () => {
     const draft = cleanDraft();
@@ -316,6 +500,137 @@ describe("checkDraft: banned text", () => {
   });
 });
 
+describe("checkDraft: banned content in every printable string", () => {
+  const CLIENT = "Vossbridge Mutual";
+  const fields: [string, (copy: Pack) => void, string][] = [
+    ["a selected role title", (p) => { p.roles[1].title = `Software Engineer, Bramblewick Health (for ${CLIENT})`; }, "cv.e1.title"],
+    ["a role location", (p) => { p.roles[1].location = `${CLIENT} campus`; }, "cv.e1.location"],
+    ["a project heading of the master CV", (p) => { p.roles[0].subroles[1].heading = `Harbor for ${CLIENT}`; }, "cv.e0.s1.title"],
+    ["a side-project name", (p) => { p.sideProjects[0].name = `Pebblecast for ${CLIENT}`; }, "cv.p0.name"],
+    ["a side-project link label", (p) => { p.sideProjects[0].linkLabel = `${CLIENT} demo`; }, "cv.p0.link"],
+    ["a side-project link", (p) => { p.sideProjects[0].linkUrl = "https://vossbridge-mutual.example.test"; }, "cv.p0.link"],
+    ["an education line", (p) => { p.education[0].text = `Training at ${CLIENT}`; }, "cv.education.0"],
+    ["a certification", (p) => { p.certifications[0].text = `${CLIENT} Certified Administrator`; }, "cv.certifications.0"],
+    ["a contact link", (p) => { p.contact.links[0].label = `${CLIENT} portfolio`; }, "cv.contact.links.0"],
+    ["the contact location", (p) => { p.contact.location = `c/o ${CLIENT}`; }, "cv.contact.location"],
+  ];
+  for (const [name, change, where] of fields) {
+    it(`flags a client name in ${name}`, () => {
+      const issues = check(cleanDraft(), {}, {}, packWith(change));
+      assert.deepEqual(issues.map((i) => [i.code, i.severity, i.where]), [["client_name", "error", where]]);
+    });
+  }
+
+  it("flags a banned claim in a pack field as an error and a banned phrase as a warning", () => {
+    const claim = packWith((p) => { p.certifications[0].text = "Acting Head of Engineering certificate"; });
+    assert.deepEqual(
+      check(cleanDraft(), {}, {}, claim).map((i) => [i.code, i.severity, i.where]),
+      [["banned_claim", "error", "cv.certifications.0"]]
+    );
+    const phrase = packWith((p) => { p.education[0].text = "BSc Computing — Eastmere Institute"; });
+    assert.deepEqual(
+      check(cleanDraft(), {}, {}, phrase).map((i) => [i.code, i.severity, i.where]),
+      [["banned_phrase", "warn", "cv.education.0"]]
+    );
+  });
+
+  it("leaves alone pack fields the draft does not print", () => {
+    const unused = packWith((p) => {
+      p.roles[2].title = `Support Engineer, ${CLIENT}`;
+      p.education.push({ id: "ed1", text: `Course at ${CLIENT}` });
+    });
+    const draft = cleanDraft();
+    draft.cv.roles.pop();
+    assert.deepEqual(check(draft, {}, {}, unused), []);
+  });
+
+  it("lists every string of the draft, and every pack field the draft selects, under a path with no private text", () => {
+    const draft = cleanDraft();
+    const listed = printableStrings(draft, pack);
+    const ids = new Set(["roleId", "subroleId", "projectId", "factIds", "educationIds", "certificationIds"]);
+    const strings = (value: unknown, key = ""): string[] => {
+      if (ids.has(key)) return [];
+      if (typeof value === "string") return [value];
+      if (Array.isArray(value)) return value.flatMap((entry) => strings(entry, key));
+      if (value !== null && typeof value === "object") return Object.entries(value).flatMap(([k, v]) => strings(v, k));
+      return [];
+    };
+    const written = strings(draft);
+    assert.ok(written.length > 25);
+    for (const text of written) {
+      assert.ok(listed.some((entry) => entry.text === text && entry.source === "draft"), text);
+    }
+    assert.deepEqual(
+      listed.filter((entry) => entry.source === "pack").map((entry) => entry.where),
+      [
+        "cv.name", "cv.contact.location", "cv.contact.phone", "cv.contact.email", "cv.contact.links.0", "cv.contact.links.0",
+        "cv.e0.title", "cv.e0.location", "cv.e0.years", "cv.e0.s0.title", "cv.e0.s1.title",
+        "cv.e1.title", "cv.e1.location", "cv.e1.years", "cv.e2.title", "cv.e2.years",
+        "cv.p0.name", "cv.p0.link", "cv.p0.link", "cv.education.0", "cv.certifications.0",
+      ]
+    );
+    for (const { where } of listed) assert.match(where, /^(?:cv|letter|reply)(?:\.[a-zA-Z0-9]+)*$/);
+  });
+
+  it("keeps model-written ids out of the path of a string it cannot place", () => {
+    const draft = cleanDraft();
+    draft.cv.roles[2].roleId = "Secret Name";
+    draft.cv.roles[2].bullets![0].text = `Answered tickets for ${CLIENT}.`;
+    const issues = check(draft).filter((i) => i.code === "client_name");
+    assert.deepEqual(issues.map((i) => i.where), ["cv.roles.2.b0"]);
+  });
+});
+
+describe("checkDraft: limits", () => {
+  const limited = (limits: Partial<CheckContext["config"]["limits"]>): Partial<CheckContext> => ({
+    config: { ...ctx.config, limits: { ...ctx.config.limits, ...limits } },
+  });
+
+  it("reports a text longer than the limit instead of checking part of it", () => {
+    const long = `Led three engineers on the booking service. ${"Kept it running. ".repeat(12)}Leveraged Terraform for ${"Vossbridge Mutual"}.`;
+    const issues = check(draftWith("bullet", long, ["e1.b0"]), limited({ maxTextChars: 200 }));
+    assert.deepEqual(issues.map((i) => [i.code, i.severity, i.where]), [["structure", "error", "cv.e1.b0"]]);
+    assert.match(issues[0].message, /CV_CHECK_MAX_TEXT_CHARS/);
+    assert.doesNotMatch(issues[0].message, /Vossbridge/);
+  });
+
+  it("does not let a fact longer than the limit support anything", () => {
+    const codes = codesAt("bullet", "Led three engineers for 85 clinics.", ["e1.b0"], limited({ maxTextChars: 60 }));
+    assert.ok(codes.includes("structure"), `${codes}`);
+    assert.ok(codes.includes("number_untraced"), `${codes}`);
+  });
+
+  it("reports a job description longer than the limit and takes nothing from it", () => {
+    const issues = check(cleanDraft(), limited({ maxSourceChars: 40 }));
+    const found = issues.map((i) => `${i.code}@${i.where}`);
+    assert.ok(found.includes("structure@input.jobDescription"), `${found}`);
+    assert.ok(found.includes("number_untraced@letter.p1"), `${found}`);
+  });
+});
+
+describe("checkDraft: superseded skills", () => {
+  it("does not accept a skill whose group a fact file replaced", () => {
+    const master: unknown = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/cv-pack/master_cv.json"), "utf8"));
+    const replaced = packFromSources({
+      master,
+      docs: [{ file: "notes.md", text: "- Runs a weekly review." }],
+      guides: { voice: "", story: "" },
+      examples: [],
+      manifest: { docs: [{ file: "notes.md", supersedes: ["sk1"] }] },
+    });
+    const draft = cleanDraft();
+    draft.cv.roles = [draft.cv.roles[1]];
+    draft.cv.sideProjects = [];
+    draft.cv.skills = [{ category: "Tools", items: ["Docker", "Python"] }];
+    delete draft.letter;
+    delete draft.reply;
+    const factIds = ["e0.s1.b0", "e1.b0", "e1.b1", "e1.b2", "sk0", "ed0", "ct0"];
+    const issues = checkDraft(draft, { ...plan, factIds }, replaced, ctx);
+    assert.deepEqual(issues.map((i) => [i.code, i.where]), [["skill_untraced", "cv.skills.0"]]);
+    assert.match(issues[0].message, /Docker/);
+  });
+});
+
 describe("checkDraft: conditional topics", () => {
   const text = "I led three engineers and write code with Copilot.";
   it("allows AI coding tools only when both the job and the plan ask for them", () => {
@@ -324,7 +639,14 @@ describe("checkDraft: conditional topics", () => {
     assert.equal(topics(check(draft)), 1);
     assert.equal(topics(check(draft, {}, { jdAsksForAiCoding: true })), 1);
     assert.equal(topics(check(draft, { jobDescription: AI_JOB })), 1);
-    assert.deepEqual(check(draft, { jobDescription: AI_JOB }, { jdAsksForAiCoding: true }), []);
+    // The topic is allowed, but the sentence is about the candidate, so a cited fact must still name the tool.
+    assert.deepEqual(
+      check(draft, { jobDescription: AI_JOB }, { jdAsksForAiCoding: true }).map((i) => [i.code, i.where]),
+      [["term_untraced", "letter.p1"]]
+    );
+    const paired = packWithFacts({ "e1.b0": "Led a team of three engineers on the booking service used by 85 clinics, pairing with Copilot." });
+    assert.deepEqual(check(draft, { jobDescription: AI_JOB }, { jdAsksForAiCoding: true }, paired), []);
+    assert.equal(topics(check(draft, {}, {}, paired)), 1);
   });
 });
 

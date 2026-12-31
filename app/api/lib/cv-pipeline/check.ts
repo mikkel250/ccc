@@ -4,11 +4,30 @@
  *
  * `Issue.where` is safe to log, so ids that do not resolve appear by position
  * (`cv.roles.2`), never as the text the model wrote. Positions are 0-based.
+ *
+ * Where support may come from:
+ * - A CV line (summary, blurb, bullet, heading, technology line) is supported
+ *   only by the facts it cites. The job description, the research and the plan
+ *   are never evidence for a CV line.
+ * - A skills-list fact vouches for a tool in the skills section, the summary,
+ *   the letter and the reply. Under a role, project or side project it vouches
+ *   for nothing: a cited fact from that entry has to name the tool.
+ * - Letter and reply are read sentence by sentence. A sentence with "I", "my"
+ *   or "me" is a statement about the candidate and is supported only by the
+ *   cited facts. Any other sentence may also restate the job description and
+ *   the research.
+ * - The company and role named in the request are accepted in the letter and
+ *   reply. `plan.company` and `plan.jobTitle` are model-written, so they are
+ *   accepted only when the job description has them.
+ *
+ * Banned rules run over `printableStrings`: every string that can reach a
+ * document, whether the model wrote it or the assembler copies it from the pack.
  */
 import type { CheckConfig } from "./check-config";
 import {
   buildSupport,
   compilePattern,
+  countsSameNoun,
   extractJobTerms,
   extractNumbers,
   extractTerms,
@@ -17,6 +36,10 @@ import {
   normaliseText,
   numbersMatch,
   phrasePattern,
+  sentenceSpans,
+  sharesSubject,
+  strayNumerals,
+  withoutStrayNumerals,
   type HedgeClass,
   type NumberSignal,
   type Term,
@@ -33,6 +56,7 @@ import type {
   FactScope,
   Issue,
   IssueCode,
+  IssueSeverity,
   Pack,
   Plan,
   RoleKind,
@@ -43,6 +67,18 @@ export interface CheckContext {
   research?: string;
   config: CheckConfig;
   roleKind?: RoleKind;
+  /** Company named in the request. The letter and reply may name it without a fact. */
+  company?: string;
+  /** Role title named in the request. The letter, reply and headline may use it without a fact. */
+  role?: string;
+}
+
+export interface PrintableString {
+  /** Location path, safe to log. */
+  where: string;
+  text: string;
+  /** `draft`: written by the model. `pack`: copied from the pack by id when the documents are assembled. */
+  source: "draft" | "pack";
 }
 
 /** Where a line stands and what it may lean on. */
@@ -52,8 +88,10 @@ interface Place {
   scopes?: FactScope[];
   /** Names the line may use without a fact: its own employer or project. */
   ownNames: string[];
-  /** Letter and reply may restate the job description and research. */
-  outsideSources: boolean;
+  /** Letter and reply: a sentence that is not about the candidate may restate the job description and research. */
+  prose: boolean;
+  /** Summary, letter and reply: a cited skills-list fact vouches for a tool. Under a role or project it does not. */
+  skillFactsCount: boolean;
   /** Bullets, blurbs and headings avoid the first person. */
   impersonal: boolean;
   /** Headings and technology lines: the first word can be a name too. */
@@ -63,6 +101,9 @@ interface Place {
 }
 
 interface PlacedLine { place: Place; line: DraftLine }
+interface Span { start: number; end: number }
+/** True when the position is in a sentence that may restate the job description and research. */
+type OutsideAllowed = (position: number) => boolean;
 
 interface FactSignals {
   text: string;
@@ -79,32 +120,153 @@ const BANNED_CODES: Record<BannedRuleKind, IssueCode> = {
 const FIRST_PERSON_I =
   /(?<![\p{L}\p{N}/])(?<!\b(?:[Pp]hase|[Tt]ype|[Tt]ier|[Ll]evel|[Pp]art|[Cc]lass|[Ss]eries|[Ss]tage)\s)I(?![\p{L}\p{N}/])/u;
 const FIRST_PERSON_OTHER = /(?<![\p{L}\p{N}])(?:my|me|mine|myself)(?![\p{L}\p{N}])/iu;
+/** Marks a letter or reply sentence as a statement about the candidate. Wider than the bullet rule on purpose. */
+const CANDIDATE_SENTENCE = /(?<![\p{L}\p{N}/.])(?:i(?:'(?:m|ve|d|ll))?|me|my|mine|myself)(?![\p{L}\p{N}/]|\.\p{L})/iu;
+const CANDIDATE_SENTENCE_HINT =
+  " A sentence about the candidate may use only the cited facts. If this is the company's detail, give it a sentence of its own.";
 /** Characters before a number searched for a duration word such as "over". */
 const DURATION_LOOK_BACK_CHARS = 20;
 const MAX_SUGGESTED_FACTS = 3;
 
+const NEVER_OUTSIDE: OutsideAllowed = () => false;
+
+/** The skills list proves the skill, not that it was used in a given job. */
+function isSkillListFact(fact: Fact): boolean {
+  return fact.kind === "skill" && fact.scope === "global";
+}
+
+function roleWhere(pack: Pack, roleId: string, position: number): string {
+  return pack.roles.some((role) => role.id === roleId) ? `cv.${roleId}` : `cv.roles.${position}`;
+}
+function projectWhere(pack: Pack, roleId: string, subroleId: string, parent: string, position: number): string {
+  const known = pack.roles.find((role) => role.id === roleId)?.subroles.some((sub) => sub.id === subroleId);
+  return known ? `cv.${subroleId}` : `${parent}.projects.${position}`;
+}
+function sideProjectWhere(pack: Pack, projectId: string, position: number): string {
+  return pack.sideProjects.some((project) => project.id === projectId) ? `cv.${projectId}` : `cv.projects.${position}`;
+}
+
+/**
+ * Every string that can reach a document for this draft: what the model wrote,
+ * and the pack fields the assembler copies in by id (name, contact, the titles,
+ * places and years of the selected roles, project headings, side-project names
+ * and links, education and certifications). The banned rules run over this
+ * list, so add a new printable field here and it is covered.
+ */
+export function printableStrings(draft: Draft, pack: Pack): PrintableString[] {
+  const found: PrintableString[] = [];
+  const add = (source: PrintableString["source"], where: string, text: string | undefined) => {
+    if (text !== undefined) found.push({ where, text, source });
+  };
+  const bullets = (where: string, lines: DraftLine[]) => lines.forEach((line, i) => add("draft", `${where}.b${i}`, line.text));
+  const { cv, letter, reply } = draft;
+
+  add("pack", "cv.name", pack.name);
+  add("pack", "cv.contact.location", pack.contact.location);
+  add("pack", "cv.contact.phone", pack.contact.phone);
+  add("pack", "cv.contact.email", pack.contact.email);
+  pack.contact.links.forEach((link, i) => {
+    add("pack", `cv.contact.links.${i}`, link.label);
+    add("pack", `cv.contact.links.${i}`, link.url);
+  });
+  add("draft", "cv.headline", cv.headline);
+  add("draft", "cv.summary", cv.summary.text);
+
+  cv.roles.forEach((role, position) => {
+    const source = pack.roles.find((r) => r.id === role.roleId);
+    const where = roleWhere(pack, role.roleId, position);
+    add("pack", `${where}.title`, source?.title);
+    add("pack", `${where}.location`, source?.location);
+    add("pack", `${where}.years`, source?.years);
+    add("draft", `${where}.blurb`, role.blurb?.text);
+    bullets(where, role.bullets ?? []);
+    (role.projects ?? []).forEach((project, i) => {
+      const at = projectWhere(pack, role.roleId, project.subroleId, where, i);
+      add("pack", `${at}.title`, source?.subroles.find((sub) => sub.id === project.subroleId)?.heading);
+      add("draft", `${at}.heading`, project.heading.text);
+      add("draft", `${at}.tech`, project.tech?.text);
+      bullets(at, project.bullets);
+    });
+  });
+  cv.sideProjects.forEach((project, i) => {
+    const source = pack.sideProjects.find((p) => p.id === project.projectId);
+    const where = sideProjectWhere(pack, project.projectId, i);
+    add("pack", `${where}.name`, source?.name);
+    add("pack", `${where}.link`, source?.linkLabel);
+    add("pack", `${where}.link`, source?.linkUrl);
+    bullets(where, project.bullets);
+  });
+  cv.skills.forEach((group, i) => {
+    add("draft", `cv.skills.${i}`, group.category);
+    for (const item of group.items) add("draft", `cv.skills.${i}`, item);
+  });
+  cv.educationIds.forEach((id, i) => add("pack", `cv.education.${i}`, pack.education.find((entry) => entry.id === id)?.text));
+  cv.certificationIds.forEach((id, i) =>
+    add("pack", `cv.certifications.${i}`, pack.certifications.find((entry) => entry.id === id)?.text)
+  );
+
+  if (letter) {
+    add("draft", "letter.greeting", letter.greeting);
+    letter.paragraphs.forEach((line, i) => add("draft", `letter.p${i}`, line.text));
+    add("draft", "letter.closing", letter.closing);
+  }
+  if (reply) add("draft", "reply", reply.text);
+  return found;
+}
+
 export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckContext): Issue[] {
   const { config } = ctx;
+  const { limits } = config;
   const issues: Issue[] = [];
-  const report = (code: IssueCode, where: string, message: string) => {
+  const report = (code: IssueCode, where: string, message: string, severity: IssueSeverity = "error") => {
     if (!issues.some((i) => i.code === code && i.where === where && i.message === message)) {
-      issues.push({ code, severity: "error", where, message });
+      issues.push({ code, severity, where, message });
     }
   };
 
-  const planned = new Set(plan.factIds);
-  const allFacts = Object.values(pack.facts);
-  const plannedFacts = allFacts.filter((fact) => planned.has(fact.id));
-  const jobTerms = extractJobTerms(ctx.jobDescription, config.terms);
-  const packNames = extractJobTerms(allFacts.map((fact) => fact.text).join("\n"), config.terms);
-  const outsideTexts = [ctx.jobDescription, ctx.research ?? "", plan.company];
+  // --- Limits: a text too long for the configured patterns is reported, never cut short ---
+
+  function fits(where: string, text: string): boolean {
+    if (text.length <= limits.maxTextChars) return true;
+    report(
+      "structure",
+      where,
+      `This text is longer than the check reads (${limits.maxTextChars} characters, CV_CHECK_MAX_TEXT_CHARS), so none of it was checked. Shorten or split it.`
+    );
+    return false;
+  }
+  function sourceText(where: string, text: string): string {
+    if (text.length <= limits.maxSourceChars) return text;
+    report(
+      "structure",
+      where,
+      `This text is longer than the check reads (${limits.maxSourceChars} characters, CV_CHECK_MAX_SOURCE_CHARS), so nothing was taken from it.`
+    );
+    return "";
+  }
+  const isReadable = (text: string) => text.length <= limits.maxTextChars;
+  /** One spelling for comparison, with unreadable number characters blanked so they cannot fold into digits or letters. */
+  const readable = (text: string) => normaliseText(withoutStrayNumerals(text));
+
+  const jobText = sourceText("input.jobDescription", ctx.jobDescription);
+  const outsideTexts = [jobText, sourceText("input.research", ctx.research ?? "")];
   const outsideNumbers = outsideTexts.flatMap(extractNumbers);
+
+  const planned = new Set(plan.factIds);
+  /** A fact too long to read supports nothing; citing one is reported where it is cited. */
+  const allFacts = Object.values(pack.facts).filter((fact) => isReadable(fact.text));
+  const plannedFacts = allFacts.filter((fact) => planned.has(fact.id));
+  const factText = (fact: Fact) => withoutStrayNumerals(fact.text);
+  const jobTerms = extractJobTerms(jobText, config.terms);
+  const packNames = extractJobTerms(allFacts.map(factText).join("\n"), config.terms);
+  const statusTerms = config.qualifiers.status.flatMap((status) => status.terms);
+  const abbreviations = [...(config.qualifiers.hedges.abbreviations ?? []), ...(config.terms.abbreviations ?? [])];
 
   const banned = [...config.bannedPhrases, ...pack.banned].map((rule) => ({ rule, pattern: compilePattern(rule.pattern) }));
   const absolutes = config.absolutes.map((rule) => ({ id: rule.id, pattern: compilePattern(rule.pattern, "g") }));
   const topics = config.conditionalTopics
     .filter((topic) => {
-      const jobAsks = compilePattern(topic.jobPattern).test(normaliseText(ctx.jobDescription));
+      const jobAsks = compilePattern(topic.jobPattern).test(normaliseText(jobText));
       return !(jobAsks && (topic.planFlag === undefined || plan[topic.planFlag]));
     })
     .map((topic) => ({ topic, pattern: compilePattern(topic.mention) }));
@@ -130,7 +292,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   function signalsOf(fact: Fact): FactSignals {
     const cached = signalCache.get(fact.id);
     if (cached) return cached;
-    const text = normaliseText(fact.text);
+    const text = readable(fact.text);
     const numbers = extractNumbers(text);
     const signals: FactSignals = {
       text,
@@ -150,6 +312,12 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return support;
   }
 
+  /** The company and role being applied for. A name only the plan gives is model-written, so the job text must have it. */
+  const jobSupport = supportFrom([jobText]);
+  const inJob = (name: string) => name.trim() !== "" && jobSupport.hasPhrase(name);
+  const plannedJobTitle = inJob(plan.jobTitle) ? [plan.jobTitle] : [];
+  const neutralNames = [ctx.company ?? "", ctx.role ?? "", ...(inJob(plan.company) ? [plan.company] : []), ...plannedJobTitle];
+
   /** The employer or project a fact belongs to: citing the fact entitles a letter to name it. */
   function namesBehind(facts: Fact[]): string[] {
     return facts.flatMap((fact) => [
@@ -163,34 +331,38 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   /** Tell the reviser where else the missing number or term is, and whether this line may use it. */
   function elsewhere(place: Place, cited: Fact[], has: (fact: Fact) => boolean): string {
     const others = allFacts.filter((fact) => !cited.includes(fact) && has(fact));
-    // A skills list proves the skill, not that it was used in this job, so never suggest citing it.
-    const usable = others.filter(
-      (fact) => fact.kind !== "skill" && planned.has(fact.id) && (!place.scopes || place.scopes.includes(fact.scope))
-    );
+    const listed = others.filter(isSkillListFact);
+    const worded = others.filter((fact) => !isSkillListFact(fact));
     const ids = (facts: Fact[]) => facts.slice(0, MAX_SUGGESTED_FACTS).map((fact) => fact.id).join(", ");
+    const usable = worded.filter((fact) => planned.has(fact.id) && (!place.scopes || place.scopes.includes(fact.scope)));
     if (usable.length > 0) return ` It is in ${ids(usable)}: cite that fact if the line is about it, otherwise remove it.`;
-    if (others.length > 0 && others.every((fact) => fact.kind === "skill")) {
-      return " The skills list has it, but nothing shows it was used here. Remove it.";
-    }
-    if (others.length > 0) return ` It is only in ${ids(others)}, which this line may not cite. Remove it.`;
+    // A skills list proves the skill, not that it was used in this job, so it is never suggested as proof of use.
+    const skillNote = listed.length > 0 ? " The skills list has it too, but that does not show it was used here." : "";
+    if (worded.length > 0) return ` It is only in ${ids(worded)}, which this line may not cite.${skillNote} Remove it.`;
+    if (listed.length > 0) return " The skills list has it, but nothing shows it was used here. Remove it.";
     return " No fact has it. Remove it.";
   }
 
-  // --- Rules for any text ----------------------------------------------------
+  // --- Rules for one text ----------------------------------------------------
 
-  function checkWording(where: string, text: string): void {
-    const normalised = normaliseText(text);
-    for (const { rule, pattern } of banned) {
-      const match = pattern.exec(normalised);
-      if (match) report(BANNED_CODES[rule.kind], where, `Remove "${match[0].trim()}". ${rule.reason}`);
-    }
-    for (const { topic, pattern } of topics) {
-      const match = pattern.exec(normalised);
-      if (match) report("conditional_topic", where, `Remove "${match[0]}": ${topic.label} belong here only when the job asks for them.`);
+  /** Sentences of a letter or reply that are not about the candidate. */
+  function outsideAllowedIn(place: Place, text: string): OutsideAllowed {
+    if (!place.prose) return NEVER_OUTSIDE;
+    const spans: Span[] = sentenceSpans(text, abbreviations).filter(
+      ({ start, end }) => !CANDIDATE_SENTENCE.test(text.slice(start, end))
+    );
+    return (position) => spans.some((span) => position >= span.start && position < span.end);
+  }
+
+  /** Superscripts, circled digits, Roman-numeral characters: unreadable as numbers, so the fact must use the same one. */
+  function checkStrayNumerals(where: string, raw: string, facts: Fact[]): void {
+    for (const char of new Set(strayNumerals(raw))) {
+      if (facts.some((fact) => fact.text.includes(char))) continue;
+      report("number_untraced", where, `"${char}" is a number character that no cited fact uses. Write the number in plain digits, as the fact has it.`);
     }
   }
 
-  function checkAbsolutes(where: string, text: string, facts: Fact[]): { start: number; end: number }[] {
+  function checkAbsolutes(where: string, text: string, facts: Fact[]): Span[] {
     const unsupported = absoluteClaims(text).filter((claim) => !facts.some((fact) => signalsOf(fact).absolutes.has(claim.key)));
     for (const claim of unsupported) {
       report("absolute_unsupported", where, `"${claim.quote}" is an absolute that no cited fact states. Say only what the fact says.`);
@@ -198,7 +370,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return unsupported;
   }
 
-  function checkNumbers(place: Place, text: string, facts: Fact[], skip: { start: number; end: number }[]): void {
+  function checkNumbers(place: Place, text: string, facts: Fact[], skip: Span[], outsideAllowed: OutsideAllowed): void {
     const numbers = extractNumbers(text);
     const factsCountOrdinals = facts.some((fact) =>
       signalsOf(fact).numbers.some((n) => n.readings[0].unit === "ordinal" && !n.wordOrdinal)
@@ -210,16 +382,39 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       const has = (fact: Fact) => signalsOf(fact).numbers.some((n) => numbersMatch(number, n));
       const sources = facts.filter(has);
       if (sources.length === 0) {
-        if (place.outsideSources && outsideNumbers.some((n) => numbersMatch(number, n))) return;
+        const outsideHas = place.prose && outsideNumbers.some((n) => numbersMatch(number, n));
+        if (outsideHas && outsideAllowed(number.start)) return;
         report(
           number.isYear ? "year_untraced" : "number_untraced",
           place.where,
-          `"${number.raw}" is not in any cited fact.${elsewhere(place, facts, has)}`
+          `"${number.raw}" is not in any cited fact.${outsideHas ? CANDIDATE_SENTENCE_HINT : elsewhere(place, facts, has)}`
         );
         return;
       }
+      if (checkCountedNoun(place, number, facts, sources)) return;
       checkHedges(place, text, numbers, index, sources);
     });
+  }
+
+  /**
+   * `Led 85 engineers` against "three engineers ... 85 clinics": the number is in the fact, but the fact counts
+   * something else with it and gives this noun another number. `85 sites` passes, since wording is free.
+   */
+  function checkCountedNoun(place: Place, number: NumberSignal, facts: Fact[], sources: Fact[]): boolean {
+    if (number.subject.length === 0) return false;
+    const counted = (from: Fact[]) => from.flatMap((fact) => signalsOf(fact).numbers.map((n) => ({ fact, n })));
+    const same = counted(sources).filter(({ n }) => numbersMatch(number, n));
+    if (same.some(({ n }) => n.subject.length === 0 || sharesSubject(number, n))) return false;
+    const other = counted(facts).find(({ n }) => !numbersMatch(number, n) && countsSameNoun(number, n));
+    if (!other) return false;
+    const [{ fact, n }] = same;
+    report(
+      "number_untraced",
+      place.where,
+      `The line has "${number.raw}" for "${number.subject.join(" ")}", but ${fact.id} has that number for "${n.subject.join(" ")}" ` +
+        `and ${other.fact.id} has "${other.n.raw}" for "${other.n.subject.join(" ")}". Keep each number with what the fact counts.`
+    );
+    return true;
   }
 
   function checkHedges(place: Place, text: string, numbers: NumberSignal[], index: number, sources: Fact[]): void {
@@ -256,23 +451,22 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return (hedge.durationWords ?? []).some((word) => compilePattern(phrasePattern(word)).test(before));
   }
 
-  function untracedTerms(text: string, support: TermSupport, options: TermOptions): Term[] {
+  /** Terms with no source. `outside` vouches only where `outsideAllowed` says the sentence may restate the job. */
+  function untracedTerms(
+    text: string, own: TermSupport, options: TermOptions, outsideAllowed: OutsideAllowed = NEVER_OUTSIDE, outside?: TermSupport
+  ): Term[] {
     const watched = { ...options, watch: jobTerms, watchInitial: packNames };
-    return extractTerms(text, config.terms, watched).filter((term) => !support.has(term.key));
+    return extractTerms(text, config.terms, watched).filter(
+      (term) => !own.has(term.key) && !(outside !== undefined && outsideAllowed(term.start) && outside.has(term.key))
+    );
   }
 
-  function checkTerms(place: Place, text: string, facts: Fact[]): void {
-    const support = supportFrom([
-      ...facts.map((fact) => fact.text),
-      ...place.ownNames,
-      ...namesBehind(facts),
-      pack.name,
-      // Calling work a POC or a beta lowers the claim, so it needs no source.
-      ...config.qualifiers.status.flatMap((status) => status.terms),
-      ...(place.outsideSources ? outsideTexts : []),
-    ]);
+  /** Report each run of neighbouring untraced terms once, as one name. */
+  function reportUntracedTerms(
+    place: Place, text: string, facts: Fact[], own: TermSupport, outsideAllowed: OutsideAllowed, outside?: TermSupport
+  ): void {
     const groups: Term[][] = [];
-    for (const term of untracedTerms(text, support, { includeInitial: place.checkFirstWord })) {
+    for (const term of untracedTerms(text, own, { includeInitial: place.checkFirstWord }, outsideAllowed, outside)) {
       const group = groups[groups.length - 1];
       const previous = group?.[group.length - 1];
       if (previous && previous.index === term.index - 1 && /^[\s-]*$/.test(text.slice(previous.end, term.start))) group.push(term);
@@ -280,15 +474,39 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     }
     for (const group of groups) {
       const name = text.slice(group[0].start, group[group.length - 1].end);
-      const has = (fact: Fact) => group.every((term) => supportFrom([fact.text]).has(term.key));
-      report("term_untraced", place.where, `"${name}" is not in any cited fact.${elsewhere(place, facts, has)}`);
+      const has = (fact: Fact) => group.every((term) => supportFrom([factText(fact)]).has(term.key));
+      const outsideHas = outside !== undefined && group.every((term) => outside.has(term.key));
+      report(
+        "term_untraced",
+        place.where,
+        `"${name}" is not in any cited fact.${outsideHas ? CANDIDATE_SENTENCE_HINT : elsewhere(place, facts, has)}`
+      );
     }
+  }
+
+  /** What a line may name besides its facts: its own entry, the candidate, and in prose the company and role applied for. */
+  function ownTexts(place: Place, facts: Fact[]): string[] {
+    return [
+      ...facts.map(factText),
+      ...place.ownNames,
+      ...namesBehind(facts),
+      pack.name,
+      // Calling work a POC or a beta lowers the claim, so it needs no source.
+      ...statusTerms,
+      ...(place.prose ? neutralNames : []),
+    ];
+  }
+
+  function checkTerms(place: Place, text: string, facts: Fact[], outsideAllowed: OutsideAllowed): void {
+    const own = ownTexts(place, facts);
+    const outside = place.prose ? supportFrom([...own, ...outsideTexts]) : undefined;
+    reportUntracedTerms(place, text, facts, supportFrom(own), outsideAllowed, outside);
   }
 
   // --- One line --------------------------------------------------------------
 
-  function resolveFacts({ place, line }: PlacedLine, text: string): Fact[] {
-    if (line.factIds.length === 0 && !(place.mayCiteNothing && !claimsSomething(text))) {
+  function resolveFacts({ place, line }: PlacedLine, text: string, outsideAllowed: OutsideAllowed): Fact[] {
+    if (line.factIds.length === 0 && !(place.mayCiteNothing && !claimsSomething(place, text, outsideAllowed))) {
       report("missing_fact_ids", place.where, "This line cites no fact. Cite the facts behind it, or remove the claim.");
     }
     const facts: Fact[] = [];
@@ -298,7 +516,6 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         continue;
       }
       const fact = pack.facts[id];
-      facts.push(fact);
       if (!planned.has(id)) {
         report("fact_not_in_plan", place.where, `Fact ${id} is not in the plan. Use planned facts only.`);
       }
@@ -309,41 +526,65 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
           `Fact ${id} belongs to ${fact.scope}, not here. Move the claim to that entry or cite a fact from ${place.scopes.join(" or ")}.`
         );
       }
+      if (!isReadable(fact.text)) {
+        report(
+          "structure",
+          place.where,
+          `Fact ${id} is longer than the check reads (${limits.maxTextChars} characters, CV_CHECK_MAX_TEXT_CHARS), so it supports nothing here. Shorten the fact or raise the limit.`
+        );
+        continue;
+      }
+      facts.push(fact);
     }
     return facts;
   }
 
-  /** Naming the company and the job being applied for is not a claim about the candidate. */
-  function claimsSomething(text: string): boolean {
-    const neutral = supportFrom([plan.company, plan.jobTitle, pack.name]);
-    return extractNumbers(text).some((n) => !n.wordOrdinal) || untracedTerms(text, neutral, {}).length > 0;
+  /**
+   * A paragraph may cite nothing when no fact is needed: every number and
+   * checked term is the company or role applied for, or stands in a sentence
+   * that is not about the candidate and restates the job description or research.
+   */
+  function claimsSomething(place: Place, text: string, outsideAllowed: OutsideAllowed): boolean {
+    const own = ownTexts(place, []);
+    const outside = supportFrom([...own, ...outsideTexts]);
+    const restated = (number: NumberSignal) =>
+      outsideAllowed(number.start) && outsideNumbers.some((n) => numbersMatch(number, n));
+    return (
+      extractNumbers(text).some((number) => !number.wordOrdinal && !restated(number)) ||
+      untracedTerms(text, supportFrom(own), {}, outsideAllowed, outside).length > 0
+    );
   }
 
   function checkLine(placed: PlacedLine): void {
     const { place, line } = placed;
-    const text = normaliseText(line.text);
-    if (text.trim() === "") {
+    if (line.text.trim() === "") {
       report("structure", place.where, "This line is empty. Write it or remove it.");
       return;
     }
-    const facts = resolveFacts(placed, text);
+    if (!fits(place.where, line.text)) return;
+    const text = readable(line.text);
+    const outsideAllowed = outsideAllowedIn(place, text);
+    const cited = resolveFacts(placed, text, outsideAllowed);
+    const facts = place.skillFactsCount ? cited : cited.filter((fact) => !isSkillListFact(fact));
+    checkStrayNumerals(place.where, line.text, facts);
     const flagged = checkAbsolutes(place.where, text, facts);
-    checkNumbers(place, text, facts, flagged);
-    checkTerms(place, text, facts);
-    checkWording(place.where, text);
+    checkNumbers(place, text, facts, flagged, outsideAllowed);
+    checkTerms(place, text, facts, outsideAllowed);
     const person = place.impersonal ? FIRST_PERSON_I.exec(text) ?? FIRST_PERSON_OTHER.exec(text) : null;
     if (person) report("first_person_in_bullet", place.where, `Remove "${person[0]}": CV lines do not use the first person.`);
   }
 
   /** An entry built on a prototype, pilot, demo, staging or beta fact says so at least once. */
   function checkStatus(entry: PlacedLine[], heading?: string): void {
-    const written = normaliseText(entry.map(({ line }) => line.text).join("\n"));
+    // Each text is tested on its own, so no pattern is ever run over more than the limit.
+    const says = (pattern: RegExp, text: string | undefined) =>
+      text !== undefined && isReadable(text) && pattern.test(normaliseText(text));
     for (const { status, pattern } of statuses) {
-      if (pattern.test(written)) continue;
+      if (entry.some(({ line }) => says(pattern, line.text))) continue;
       const marks = (id: string) =>
-        Object.hasOwn(pack.facts, id) && pattern.test(normaliseText(`${pack.facts[id].section ?? ""}\n${pack.facts[id].text}`));
+        Object.hasOwn(pack.facts, id) && (says(pattern, pack.facts[id].section) || says(pattern, pack.facts[id].text));
       const source = entry.find(({ line }) => line.factIds.some(marks));
-      const marked = source ?? (heading !== undefined && pattern.test(normaliseText(heading)) ? entry[0] : undefined);
+      const marked = source ?? (says(pattern, heading) ? entry[0] : undefined);
       if (!marked) continue;
       const factId = marked.line.factIds.find(marks);
       report(
@@ -362,14 +603,14 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   // --- The CV ----------------------------------------------------------------
 
   const cvPlace = (where: string, scopes: FactScope[] | undefined, ownNames: string[], checkFirstWord = false): Place => ({
-    where, scopes, ownNames, checkFirstWord, outsideSources: false, impersonal: true, mayCiteNothing: false,
+    where, scopes, ownNames, checkFirstWord, prose: false, skillFactsCount: false, impersonal: true, mayCiteNothing: false,
   });
   const bulletLines = (where: string, bullets: DraftLine[], scopes: FactScope[] | undefined, names: string[]): PlacedLine[] =>
     bullets.map((line, i) => ({ place: cvPlace(`${where}.b${i}`, scopes, names), line }));
 
   function checkRole(role: DraftRole, position: number): void {
     const source = pack.roles.find((r) => r.id === role.roleId);
-    const where = source ? `cv.${source.id}` : `cv.roles.${position}`;
+    const where = roleWhere(pack, role.roleId, position);
     if (!source) report("unknown_role", where, `There is no role "${role.roleId}" in the master CV.`);
     else if (draft.cv.roles.findIndex((r) => r.roleId === role.roleId) < position) {
       report("structure", where, "This role appears twice. Merge the two entries.");
@@ -390,7 +631,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
     projects.forEach((project, i) => {
       const subrole = source?.subroles.find((sub) => sub.id === project.subroleId);
-      const at = subrole ? `cv.${subrole.id}` : `${where}.projects.${i}`;
+      const at = projectWhere(pack, role.roleId, project.subroleId, where, i);
       if (!subrole) report("unknown_id", at, `There is no project "${project.subroleId}" under this role.`);
       else if (projects.findIndex((p) => p.subroleId === project.subroleId) < i) {
         report("structure", at, "This project appears twice. Merge the two entries.");
@@ -413,7 +654,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     const ids = draft.cv.sideProjects.map((project) => project.projectId);
     draft.cv.sideProjects.forEach((project, i) => {
       const source = pack.sideProjects.find((p) => p.id === project.projectId);
-      const where = source ? `cv.${source.id}` : `cv.projects.${i}`;
+      const where = sideProjectWhere(pack, project.projectId, i);
       if (!source) report("unknown_id", where, `There is no side project "${project.projectId}" in the master CV.`);
       else if (ids.indexOf(project.projectId) < i) {
         report("structure", where, "This project appears twice. Merge the two entries.");
@@ -425,7 +666,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   }
 
   // Skill facts are left out: their items are compared one by one, so `React Native` does not vouch for `React`.
-  const wordedFacts = supportFrom(plannedFacts.filter((fact) => fact.kind !== "skill").map((fact) => fact.text));
+  const wordedFacts = supportFrom(plannedFacts.filter((fact) => fact.kind !== "skill").map(factText));
   const skillParts = (item: string) => item.split(/[(),/]|\s+(?:and|&)\s+/).map((part) => part.trim()).filter(Boolean);
   const packSkills = pack.skills.flatMap((group) => group.items.flatMap((item) => [item, ...skillParts(item)]));
 
@@ -441,7 +682,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     }
     const labels = supportFrom([
       ...pack.skills.flatMap((known) => [known.category, ...known.items]),
-      ...plannedFacts.map((fact) => fact.text),
+      ...plannedFacts.map(factText),
     ]);
     for (const term of untracedTerms(group.category, labels, { includeInitial: false })) {
       // Ordinary title-case labels ("Tools", "Ways of Working") are not claims.
@@ -453,25 +694,47 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       if (isKnownSkill(item) || (parts.length > 1 && parts.every(isKnownSkill))) continue;
       report("skill_untraced", where, `"${item}" is not in the master CV skills or any planned fact. Remove it.`);
     }
-    checkWording(where, [group.category, ...group.items].join("\n"));
+  }
+
+  /**
+   * The headline describes the candidate, so the job description is not a
+   * source. It may use the role title the request names (or the plan's, when
+   * the job text has it), the titles and project headings of the roles the
+   * plan keeps, the planned facts and the master CV skills.
+   */
+  function checkHeadline(headline: string): void {
+    const where = "cv.headline";
+    if (headline.trim() === "") {
+      report("structure", where, "The CV needs a headline.");
+      return;
+    }
+    if (!fits(where, headline)) return;
+    const text = readable(headline);
+    const kept = new Set(plan.roles.filter((role) => role.treatment !== "omit").map((role) => role.roleId));
+    const titles = pack.roles
+      .filter((role) => kept.has(role.id))
+      .flatMap((role) => [role.title, ...role.subroles.map((sub) => sub.heading)]);
+    const own = supportFrom([
+      ctx.role ?? "",
+      ...plannedJobTitle,
+      ...titles,
+      ...plannedFacts.map(factText),
+      ...pack.skills.flatMap((group) => group.items),
+    ]);
+    const place = cvPlace(where, undefined, [], true);
+    checkStrayNumerals(where, headline, plannedFacts);
+    const flagged = checkAbsolutes(where, text, plannedFacts);
+    checkNumbers(place, text, plannedFacts, flagged, NEVER_OUTSIDE);
+    reportUntracedTerms(place, text, plannedFacts, own, NEVER_OUTSIDE);
   }
 
   function checkCv(): void {
     const { cv } = draft;
     const omitted = new Set(ctx.roleKind?.omitSections ?? []);
-    if (cv.headline.trim() === "") report("structure", "cv.headline", "The CV needs a headline.");
-    else {
-      const text = normaliseText(cv.headline);
-      const titles = pack.roles.map((role) => role.title);
-      const place: Place = { ...cvPlace("cv.headline", undefined, titles, true), outsideSources: true };
-      const flagged = checkAbsolutes(place.where, text, plannedFacts);
-      // Terms may come from the job; numbers describe the candidate, so they may not.
-      checkNumbers({ ...place, outsideSources: false }, text, plannedFacts, flagged);
-      checkTerms(place, text, plannedFacts);
-      checkWording(place.where, text);
-    }
+    checkHeadline(cv.headline);
     if (!omitted.has("summary")) {
-      checkEntry([{ place: { ...cvPlace("cv.summary", undefined, []), impersonal: false }, line: cv.summary }]);
+      const place: Place = { ...cvPlace("cv.summary", undefined, []), impersonal: false, skillFactsCount: true };
+      checkEntry([{ place, line: cv.summary }]);
     }
     if (cv.roles.length === 0 && !omitted.has("experience")) report("structure", "cv.roles", "The CV needs at least one role.");
     cv.roles.forEach(checkRole);
@@ -493,19 +756,46 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   // --- Letter and reply ------------------------------------------------------
 
   const prosePlace = (where: string, mayCiteNothing: boolean): Place => ({
-    where, mayCiteNothing, ownNames: [], outsideSources: true, impersonal: false, checkFirstWord: false,
+    where, mayCiteNothing, ownNames: [], prose: true, skillFactsCount: true, impersonal: false, checkFirstWord: false,
   });
 
-  function checkSalutation(where: string, text: string): void {
-    if (text.trim() === "") {
+  function checkSalutation(where: string, raw: string): void {
+    if (raw.trim() === "") {
       report("structure", where, "The letter needs this line.");
       return;
     }
-    const normalised = normaliseText(text);
+    if (!fits(where, raw)) return;
+    const text = readable(raw);
     const place = { ...prosePlace(where, true), ownNames: config.terms.salutation };
-    checkNumbers(place, normalised, [], []);
-    checkTerms(place, normalised, []);
-    checkWording(where, normalised);
+    const outsideAllowed = outsideAllowedIn(place, text);
+    checkStrayNumerals(where, raw, []);
+    checkNumbers(place, text, [], [], outsideAllowed);
+    checkTerms(place, text, [], outsideAllowed);
+  }
+
+  // --- Banned content, in every string that can be printed ---------------------
+
+  function checkWording(): void {
+    for (const { where, text, source } of printableStrings(draft, pack)) {
+      if (text.trim() === "" || !fits(where, text)) continue;
+      const normalised = normaliseText(text);
+      for (const { rule, pattern } of banned) {
+        const match = pattern.exec(normalised);
+        if (!match) continue;
+        const quote = match[0].trim();
+        if (source === "draft") report(BANNED_CODES[rule.kind], where, `Remove "${quote}". ${rule.reason}`);
+        else {
+          // The model cannot fix master CV text; a client name or banned claim there still blocks, a style phrase warns.
+          const severity: IssueSeverity = rule.kind === "phrase" ? "warn" : "error";
+          report(BANNED_CODES[rule.kind], where, `The master CV text printed here has "${quote}". ${rule.reason}`, severity);
+        }
+      }
+      if (source !== "draft") continue;
+      for (const { topic, pattern } of topics) {
+        const match = pattern.exec(normalised);
+        if (match) report("conditional_topic", where, `Remove "${match[0]}": ${topic.label} belong here only when the job asks for them.`);
+      }
+    }
   }
 
   checkCv();
@@ -517,5 +807,6 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     checkSalutation("letter.closing", closing);
   }
   if (draft.reply) checkEntry([{ place: prosePlace("reply", false), line: draft.reply }]);
+  checkWording();
   return issues;
 }
