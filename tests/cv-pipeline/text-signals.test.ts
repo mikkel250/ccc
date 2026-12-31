@@ -78,6 +78,9 @@ describe("number extraction and matching", () => {
     ["5M users", "5 million users"],
     ["5m users", "5,000,000 users"],
     ["£3 million", "£3M"],
+    // After an amount, `a quarter` is the period it is paid over, not a fraction.
+    ["saved $20K a quarter", "saved $20K quarterly"],
+    ["30 a quarter", "30 per quarter"],
     // A four-digit count is a quantity, with or without the separator.
     ["served 2000 users", "served 2,000 users"],
     ["served 2,019 users", "served 2019 users"],
@@ -102,6 +105,9 @@ describe("number extraction and matching", () => {
     ["served 50K users", "served 50 users"],
     ["a $50K budget", "a €50K budget"],
     ["cut cost by a third", "served 33 clinics"],
+    // Without an amount before it, `a quarter` is still a fraction.
+    ["cut cost by a quarter", "saved $20K quarterly"],
+    ["tickets fell a quarter", "30 tickets per quarter"],
     ["10 years of work", "a team of 10 engineers"],
     ["30 ms", "30 seconds"],
     ["tens of thousands of users", "thousands of users"],

@@ -457,7 +457,10 @@ function scanWords(text: string, taken: NumberSignal[]): NumberSignal[] {
 
     const fraction = lookup(FRACTION_WORDS, next);
     const isParty = /^part(?:y|ies)$/.test(words[i + 2]?.text ?? "");
-    if (fraction !== undefined && !isParty && /^(?:a|one|two|three)$/.test(word)) {
+    // `$20K a quarter`: straight after an amount, `a quarter` is the period it covers, not a fraction.
+    const before = text.slice(0, start).trimEnd().length;
+    const isPeriod = word === "a" && next === "quarter" && taken.some((t) => t.end === before || t.unitEnd === before);
+    if (fraction !== undefined && !isParty && !isPeriod && /^(?:a|one|two|three)$/.test(word)) {
       const count = word === "a" ? 1 : SMALL_NUMBERS[word];
       if (count * fraction < 1) {
         add(i, i + 1, { value: count * fraction, unit: "fraction" });

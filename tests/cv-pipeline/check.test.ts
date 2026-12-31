@@ -287,8 +287,8 @@ describe("checkDraft: digits and number characters of any script", () => {
   passes("bullet", "Cut load time by about 35\u2009%.", ["e1.b1"]);
 
   it("accepts a number character the cited fact itself uses", () => {
-    const squared = packWithFacts({ "e1.b0": "Mapped 85 clinics over 40 km² with three engineers." });
-    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics across 40 km².", ["e1.b0"], {}, squared), []);
+    const squared = packWithFacts({ "e1.b0": "Mapped 85 clinics across 40 km² with three engineers." });
+    assert.deepEqual(codesAt("bullet", "Mapped 85 clinics in an area of 40 km².", ["e1.b0"], {}, squared), []);
     assert.deepEqual(codesAt("bullet", "Mapped 85 clinics across 40 km³.", ["e1.b0"], {}, squared), ["number_untraced"]);
   });
 });
