@@ -162,7 +162,8 @@ scan_semgrep() {
 scan_zizmor() {
   need zizmor || return 1
   make_tree || return 1
-  local args=(--format json) rc=0 n=0 f
+  # Without --strict-collection zizmor skips an input it cannot parse and passes.
+  local args=(--format json --strict-collection) rc=0 n=0 f
   while IFS= read -r -d '' f; do
     if [[ $f =~ ^\.github/workflows/[^/]+\.ya?ml$ ]]; then n=$((n + 1)); fi
   done < "$work/paths"
@@ -174,7 +175,7 @@ scan_zizmor() {
   if ((n > 0)); then
     (cd "$tree" && run zizmor "${args[@]}" .github) > "$work/zizmor.json" 2> "$work/zizmor.err" || rc=$?
   fi
-  report zizmor "$work/zizmor.json" "$n" || return 1
+  report zizmor "$work/zizmor.json" "$n" || { [[ -s $work/zizmor.json ]] || tool_failed zizmor "$rc" "$work/zizmor.err"; return 1; }
   # zizmor exits 10 or more when it has findings, which the report failed on.
   ((rc == 0)) || tool_failed zizmor "$rc" "$work/zizmor.err"
 }

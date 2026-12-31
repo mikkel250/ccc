@@ -132,6 +132,11 @@ grep -Eq '^semgrep: [0-9]+ files \([1-9][0-9]* under tests/\), 0 findings, 1 err
   fail 'semgrep error: the scan failed for another reason as well'
 ! grep -Eq 'expected at least|was not scanned' "$log" || fail 'semgrep error: a floor failed as well'
 restore
+# A workflow zizmor cannot parse fails the scan instead of being skipped, though
+# the workflows beside it are fine.
+printf '%s\n' 'on: [push' 'jobs: {' > .github/workflows/zz-selftest-unparseable.yml
+must_fail 'zizmor unparseable workflow' 'failed to load file://\.github/workflows/zz-selftest-unparseable\.yml' scan zizmor
+restore
 : > "$tmp/no-paths"
 must_fail 'empty export' '^export: no files to scan$' node scripts/security/scan-report.mjs export "$tmp/no-paths"
 
