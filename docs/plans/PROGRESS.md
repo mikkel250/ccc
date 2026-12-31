@@ -17,21 +17,23 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-Paused on 2026-12-31 at the owner's request (session reload), resumed the same day. The U1 to U3 worktrees are gone; their branches are kept. State at the pause:
+State on 2026-12-31, evening:
 
-- U1 `cli` provider, U2 pack and checks, U3 documents and rendering: three background workers, each in its own git worktree under `~/coding/worktrees/CCC/` on a `pi-subagents/U1-...`, `U2-...` or `U3-...` branch (`git worktree list` shows them). They commit on their branches and do not push. Nothing is merged into `feature/cv-pipeline` yet. If a worker died with the reload, read its branch log (U2 also keeps `tmp/u2-progress.md` in its worktree) and start a fresh worker from there.
-- U2 finished after the pause: commit `edb0f06` on its `pi-subagents/U2-...` branch, lint and tests green there (1111 passed), not yet reviewed or merged. One contract change: optional `Pack.referenceExample`. Notes for the merge and for U4:
-  - Loaders are async and throw `ServiceError`; `loadPack(dir, { extractDocxText })` needs the extractor from U3. `loadRoleKinds()` throws until `config/cv/role-kinds/` has files.
-  - Ids are 0-based (`e0.s0.b0`); doc facts use the file line number; project scope is `project:e0.s0`. Guide files are not citable unless also listed under `docs` in the manifest.
-  - Known false negatives to close or hand to the reviewer step: an ordinary capitalised first word that is in neither the JD nor the pack passes; tools the JD writes only in lower case are not picked up as JD terms; a role bullet can name any tool by citing a global skill fact; a letter that cites any fact can repeat a JD tool or number as if it were the candidate's own; one hedge covering two numbers protects only the first.
-  - Known false positives: `2000` read as a year against `2,000`; `over 3 months` meaning "during"; incidental `demo` or `staging` in a fact; `every` and `always` in letters; a recommended phrase in double quotes inside an avoid section becomes banned.
-  - Before wiring U4: run `loadPack` on the real pack and read the avoid list and generated claim rules.
-- U1 finished after the pause: commit `f8311a6` on its `pi-subagents/U1-...` branch, lint, tests and build green there (1037 tests), not yet reviewed or merged. Known gaps to check at merge: no real CLI was run (fake binary only), the Codex path is built from docs, a timeout kills the CLI process but not its children, and Claude may reject effort `none` or `minimal`.
-- U3 finished after the pause: commit `58b72fa` on its `pi-subagents/U3-...` branch, lint and tests green there, not yet reviewed or merged. Its report (measured layout values, env variables) is in the session's subagent artifacts; the code and `.env.example` section on that branch are the record.
-- U3 decision given to the worker: `docxToText` stays synchronous and reads the zip with `node:zlib`, no jszip.
-- Baseline: `scripts/cv-eval-baseline.ts` is written and loads the pack, but no baseline document exists yet. The one trial call (configured `TAILOR_MODEL` through OpenRouter) returned no response after about 130 seconds. OpenRouter credit left: about $1.28. Next step: retry once, and if it fails again run the baseline through the direct API provider for the same model family and record the swap.
+- **U1 to U3 are written, reviewed once and being fixed.** Each got a fresh Astra review (see Review log); all three were blocked. Fix workers are running, one per unit, in worktrees under `~/coding/worktrees/CCC/` on these branches (local only, not pushed):
+  - `unit/u1-cli-provider` (from `f8311a6`), worktree `u1`
+  - `unit/u2-fact-checks` (from `edb0f06`), worktree `u2`
+  - `unit/u3-docx-render` (from `58b72fa`), worktree `u3`
+  Each worker keeps `tmp/u<N>-fix-notes.md` in its worktree. The findings and the reviewed diffs are in the main checkout under `tmp/review/` (gitignored). The older `pi-subagents/U*` branches hold the pre-fix commits and can be deleted once the unit branches merge.
+- **After the fixes:** one Astra recheck per unit on the fix diff only, plus one adversarial pass for U1 and U2 (security boundary and fact checks). Reviewers cannot read git ranges: give them a diff file and a detached worktree, as in `tmp/review/`. Then merge the three unit branches into `feature/cv-pipeline`, run lint, tests and build there, and start U4.
+- **Baseline is done.** All seven JDs ran through today's pipeline (`scripts/cv-eval-baseline.ts`, configured model, reasoning effort `high`); documents are under `tmp/eval/baseline/<case>/`, outside git. Cost about $0.09.
 - The private eval set (seven JDs, baseline mode per JD, examples to withhold) is at `<pack>/eval-set.json`.
-- Not started: prompts, role-kind configs, the private pack manifest (parent session).
+- Not started: prompts, role-kind configs, the private pack manifest, U4 (parent session).
+
+Notes for the merge and for U4, from the U2 worker's first report (some change with the fixes; read `tmp/u2-fix-notes.md`):
+
+- Loaders are async and throw `ServiceError`; `loadPack(dir, { extractDocxText })` needs the extractor from U3. `loadRoleKinds()` throws until `config/cv/role-kinds/` has files.
+- Fact ids are 0-based (`e0.s0.b0`); project scope is `project:e0.s0`. Guide files are not citable unless also listed under `docs` in the manifest.
+- Before wiring U4: run `loadPack` on the real pack and read the avoid list and the generated banned rules. After the fixes every quoted phrase in an avoid section is banned, single words included, so expect to tune the pack's wording, not the code.
 
 ## Side lane: security scans and CI hardening (owner, 2026-12-31)
 
@@ -75,17 +77,39 @@ Rules for this lane: fix findings, never tune a scanner to pass; an ignore entry
 | 12 | Without LibreOffice the result is `needs_review` with `layout_unverified` | Never pass a layout nobody looked at |
 | 13 | The reference application's job posting was fetched from the public job board because it was not saved with the example | Needed as test JD number one |
 | 14 | Baseline uses today's default (`strict`) for in-field JDs and `flexible` for the three out-of-field ones, giving the old version its better mode | Fair comparison |
+| 15 | No direct Codex CLI adapter. `cli/codex/...` is refused with a message pointing at `cli/pi/openai-codex/<model>` | `codex` is not installed here, so its isolation could not be tested, and `--sandbox read-only` still lets the model read files. Pi with tools off was tested live |
+| 16 | Evidence rules for the code check: a CV line is supported only by the facts it cites; a skills-list fact does not support a tool inside a job or project bullet; in the letter, a sentence with "I" or "my" is supported only by cited facts, and other sentences may also use the JD and supplied research | Review found that JD terms and skill facts could back claims about the candidate's own work |
+| 17 | Every quoted phrase in an avoid section of the pack is banned, single words included | The voice guide's banned words are mostly single words; the first version dropped them |
+| 18 | Check patterns in `config/cv/*.json` are validated at load (no nested open-ended repeats, no backreferences) and pack text only ever becomes an escaped literal | Bounds matching time without a new dependency |
+| 19 | The orphan check keeps the "could the first word have fitted on the line above" rule; the plan's "last line of a block" wording was corrected | Poppler merges several paragraphs into one block |
+| 20 | The security lane's dependency upgrade keeps OpenTelemetry on the patched 0.223 line and removes the unused `html-to-text`, where PR #83 jumped to 0.301 with `legacy-peer-deps` | Clears the same advisories with a smaller change and no peer-dependency override |
 
 ## Findings
 
 - Today's schema (`references/json-curator/master-cv.schema.json`) rejects both local master CV files: the top-level `version` key, and in the pack copy a `note` key on one named project. With either file the current tailor fails closed ("Master CV configuration is invalid"). The baseline script strips those two keys so the old pipeline can run; the schema gets `version` and `note` in the pipeline work.
 - Both local master CV files are world-readable (mode 644), which the path loader refuses. The baseline passes the content through `MASTER_CV_JSON` instead.
+- The local `.env` sets `TAILOR_REASONING_EFFORT=max`. With the configured model through OpenRouter that returns an empty answer after about 130 seconds, and the tailor reports 503. The same call at `high` answers in about a minute. The baseline ran at `high`.
 
 ## Open questions for the owner
 
 Collected here as they come up; none of them blocks the build.
 
 - Does production's `MASTER_CV_JSON` carry the `version` key? If it does, production tailoring is failing with a 503 today.
+- Your local `.env` has `TAILOR_REASONING_EFFORT=max`, which makes today's tailor fail on the configured model (see Findings). Set it to `high` unless you chose `max` on purpose.
+- OpenAI models run through Pi's `openai-codex` provider (decisions 9 and 15). OpenAI's published guidance allows ChatGPT-plan sign-in for local personal projects but does not name Pi. If you would rather not rely on that reading, remove the `cli/pi/openai-codex/...` entries from the model chains; nothing else depends on them.
+
+## Review log
+
+| What | Reviewer | Findings | Fixed |
+|---|---|---|---|
+| U1 `cli` provider, `6e9f409..f8311a6` | Astra (`reviewer`), fresh context | 2 P0, 3 P1, 2 P2. Blocked | fix worker running |
+| U2 pack loader and checks, `6e9f409..edb0f06` | Astra (`reviewer`), fresh context | 1 P0, 7 P1, 2 P2. Blocked | fix worker running |
+| U3 documents and rendering, `6e9f409..58b72fa` | Astra (`reviewer`), fresh context | 4 P1, 3 P2. Blocked | fix worker running; one P2 (orphan rule) declined, plan wording corrected instead |
+| PR #96 dependency upgrade | `review-pr --full`: Astra adversarial, CodeRabbit, frontier lead | Adversarial: 2 P3 (test strength). CodeRabbit: 1 question (Edge build of the instrumentation file). Frontier: still running | both P3 fixed locally (`26aa437`); CodeRabbit question checked: build and dev server are clean |
+
+## API spend
+
+Cap: $25. Spent so far: about $0.10 (OpenRouter: baseline runs and probes). OpenRouter credit left: $1.19.
 
 ## Open PRs from the finish-line plan
 
