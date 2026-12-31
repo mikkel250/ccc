@@ -251,6 +251,15 @@ describe("docxToText archive checks", () => {
     assert.ok(readMs < wholeMs / 3, `read in ${readMs} ms; inflating the other entry takes ${wholeMs} ms`);
   });
 
+  it("refuses an archive where another entry's name resolves to the document part", async () => {
+    const zip = new JSZip();
+    zip.file(DOCUMENT, `<w:document><w:body>${BODY}</w:body></w:document>`);
+    zip.file("word/media/../document.xml", `<w:document><w:body><w:p><w:r><w:t>Swapped</w:t></w:r></w:p></w:body></w:document>`);
+    const archive = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+    assert.ok(archive.includes("word/media/../document.xml"));
+    await assert.rejects(docxToText(archive), { message: GENERIC });
+  });
+
   it("stops inflating a document part that expands far past its limit", async () => {
     const zip = new JSZip();
     zip.file(DOCUMENT, Buffer.alloc(64 * 1024 * 1024));

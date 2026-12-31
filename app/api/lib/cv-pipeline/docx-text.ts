@@ -27,6 +27,8 @@ function byteLimit(key: string, defaultValue: number): number {
  * Inflates one entry, handing each chunk to `keep`.
  * Rejects as soon as more than `maxBytes` have come out, and stops the stream:
  * jszip then finishes the input block it is on (16 KiB) and reads no further.
+ * What that one block still inflates to (about 16 MiB at deflate's best ratio)
+ * sits in the paused stream until it is collected.
  */
 function inflateEntry(
   entry: JSZip.JSZipObject,
@@ -52,6 +54,8 @@ function inflateEntry(
 async function readDocumentPart(archive: Buffer): Promise<Buffer> {
   if (archive.length > byteLimit("CV_DOCX_MAX_BYTES", DEFAULT_MAX_ARCHIVE_BYTES)) unreadable();
   const part = (await JSZip.loadAsync(archive)).file(DOCUMENT_PART) ?? unreadable();
+  // jszip resolves `..` and `.` in names, so a later `word/x/../document.xml` would take this entry's place.
+  if (part.unsafeOriginalName !== DOCUMENT_PART) unreadable();
   const chunks: Buffer[] = [];
   await inflateEntry(part, byteLimit("CV_DOCX_TEXT_MAX_BYTES", DEFAULT_MAX_DOCUMENT_BYTES), (chunk) =>
     chunks.push(chunk)
