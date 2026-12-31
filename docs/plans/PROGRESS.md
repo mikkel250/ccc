@@ -39,8 +39,8 @@ Runs next to the pipeline on its own branches from `main`; nothing from it goes 
 
 Order and state:
 
-1. ccc PR: scans and self-test, `security` workflow, hardened `ci.yml`, Dependabot, `AGENTS.md`. Branch `ci/security-scans`, worktree `~/coding/worktrees/CCC/security-scans`. State: worker starting.
-2. ccc PR: the Next 16 and OpenTelemetry upgrade from PR #83, only if Trivy flags the advisories it clears. State: not started.
+1. ccc PR: scans and self-test, `security` workflow, hardened `ci.yml`, Dependabot, `AGENTS.md`. Branch `ci/security-scans`, worktree `~/coding/worktrees/CCC/security-scans`. State: worker running. One gitleaks finding in history, a placeholder in `.env.example` (verified false positive, to be allowlisted narrowly); no real secret found.
+2. ccc PR #96 (`chore/deps-high-advisories`, worktree `~/coding/worktrees/CCC/deps-upgrade`): dependency upgrade. Trivy reported 9 distinct HIGH advisories on `main` and 0 on this branch; lint, tests and build pass locally. It supersedes #83: Next 16.5.3, OpenTelemetry on the patched 0.223 line (no `legacy-peer-deps`, Langfuse unchanged), `ws` 8.23.4, and the unused `html-to-text` removed. State: PR open, `review-pr --full` running (output under `~/.local/state/pi-reviews/deps-upgrade-pr96-*`). It merges before PR 1 so the Trivy job can be green. Done in the session because the background route for it was refused.
 3. ccc ruleset "Protect main" (id 16900270): required checks (CI `check` plus every scan job, strict), admin bypass removed, Dependabot security updates on. One-time owner authorization; the hard stop on settings applies again afterwards. Before and after JSON go in a PR. Proof: a throwaway PR that fails a scan must be refused. State: waiting for 1.
 4. Merge `main` into `feature/cv-pipeline`; fix what the scans find in pipeline code. State: waiting for 1.
 5. ccc-frontend: 1 to 3 again (it has no ruleset yet). State: waiting for the ccc PR to settle the design.
