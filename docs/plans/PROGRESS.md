@@ -17,9 +17,13 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-- U1 `cli` provider, U2 pack and checks, U3 documents and rendering: parallel workers in git worktrees.
-- Baseline: today's pipeline on the seven test JDs, output under `tmp/eval/baseline/`.
-- Prompts, role-kind configs and the private pack manifest: parent session.
+Paused on 2026-12-31 at the owner's request (session reload). State at the pause:
+
+- U1 `cli` provider, U2 pack and checks, U3 documents and rendering: three background workers, each in its own git worktree under `~/coding/worktrees/CCC/` on a `pi-subagents/U1-...`, `U2-...` or `U3-...` branch (`git worktree list` shows them). They commit on their branches and do not push. Nothing is merged into `feature/cv-pipeline` yet. If a worker died with the reload, read its branch log (U2 also keeps `tmp/u2-progress.md` in its worktree) and start a fresh worker from there.
+- U3 decision given to the worker: `docxToText` stays synchronous and reads the zip with `node:zlib`, no jszip.
+- Baseline: `scripts/cv-eval-baseline.ts` is written and loads the pack, but no baseline document exists yet. The one trial call (configured `TAILOR_MODEL` through OpenRouter) returned no response after about 130 seconds. OpenRouter credit left: about $1.28. Next step: retry once, and if it fails again run the baseline through the direct API provider for the same model family and record the swap.
+- The private eval set (seven JDs, baseline mode per JD, examples to withhold) is at `<pack>/eval-set.json`.
+- Not started: prompts, role-kind configs, the private pack manifest (parent session).
 
 ## Next
 
@@ -50,9 +54,16 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 | 13 | The reference application's job posting was fetched from the public job board because it was not saved with the example | Needed as test JD number one |
 | 14 | Baseline uses today's default (`strict`) for in-field JDs and `flexible` for the three out-of-field ones, giving the old version its better mode | Fair comparison |
 
+## Findings
+
+- Today's schema (`references/json-curator/master-cv.schema.json`) rejects both local master CV files: the top-level `version` key, and in the pack copy a `note` key on one named project. With either file the current tailor fails closed ("Master CV configuration is invalid"). The baseline script strips those two keys so the old pipeline can run; the schema gets `version` and `note` in the pipeline work.
+- Both local master CV files are world-readable (mode 644), which the path loader refuses. The baseline passes the content through `MASTER_CV_JSON` instead.
+
 ## Open questions for the owner
 
 Collected here as they come up; none of them blocks the build.
+
+- Does production's `MASTER_CV_JSON` carry the `version` key? If it does, production tailoring is failing with a 503 today.
 
 ## Open PRs from the finish-line plan
 
