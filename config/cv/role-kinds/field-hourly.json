@@ -1,0 +1,22 @@
+{
+  "id": "field-hourly",
+  "label": "Hourly, field and hands-on work",
+  "describes": "Hourly, shift, seasonal or hands-on work: service staff, field technician, driver, warehouse, trades assistant, front desk, retail.",
+  "lead": "Reliability and directly relevant hands-on experience first: similar work done before, physical or customer-facing duties, licences and certifications the posting asks for, availability where the facts state it.",
+  "condense": "Technology and office careers condense into one or two lines. Software side projects, technical skill lists and long summaries go.",
+  "experienceHeading": "Relevant Experience",
+  "additionalExperienceHeading": "Additional Experience",
+  "omitSections": [
+    "projects"
+  ],
+  "sectionOrder": [
+    "summary",
+    "skills",
+    "experience",
+    "education",
+    "certifications"
+  ],
+  "maxCvPages": 1,
+  "targetCvWords": 450,
+  "targetLetterWords": 240
+}

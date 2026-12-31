@@ -1,0 +1,20 @@
+{
+  "id": "recruiting",
+  "label": "Recruiting and talent",
+  "describes": "Finds, assesses and hires people: recruiter, technical recruiter, sourcer, talent partner, people operations with a hiring focus.",
+  "lead": "Hiring, interviewing, training and managing people in any role, and the judgement behind it. For technical recruiting, engineering experience is told as the ability to assess engineers and talk to them credibly.",
+  "condense": "Engineering projects shrink to a short account of the stack and level worked at. Side projects usually go.",
+  "omitSections": [
+    "certifications"
+  ],
+  "sectionOrder": [
+    "summary",
+    "experience",
+    "skills",
+    "education",
+    "projects"
+  ],
+  "maxCvPages": 2,
+  "targetCvWords": 800,
+  "targetLetterWords": 320
+}

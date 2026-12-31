@@ -131,6 +131,13 @@ export interface RoleKind {
   lead: string;
   /** What shrinks or goes. Shown to the planner and writer. */
   condense: string;
+  /** Heading for the experience section. Default "Experience". */
+  experienceHeading?: string;
+  /**
+   * When set, roles the plan marks `additional` print in a second experience
+   * section under this heading, straight after the first (e.g. "Additional Experience").
+   */
+  additionalExperienceHeading?: string;
   /** Sections never printed for this kind. */
   omitSections: CvSectionId[];
   sectionOrder: CvSectionId[];
@@ -162,7 +169,11 @@ export interface Plan {
   needs: PlanNeed[];
   /** What the top third of page 1 must establish. */
   leadWith: string;
-  roles: { roleId: string; treatment: RoleTreatment; subroleIds?: string[]; reason?: string }[];
+  /**
+   * `additional`: print under the role kind's additional-experience heading
+   * (ignored when the kind has none).
+   */
+  roles: { roleId: string; treatment: RoleTreatment; subroleIds?: string[]; additional?: boolean; reason?: string }[];
   sideProjectIds: string[];
   /** Every fact the writer may use. */
   factIds: string[];

@@ -1,0 +1,20 @@
+{
+  "id": "customer-support",
+  "label": "Customer support",
+  "describes": "Answers and resolves customer problems: support specialist, support engineer, technical support, help desk, customer experience.",
+  "lead": "Direct work with customers and their problems: volume, channels, hard cases, fixes that stopped a problem coming back, documentation written for customers or colleagues. Technical depth appears as the ability to diagnose, not as a build list.",
+  "condense": "Engineering projects shrink to the parts that show troubleshooting, communication or product knowledge. Side projects usually go unless the posting asks for technical support of a similar product.",
+  "omitSections": [
+    "certifications"
+  ],
+  "sectionOrder": [
+    "summary",
+    "experience",
+    "skills",
+    "education",
+    "projects"
+  ],
+  "maxCvPages": 2,
+  "targetCvWords": 800,
+  "targetLetterWords": 320
+}
