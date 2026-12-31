@@ -9,6 +9,7 @@
  * The direct Codex CLI is refused: `codex exec --sandbox read-only` still lets
  * the model read files. OpenAI models run through Pi (`cli/pi/openai-codex/...`).
  */
+import { constants as bufferConstants } from "node:buffer";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -85,10 +86,17 @@ function getCliKillGraceMs(): number {
   );
 }
 
-function getCliMaxOutputBytes(): number {
-  return Math.max(
-    1,
-    getEnvNumber("CLI_MAX_OUTPUT_BYTES", DEFAULT_CLI_MAX_OUTPUT_BYTES)
+/**
+ * Most output a run may print. Never above what one string can hold, so the
+ * captured output can always be decoded, however large the setting.
+ */
+export function getCliMaxOutputBytes(): number {
+  return Math.min(
+    bufferConstants.MAX_STRING_LENGTH,
+    Math.max(
+      1,
+      getEnvNumber("CLI_MAX_OUTPUT_BYTES", DEFAULT_CLI_MAX_OUTPUT_BYTES)
+    )
   );
 }
 

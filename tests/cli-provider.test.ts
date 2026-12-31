@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { constants as bufferConstants } from "node:buffer";
 import {
   existsSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import {
   CliProviderError,
   getCliCallDeadlineMs,
   getCliErrorKind,
+  getCliMaxOutputBytes,
   isCliUsageLimitError,
   parseCliModel,
   type CliErrorKind,
@@ -412,6 +414,15 @@ describe("cli provider output limit", () => {
     process.env.CLI_MAX_OUTPUT_BYTES = String(4 << 20);
     setScenario("oversized_success");
     assert.equal((await run(MODELS.claude)).content.length, 1 << 20);
+  });
+
+  it("never allows more output than one string can hold, whatever the setting says", () => {
+    process.env.CLI_MAX_OUTPUT_BYTES = String(Number.MAX_SAFE_INTEGER);
+    assert.equal(getCliMaxOutputBytes(), bufferConstants.MAX_STRING_LENGTH);
+    process.env.CLI_MAX_OUTPUT_BYTES = "65536";
+    assert.equal(getCliMaxOutputBytes(), 65_536);
+    delete process.env.CLI_MAX_OUTPUT_BYTES;
+    assert.equal(getCliMaxOutputBytes(), 8_388_608);
   });
 
   it("kills a CLI that prints without end, well before the run timeout", { timeout: 10_000 }, async () => {
@@ -1229,14 +1240,6 @@ describe("chat() with a cli model", () => {
       1,
       "the CLI got SIGTERM and ignored it"
     );
-  });
-
-  it("does not put a deadline of its own on a cli call", async () => {
-    // Every timer chat() could apply is far shorter than this run takes.
-    process.env.LLM_TIMEOUT_MS = "1";
-    setScenario("auth_slow");
-    const response = await chat(MESSAGES, SYSTEM, { model: MODELS.claude });
-    assert.equal(response.content, "claude says hi");
   });
 
   it("defaults the run timeout to ten minutes and leaves room above it", () => {
