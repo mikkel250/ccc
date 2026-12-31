@@ -3,18 +3,22 @@ import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getCheckConfigDir, loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
+import { getCheckConfigDir, getCheckLimits, loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
+import { ServiceError } from "../../app/api/lib/errors";
 
 const SHIPPED = join(process.cwd(), "config/cv");
 
 describe("loadCheckConfig", () => {
   let dir = "";
-  const savedDir = process.env.CV_CHECK_CONFIG_DIR;
+  const LIMIT_KEYS = ["CV_CHECK_MAX_PATTERN_CHARS", "CV_CHECK_MAX_TEXT_CHARS", "CV_CHECK_MAX_SOURCE_CHARS"];
+  const saved = new Map(["CV_CHECK_CONFIG_DIR", ...LIMIT_KEYS].map((key) => [key, process.env[key]]));
   afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
     dir = "";
-    if (savedDir === undefined) delete process.env.CV_CHECK_CONFIG_DIR;
-    else process.env.CV_CHECK_CONFIG_DIR = savedDir;
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   function withFile(name: string, content: string): string {
     dir = mkdtempSync(join(tmpdir(), "check-config-"));
@@ -46,5 +50,65 @@ describe("loadCheckConfig", () => {
     );
     rmSync(dir, { recursive: true });
     await assert.rejects(loadCheckConfig(withFile("exempt-terms.json", '{"exempt":[]}')), /exempt-terms\.json/);
+  });
+
+  it("loads the known tools, the hedge abbreviations and the coordination words", async () => {
+    const config = await loadCheckConfig(SHIPPED);
+    for (const tool of ["Terraform", "Zendesk", "Salesforce", "Power BI", "Google Sheets"]) {
+      assert.ok(config.terms.knownTools?.includes(tool), tool);
+    }
+    assert.ok((config.terms.knownTools ?? []).length >= 200);
+    assert.deepEqual(config.qualifiers.hedges.abbreviations, ["est", "approx", "ca"]);
+    assert.ok(config.qualifiers.hedges.coordination?.joiners.includes("and"));
+    assert.ok(config.qualifiers.hedges.coordination?.fillers.includes("another"));
+    await assert.rejects(loadCheckConfig(withFile("known-tools.json", '["Terraform", 7]')), /known-tools\.json/);
+    rmSync(dir, { recursive: true });
+    await assert.rejects(loadCheckConfig(withFile("known-tools.json", '{"tools":[]}')), /known-tools\.json/);
+  });
+
+  it("fills the limits from the environment, with defaults", async () => {
+    for (const key of LIMIT_KEYS) delete process.env[key];
+    assert.deepEqual(getCheckLimits(), { maxPatternChars: 1000, maxTextChars: 4000, maxSourceChars: 100000 });
+    process.env.CV_CHECK_MAX_PATTERN_CHARS = "2000";
+    process.env.CV_CHECK_MAX_TEXT_CHARS = "500";
+    process.env.CV_CHECK_MAX_SOURCE_CHARS = "0";
+    const config = await loadCheckConfig(SHIPPED);
+    assert.deepEqual(config.limits, { maxPatternChars: 2000, maxTextChars: 500, maxSourceChars: 1 });
+  });
+
+  it("rejects an unsafe pattern in every pattern file, naming the file and entry but not the pattern", async () => {
+    const nested = "(?:hush+\\s?)+$";
+    const cases: [string, string][] = [
+      ["banned-phrases.json", JSON.stringify([{ id: "bad_phrase", pattern: nested, reason: "r" }])],
+      ["absolutes.json", JSON.stringify([{ id: "bad_absolute", pattern: "(hush)\\1" }])],
+      [
+        "conditional-topics.json",
+        JSON.stringify([{ id: "bad_topic", label: "l", mention: "\\bok\\b", jobPattern: nested }]),
+      ],
+      [
+        "conditional-topics.json",
+        JSON.stringify([{ id: "bad_topic", label: "l", mention: "(hush*)*", jobPattern: "\\bok\\b" }]),
+      ],
+    ];
+    for (const [file, content] of cases) {
+      await assert.rejects(loadCheckConfig(withFile(file, content)), (error: unknown) => {
+        assert.ok(error instanceof ServiceError);
+        assert.ok(error.message.includes(file), error.message);
+        assert.match(error.message, /bad_(?:phrase|absolute|topic)/);
+        assert.doesNotMatch(error.message, /hush/);
+        return true;
+      });
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it("rejects a pattern longer than the configured maximum", async () => {
+    process.env.CV_CHECK_MAX_PATTERN_CHARS = "20";
+    await assert.rejects(loadCheckConfig(SHIPPED), (error: unknown) => {
+      assert.ok(error instanceof ServiceError);
+      assert.match(error.message, /\.json entry "[a-z_]+"/);
+      assert.match(error.message, /too long/);
+      return true;
+    });
   });
 });

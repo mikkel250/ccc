@@ -1,12 +1,16 @@
 /**
  * Loads the public word lists and patterns behind `checkDraft` from
  * `config/cv/*.json`. Load once and pass the result in; `checkDraft` does no I/O.
+ *
+ * Every pattern is screened by `unsafePatternReason` before it is compiled, so
+ * a pattern that could stall the process is a load error. The error names the
+ * file and the entry id, never the pattern.
  */
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { getEnvNumber, getEnvString } from "../../../../lib/env";
 import { ServiceError } from "../errors";
-import { compilePattern } from "./text-signals";
+import { compilePattern, unsafePatternReason, type UnsafePatternReason } from "./text-signals";
 import type { HedgeClass, HedgeConfig, TermRules } from "./text-signals";
 import type { BannedRule } from "./types";
 
@@ -42,6 +46,8 @@ export interface CheckConfig {
   qualifiers: { hedges: HedgeConfig; status: StatusClass[] };
   absolutes: AbsoluteRule[];
   conditionalTopics: ConditionalTopic[];
+  /** From the environment at load time, not from the JSON files. */
+  limits: CheckLimits;
 }
 
 /** Bounds on what the configured patterns are and what they are run over. */
@@ -92,12 +98,25 @@ function asCount(value: unknown, where: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) fail(where, "a positive whole number");
   return value;
 }
-function asPattern(value: unknown, where: string): string {
+const UNSAFE_PATTERN: Record<UnsafePatternReason, string> = {
+  too_long: "too long (see CV_CHECK_MAX_PATTERN_CHARS)",
+  backreference: "unsafe: it uses a backreference",
+  nested_quantifier: "unsafe: it repeats a group that already repeats without a limit",
+};
+
+/** Read one pattern of the entry `id` in `file`. Screened first, compiled second, never run here. */
+function asPattern(value: unknown, where: string, entry: { file: string; id: string; maxChars: number }): string {
   const source = asText(value, where);
+  const field = where.slice(where.lastIndexOf(".") + 1);
+  const reject = (problem: string): never => {
+    throw new ServiceError(`CV check config ${entry.file} entry "${entry.id}": ${field} is ${problem}`);
+  };
+  const unsafe = unsafePatternReason(source, entry.maxChars);
+  if (unsafe !== undefined) reject(UNSAFE_PATTERN[unsafe]);
   try {
     compilePattern(source);
   } catch {
-    fail(where, "a valid regular expression");
+    reject("not a valid regular expression");
   }
   return source;
 }
@@ -116,13 +135,15 @@ function parseHedgeClass(value: unknown, where: string): HedgeClass {
   };
 }
 
-function parseTopic(value: unknown, where: string): ConditionalTopic {
+function parseTopic(value: unknown, where: string, maxChars: number): ConditionalTopic {
   const o = asObject(value, where);
+  const id = asText(o.id, `${where}.id`);
+  const entry = { file: "conditional-topics.json", id, maxChars };
   const topic: ConditionalTopic = {
-    id: asText(o.id, `${where}.id`),
+    id,
     label: asText(o.label, `${where}.label`),
-    mention: asPattern(o.mention, `${where}.mention`),
-    jobPattern: asPattern(o.jobPattern, `${where}.jobPattern`),
+    mention: asPattern(o.mention, `${where}.mention`, entry),
+    jobPattern: asPattern(o.jobPattern, `${where}.jobPattern`, entry),
   };
   if (o.planFlag === undefined) return topic;
   if (o.planFlag !== "jdAsksForAiCoding") fail(`${where}.planFlag`, '"jdAsksForAiCoding"');
@@ -138,21 +159,27 @@ async function readJson(dir: string, file: string): Promise<unknown> {
 }
 
 export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promise<CheckConfig> {
-  const [phrases, terms, qualifiers, absolutes, topics] = await Promise.all(
-    ["banned-phrases.json", "exempt-terms.json", "qualifiers.json", "absolutes.json", "conditional-topics.json"].map(
-      (file) => readJson(dir, file)
-    )
+  const [phrases, terms, qualifiers, absolutes, topics, tools] = await Promise.all(
+    [
+      "banned-phrases.json", "exempt-terms.json", "qualifiers.json", "absolutes.json", "conditional-topics.json",
+      "known-tools.json",
+    ].map((file) => readJson(dir, file))
   );
+  const limits = getCheckLimits();
+  const maxChars = limits.maxPatternChars;
   const t = asObject(terms, "exempt-terms.json");
   const q = asObject(qualifiers, "qualifiers.json");
   const h = asObject(q.hedges, "qualifiers.json hedges");
+  const coordination = h.coordination === undefined ? undefined : asObject(h.coordination, "qualifiers.json coordination");
   return {
+    limits,
     bannedPhrases: asList(phrases, "banned-phrases.json", (value, where) => {
       const o = asObject(value, where);
+      const id = asText(o.id, `${where}.id`);
       return {
-        id: asText(o.id, `${where}.id`),
+        id,
         kind: "phrase" as const,
-        pattern: asPattern(o.pattern, `${where}.pattern`),
+        pattern: asPattern(o.pattern, `${where}.pattern`, { file: "banned-phrases.json", id, maxChars }),
         reason: asText(o.reason, `${where}.reason`),
       };
     }),
@@ -161,6 +188,7 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
       capitalisedOnly: asTexts(t.capitalisedOnly, "exempt-terms.json capitalisedOnly"),
       salutation: asTexts(t.salutation, "exempt-terms.json salutation"),
       aliases: asList(t.aliases, "exempt-terms.json aliases", asTexts),
+      knownTools: asTexts(tools, "known-tools.json"),
     },
     qualifiers: {
       hedges: {
@@ -168,6 +196,15 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
         wideWindowTokens: asCount(h.wideWindowTokens, "qualifiers.json wideWindowTokens"),
         afterWindowTokens: asCount(h.afterWindowTokens, "qualifiers.json afterWindowTokens"),
         ignore: asTexts(h.ignore, "qualifiers.json ignore"),
+        abbreviations: h.abbreviations === undefined ? [] : asTexts(h.abbreviations, "qualifiers.json abbreviations"),
+        ...(coordination === undefined
+          ? {}
+          : {
+              coordination: {
+                joiners: asTexts(coordination.joiners, "qualifiers.json coordination.joiners"),
+                fillers: asTexts(coordination.fillers, "qualifiers.json coordination.fillers"),
+              },
+            }),
         classes: asList(h.classes, "qualifiers.json classes", parseHedgeClass),
       },
       status: asList(q.status, "qualifiers.json status", (value, where) => {
@@ -181,8 +218,9 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
     },
     absolutes: asList(absolutes, "absolutes.json", (value, where) => {
       const o = asObject(value, where);
-      return { id: asText(o.id, `${where}.id`), pattern: asPattern(o.pattern, `${where}.pattern`) };
+      const id = asText(o.id, `${where}.id`);
+      return { id, pattern: asPattern(o.pattern, `${where}.pattern`, { file: "absolutes.json", id, maxChars }) };
     }),
-    conditionalTopics: asList(topics, "conditional-topics.json", parseTopic),
+    conditionalTopics: asList(topics, "conditional-topics.json", (value, where) => parseTopic(value, where, maxChars)),
   };
 }

@@ -486,6 +486,15 @@ export interface HedgeConfig {
   afterWindowTokens: number;
   /** Phrases that contain a hedge word without hedging. */
   ignore: string[];
+  /** Short forms whose full stop does not end the sentence a hedge stands in: `Est. $120K`. */
+  abbreviations?: string[];
+  /** How a hedge reaches the quantities joined to the one it stands before ("an estimated $40K a year and $20K a quarter"). */
+  coordination?: {
+    /** Words that join two quantities. */
+    joiners: string[];
+    /** The only other words allowed between the joiner and the next quantity; anything else starts a new statement. */
+    fillers: string[];
+  };
   classes: HedgeClass[];
 }
 
@@ -550,6 +559,11 @@ export interface TermRules {
   capitalisedOnly: string[];
   /** Groups of names for the same thing. */
   aliases: string[][];
+  /**
+   * Tool and technology names that need a source in any case and position (`terraform`, `Kafka pipelines`).
+   * A name also listed in `capitalisedOnly` is checked only when capitalised.
+   */
+  knownTools?: string[];
 }
 
 export interface Term {
