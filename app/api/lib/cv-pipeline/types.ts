@@ -45,7 +45,7 @@ export interface PackRole {
   /** Title line exactly as the master CV has it (separator normalised, no em dash). */
   title: string;
   location?: string;
-  /** Source dates, e.g. "Sep 2023 - May 2025". */
+  /** Source dates, e.g. "Mar 2019 - Jun 2022". */
   dates: string;
   /** Years only, e.g. "2023 – 2025", "2023", "2025 – Present". Derived in code. */
   years: string;
