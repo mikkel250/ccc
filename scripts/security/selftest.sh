@@ -250,6 +250,12 @@ printf 'GITHUB_TOKEN=%s\n' "$t_trivy" > zz-selftest/trivy-secret.txt
 # Semgrep: a shell spawn under tests/, which its default ignores would skip.
 printf '%s\n' 'import { spawnSync } from "node:child_process";' \
   'spawnSync("ls", [process.argv[2] ?? "."], { shell: true });' > tests/zz-selftest.test.ts
+# The same in a file over Semgrep's default size limit of 1,000,000 bytes.
+{
+  cat tests/zz-selftest.test.ts
+  awk 'BEGIN { for (i = 0; i < 20000; i++) print "// zz-selftest padding, only here to make this file large." }'
+} > zz-selftest/large.ts
+(($(wc -c < zz-selftest/large.ts) > 1000000)) || fail "the large Semgrep plant is not over the size limit"
 
 # zizmor: pull_request_target with template injection.
 # shellcheck disable=SC2016 # planted workflow expression, not expanded here
@@ -299,6 +305,7 @@ expect trivy '^  HIGH zz-selftest/vuln-dev/package-lock\.json CVE-2024-21538 cro
 expect trivy '^  HIGH zz-selftest/Dockerfile:2 DS-0002$'
 expect trivy '^  CRITICAL zz-selftest/trivy-secret\.txt:1 github-pat$'
 expect semgrep '^  [A-Z]+ tests/zz-selftest\.test\.ts:2 [a-z.-]+\.spawn-shell-true$'
+expect semgrep '^  [A-Z]+ zz-selftest/large\.ts:2 [a-z.-]+\.spawn-shell-true$'
 expect zizmor '^  [A-Za-z]+ \.github/workflows/zz-selftest\.yml:[0-9]+ template-injection$'
 expect zizmor '^  [A-Za-z]+ \.github/workflows/zz-selftest\.yml:[0-9]+ dangerous-triggers$'
 echo "selftest: every scanner failed on its planted problem"

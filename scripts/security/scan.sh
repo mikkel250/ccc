@@ -150,11 +150,12 @@ scan_semgrep() {
   # Semgrep's default ignores, which skip test directories. A rule that times
   # out on a file is an error and fails the scan, so each rule gets 30 seconds
   # a file instead of the default 5, which a busy machine does not always meet.
+  # --max-target-bytes 0: the default silently skips files over 1,000,000 bytes.
   need semgrep || return 1
   make_tree || return 1
   local rc=0
   (cd "$tree" && SEMGREP_SEND_METRICS=on run semgrep scan --config auto --metrics on \
-    --timeout 30 --disable-version-check --json --quiet .) > "$work/semgrep.json" 2> "$work/semgrep.err" || rc=$?
+    --timeout 30 --max-target-bytes 0 --disable-version-check --json --quiet .) > "$work/semgrep.json" 2> "$work/semgrep.err" || rc=$?
   report semgrep "$work/semgrep.json" || { [[ -s $work/semgrep.json ]] || tool_failed semgrep "$rc" "$work/semgrep.err"; return 1; }
   ((rc == 0)) || tool_failed semgrep "$rc" "$work/semgrep.err"
 }
