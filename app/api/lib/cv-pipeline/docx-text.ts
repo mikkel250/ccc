@@ -1,9 +1,9 @@
 /**
  * Plain text of a .docx: paragraphs in order, tabs kept, list items marked.
  *
- * jszip reads the archive. Every entry is checked against the CRC and size in
- * the central directory, which is where jszip takes them from: local headers
- * and data descriptors are not consulted.
+ * jszip reads the directory, and only word/document.xml is inflated. The
+ * archive's other entries and all CRCs are not checked: the inputs are the
+ * owner's own files and documents this pipeline built.
  */
 import JSZip from "jszip";
 import { getEnvNumber } from "../../../../lib/env";
@@ -24,7 +24,7 @@ function byteLimit(key: string, defaultValue: number): number {
 }
 
 /**
- * Inflates one entry and resolves with its size, handing each chunk to `keep`.
+ * Inflates one entry, handing each chunk to `keep`.
  * Rejects as soon as more than `maxBytes` have come out, and stops the stream:
  * jszip then finishes the input block it is on (16 KiB) and reads no further.
  */
@@ -32,7 +32,7 @@ function inflateEntry(
   entry: JSZip.JSZipObject,
   maxBytes: number,
   keep: (chunk: Buffer) => void
-): Promise<number> {
+): Promise<void> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const stream = entry.nodeStream("nodebuffer");
@@ -44,21 +44,14 @@ function inflateEntry(
         reject(new Error(UNREADABLE));
       })
       .on("error", reject)
-      .on("end", () => resolve(size));
+      .on("end", () => resolve());
   });
 }
 
-/** The verified bytes of word/document.xml. Rejects on any archive jszip refuses and on any limit passed. */
+/** The bytes of word/document.xml. Rejects on any archive jszip refuses and on any limit passed. */
 async function readDocumentPart(archive: Buffer): Promise<Buffer> {
-  const maxArchiveBytes = byteLimit("CV_DOCX_MAX_BYTES", DEFAULT_MAX_ARCHIVE_BYTES);
-  if (archive.length > maxArchiveBytes) unreadable();
-  // Measured first: the CRC check below inflates every entry and has no limit of its own.
-  let budget = maxArchiveBytes;
-  for (const entry of Object.values((await JSZip.loadAsync(archive)).files)) {
-    budget -= await inflateEntry(entry, budget, () => {});
-  }
-  const verified = await JSZip.loadAsync(archive, { checkCRC32: true });
-  const part = verified.file(DOCUMENT_PART) ?? unreadable();
+  if (archive.length > byteLimit("CV_DOCX_MAX_BYTES", DEFAULT_MAX_ARCHIVE_BYTES)) unreadable();
+  const part = (await JSZip.loadAsync(archive)).file(DOCUMENT_PART) ?? unreadable();
   const chunks: Buffer[] = [];
   await inflateEntry(part, byteLimit("CV_DOCX_TEXT_MAX_BYTES", DEFAULT_MAX_DOCUMENT_BYTES), (chunk) =>
     chunks.push(chunk)
@@ -116,8 +109,9 @@ function documentXmlToText(xml: string): string {
 
 /**
  * Rejects with one generic error, never quoting the file, when the input is not
- * a readable .docx: too large, not a zip, failing a CRC or size check, without
- * a document part, or with a document part that is not well-formed UTF-8 XML.
+ * a readable .docx: too large, not a zip, without a document part, or with a
+ * document part that does not inflate to its declared size or is not
+ * well-formed UTF-8 XML.
  */
 export async function docxToText(buffer: Buffer): Promise<string> {
   try {

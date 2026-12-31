@@ -42,7 +42,8 @@ function dataStart(zip: Buffer, name: string): number {
 }
 
 const DOCUMENT = "word/document.xml";
-const CRC_AT = 16;
+/** A first deflate byte naming the reserved block type, which no inflater accepts. */
+const BAD_DEFLATE_BLOCK = 0x07;
 const COMPRESSED_SIZE_AT = 20;
 const SIZE_AT = 24;
 const METHOD_AT = 10;
@@ -177,16 +178,12 @@ describe("docxToText", () => {
 });
 
 describe("docxToText archive checks", () => {
-  const flip = (zip: Buffer, at: number) => zip.writeUInt8(zip.readUInt8(at) ^ 0xff, at);
   const add = (zip: Buffer, at: number, delta: number) => zip.writeUInt32LE(zip.readUInt32LE(at) + delta, at);
   const damage: [string, (zip: Buffer) => void][] = [
-    ["a CRC that does not match the data", (zip) => flip(zip, directoryRecord(zip, DOCUMENT) + CRC_AT)],
-    ["altered bytes in the document part", (zip) => flip(zip, dataStart(zip, DOCUMENT) + 5)],
     ["a declared size above the real one", (zip) => add(zip, directoryRecord(zip, DOCUMENT) + SIZE_AT, 1)],
     ["a declared size below the real one", (zip) => add(zip, directoryRecord(zip, DOCUMENT) + SIZE_AT, -1)],
     ["compressed data cut short", (zip) => add(zip, directoryRecord(zip, DOCUMENT) + COMPRESSED_SIZE_AT, -1)],
     ["an unsupported compression method", (zip) => zip.writeUInt16LE(12, directoryRecord(zip, DOCUMENT) + METHOD_AT)],
-    ["a CRC that does not match another part", (zip) => flip(zip, directoryRecord(zip, "[Content_Types].xml") + CRC_AT)],
   ];
   for (const compression of ["STORE", "DEFLATE"] as const) {
     for (const [problem, apply] of damage) {
@@ -204,10 +201,14 @@ describe("docxToText archive checks", () => {
       // Bit 3 of the flags: sizes and CRC follow the data.
       assert.equal(streamed.readUInt16LE(directoryRecord(streamed, DOCUMENT) + 8) & 8, 8);
       assert.equal(await docxToText(streamed), EXPECTED);
-      flip(streamed, dataStart(streamed, DOCUMENT) + 5);
-      await assert.rejects(docxToText(streamed), { message: GENERIC });
     });
   }
+
+  it("rejects a document part whose data does not inflate", async () => {
+    const zip = Buffer.from(await zipDocx(BODY, "DEFLATE"));
+    zip.writeUInt8(BAD_DEFLATE_BLOCK, dataStart(zip, DOCUMENT));
+    await assert.rejects(docxToText(zip), { message: GENERIC });
+  });
 
   it("refuses a file larger than CV_DOCX_MAX_BYTES", async () => {
     const zip = await zipDocx(BODY, "DEFLATE");
@@ -216,29 +217,50 @@ describe("docxToText archive checks", () => {
     );
   });
 
-  it("refuses parts that inflate to more than CV_DOCX_MAX_BYTES in total", async () => {
+  /** A .docx whose `name` entry is 64 MiB of zeros in under 1 MiB of archive. */
+  async function zipWithHugeEntry(name: string): Promise<Buffer> {
     const zip = new JSZip();
     zip.file(DOCUMENT, `<w:document><w:body>${BODY}</w:body></w:document>`);
-    zip.file("word/media/blank.bin", Buffer.alloc(200_000));
-    const small = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
-    assert.ok(small.length < 10_000);
-    await withEnv({ CV_DOCX_MAX_BYTES: "400000" }, async () => assert.equal(await docxToText(small), EXPECTED));
-    await withEnv({ CV_DOCX_MAX_BYTES: "100000" }, () => assert.rejects(docxToText(small), { message: GENERIC }));
+    zip.file(name, Buffer.alloc(64 * 1024 * 1024));
+    const archive = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 1 } });
+    assert.ok(archive.length < 1024 * 1024);
+    return archive;
+  }
+
+  /** CPU time of this process, not wall time: other test files run alongside. */
+  async function cpuMs(run: () => Promise<unknown>): Promise<number> {
+    const started = process.cpuUsage();
+    await run();
+    const used = process.cpuUsage(started);
+    return (used.user + used.system) / 1000;
+  }
+
+  const inflate = async (archive: Buffer, name: string) => (await JSZip.loadAsync(archive)).file(name)!.async("nodebuffer");
+
+  it("reads past another entry without inflating it", async () => {
+    const media = "word/media/blank.bin";
+    const archive = await zipWithHugeEntry(media);
+    const wholeMs = await cpuMs(() => inflate(archive, media));
+    let text = "";
+    const readMs = await cpuMs(() =>
+      withEnv({ CV_DOCX_MAX_BYTES: String(1024 * 1024) }, async () => {
+        text = await docxToText(archive);
+      })
+    );
+    assert.equal(text, EXPECTED);
+    assert.ok(readMs < wholeMs / 3, `read in ${readMs} ms; inflating the other entry takes ${wholeMs} ms`);
   });
 
-  it("stops inflating a small archive that expands far past the limit", async () => {
+  it("stops inflating a document part that expands far past its limit", async () => {
     const zip = new JSZip();
-    zip.file(DOCUMENT, `<w:document><w:body>${BODY}</w:body></w:document>`);
-    zip.file("word/media/blank.bin", Buffer.alloc(32 * 1024 * 1024));
-    const bomb = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 1 } });
-    let started = performance.now();
-    await JSZip.loadAsync(bomb, { checkCRC32: true });
-    const wholeMs = performance.now() - started;
-    await withEnv({ CV_DOCX_MAX_BYTES: String(1024 * 1024) }, async () => {
-      started = performance.now();
-      await assert.rejects(docxToText(bomb), { message: GENERIC });
-    });
-    const refusedMs = performance.now() - started;
+    zip.file(DOCUMENT, Buffer.alloc(64 * 1024 * 1024));
+    const archive = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 1 } });
+    const wholeMs = await cpuMs(() => inflate(archive, DOCUMENT));
+    const refusedMs = await cpuMs(() =>
+      withEnv({ CV_DOCX_TEXT_MAX_BYTES: String(1024 * 1024) }, () =>
+        assert.rejects(docxToText(archive), { message: GENERIC })
+      )
+    );
     assert.ok(refusedMs < wholeMs / 3, `refused in ${refusedMs} ms; inflating everything takes ${wholeMs} ms`);
   });
 });
