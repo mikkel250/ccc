@@ -357,7 +357,11 @@ const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {
       args: ["auth", "status"],
       isSubscription: (result) => {
         const status = parseJsonRecord(result.stdout);
-        return status?.loggedIn === true && status.authMethod === "claude.ai";
+        return (
+          result.exitCode === 0 &&
+          status?.loggedIn === true &&
+          status.authMethod === "claude.ai"
+        );
       },
     },
   },
@@ -701,24 +705,46 @@ function classifyFailure(
   );
 }
 
-/** Time of the last passing login check, per tool and binary. */
-const passedLoginChecks = new Map<string, number>();
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
 
-async function assertSubscriptionLogin(
+/** Settle with `work`, or reject as soon as `signal` aborts. `work` keeps running. */
+function untilAborted(
+  work: Promise<void>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    void work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/** One login check: in flight until `passedAt` is set. A failed one is dropped. */
+interface LoginCheck {
+  finished: Promise<void>;
+  passedAt?: number;
+}
+
+/** Per tool and binary, so concurrent callers share a check instead of racing. */
+const loginChecks = new Map<string, LoginCheck>();
+
+function loginCheckKey(tool: CliTool, bin: string): string {
+  return `${tool}:${bin}`;
+}
+
+type LoginProcessInput = Pick<RunProcessInput, "cwd" | "env" | "signal">;
+
+async function runLoginCheck(
   tool: CliTool,
   bin: string,
-  processInput: Pick<RunProcessInput, "cwd" | "env" | "signal">
+  login: NonNullable<CliToolAdapter["login"]>,
+  processInput: LoginProcessInput
 ): Promise<void> {
-  const { login } = CLI_TOOLS[tool];
-  if (!login) return;
-  const ttlMs = getEnvNumber(
-    "CLI_AUTH_CHECK_TTL_MS",
-    DEFAULT_CLI_AUTH_CHECK_TTL_MS
-  );
-  const cacheKey = `${tool}:${bin}`;
-  const passedAt = passedLoginChecks.get(cacheKey);
-  if (passedAt !== undefined && Date.now() - passedAt < ttlMs) return;
-
   const timeoutMs = getCliAuthCheckTimeoutMs();
   const result = await runProcess({
     ...processInput,
@@ -735,7 +761,54 @@ async function assertSubscriptionLogin(
       `CLI provider (${tool}): not logged in with a subscription login`
     );
   }
-  passedLoginChecks.set(cacheKey, Date.now());
+}
+
+async function assertSubscriptionLogin(
+  tool: CliTool,
+  bin: string,
+  processInput: LoginProcessInput
+): Promise<void> {
+  const { login } = CLI_TOOLS[tool];
+  if (!login) return;
+  const { signal } = processInput;
+  const ttlMs = getEnvNumber(
+    "CLI_AUTH_CHECK_TTL_MS",
+    DEFAULT_CLI_AUTH_CHECK_TTL_MS
+  );
+  const key = loginCheckKey(tool, bin);
+  for (;;) {
+    if (signal?.aborted) throw abortError();
+    const current = loginChecks.get(key);
+    const reusable =
+      current !== undefined &&
+      (current.passedAt === undefined || Date.now() - current.passedAt < ttlMs);
+    if (reusable) {
+      try {
+        await untilAborted(current.finished, signal);
+        return;
+      } catch (error) {
+        // The caller that started the shared check aborted it; check afresh.
+        if (isAbortError(error) && !signal?.aborted) continue;
+        throw error;
+      }
+    }
+
+    const started: LoginCheck = {
+      finished: runLoginCheck(tool, bin, login, processInput),
+    };
+    loginChecks.set(key, started);
+    void started.finished.then(
+      () => {
+        started.passedAt = Date.now();
+      },
+      () => {
+        if (loginChecks.get(key) === started) loginChecks.delete(key);
+      }
+    );
+    // Awaited in full: the check runs in this caller's temp directory.
+    await started.finished;
+    return;
+  }
 }
 
 function formatCliPrompt(
@@ -806,7 +879,10 @@ export async function callCli(
       result.exitCode !== 0 ||
       result.timedOut
     ) {
-      throw classifyFailure(tool, result, outcome, timeoutMs);
+      const failure = classifyFailure(tool, result, outcome, timeoutMs);
+      // The login the check passed is no longer good; check again next time.
+      if (failure.kind === "auth") loginChecks.delete(loginCheckKey(tool, bin));
+      throw failure;
     }
     const { promptTokens, completionTokens } = outcome.usage;
     return {

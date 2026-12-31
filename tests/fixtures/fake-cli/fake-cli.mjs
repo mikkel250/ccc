@@ -83,6 +83,12 @@ function authCheck() {
     return finish(JSON.stringify({ loggedIn: true, authMethod: "api_key" }));
   }
   if (scenario === "auth_garbage") return finish("not json");
+  if (scenario === "auth_exit_nonzero") {
+    // Subscription-shaped status from a command that itself failed.
+    return finish(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }), {
+      code: 1,
+    });
+  }
   return finish(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
 }
 

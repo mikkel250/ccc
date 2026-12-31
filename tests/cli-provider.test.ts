@@ -421,23 +421,111 @@ describe("cli provider login check", () => {
     await assertFailure(run(MODELS.claude), "auth");
   });
 
+  it("refuses claude when the status command fails, whatever it printed", async () => {
+    process.env.FAKE_CLI_SCENARIO = "auth_exit_nonzero";
+    await assertFailure(run(MODELS.claude), "auth");
+    assert.equal(invocations().length, 1, "model must not run");
+  });
+
   it("checks the documented status command", async () => {
     await run(MODELS.claude);
     assert.deepEqual(invocations()[0]!.argv, ["auth", "status"]);
   });
 
-  it("caches a passing check for CLI_AUTH_CHECK_TTL_MS", async () => {
+  /** A binary path of its own, so no other test has touched its cache entry. */
+  function cachedLogin(): void {
     process.env.CLI_AUTH_CHECK_TTL_MS = "60000";
-    // A path of its own, so no earlier test has filled the cache for it.
     const bin = path.join(workDir, "claude");
     symlinkSync(FAKE_CLI, bin);
     process.env.CLI_CLAUDE_BIN = bin;
+  }
+
+  function loginChecks(): Invocation[] {
+    return invocations().filter((i) => i.argv[0] === "auth");
+  }
+
+  function modelRuns(): Invocation[] {
+    return invocations().filter((i) => i.argv[0] !== "auth");
+  }
+
+  it("caches a passing check for CLI_AUTH_CHECK_TTL_MS", async () => {
+    cachedLogin();
     await run(MODELS.claude);
     await run(MODELS.claude);
-    assert.equal(
-      invocations().filter((i) => i.argv[0] === "auth").length,
-      1
+    assert.equal(loginChecks().length, 1);
+  });
+
+  it("shares one check between concurrent first calls", async () => {
+    cachedLogin();
+    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    const replies = await Promise.all([
+      run(MODELS.claude),
+      run(MODELS.claude),
+      run(MODELS.claude),
+    ]);
+    assert.deepEqual(
+      replies.map((reply) => reply.content),
+      ["claude says hi", "claude says hi", "claude says hi"]
     );
+    assert.equal(loginChecks().length, 1);
+    assert.equal(modelRuns().length, 3);
+  });
+
+  it("fails every caller of a shared check that fails, and caches nothing", async () => {
+    cachedLogin();
+    process.env.FAKE_CLI_SCENARIO = "api_key_login";
+    const outcomes = await Promise.allSettled([
+      run(MODELS.claude),
+      run(MODELS.claude),
+    ]);
+    for (const outcome of outcomes) {
+      assert.equal(outcome.status, "rejected");
+      assert.equal(getCliErrorKind(outcome.reason), "auth");
+    }
+    assert.equal(loginChecks().length, 1);
+    assert.equal(modelRuns().length, 0);
+
+    process.env.FAKE_CLI_SCENARIO = "success";
+    await run(MODELS.claude);
+    assert.equal(loginChecks().length, 2, "the failed check was not reused");
+  });
+
+  it("checks again after a model run is rejected for auth", async () => {
+    cachedLogin();
+    await run(MODELS.claude);
+    process.env.FAKE_CLI_SCENARIO = "api_401";
+    await assertFailure(run(MODELS.claude), "auth");
+    assert.equal(loginChecks().length, 1, "the pass was still cached here");
+    process.env.FAKE_CLI_SCENARIO = "success";
+    await run(MODELS.claude);
+    assert.equal(loginChecks().length, 2);
+  });
+
+  it("does not fail a caller because the caller that started the check aborted", { timeout: 10_000 }, async () => {
+    cachedLogin();
+    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    const controller = new AbortController();
+    const starter = run(MODELS.claude, { signal: controller.signal });
+    const waiter = run(MODELS.claude);
+    await untilReady();
+    controller.abort();
+    await assert.rejects(starter, { name: "AbortError" });
+    assert.equal((await waiter).content, "claude says hi");
+    assert.equal(modelRuns().length, 1);
+  });
+
+  it("lets a waiting caller abort without stopping the shared check", { timeout: 10_000 }, async () => {
+    cachedLogin();
+    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    const controller = new AbortController();
+    const starter = run(MODELS.claude);
+    const waiter = run(MODELS.claude, { signal: controller.signal });
+    await untilReady();
+    controller.abort();
+    await assert.rejects(waiter, { name: "AbortError" });
+    assert.equal((await starter).content, "claude says hi");
+    assert.equal(loginChecks().length, 1);
+    assert.equal(modelRuns().length, 1);
   });
 
   it("repeats the check once the TTL has passed", async () => {
