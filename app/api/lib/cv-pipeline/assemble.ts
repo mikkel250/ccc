@@ -8,6 +8,7 @@
  * Tolerant by design: an id the pack does not have is left out, not thrown.
  * The code check reports it, and the draft is still returned for review.
  */
+import { isPrintableLink } from "./printable";
 import type { PrintableCv, PrintableLetter, PrintableLink, PrintableRole, PrintableSection } from "./printable";
 import type { Draft, DraftLine, DraftRole, Pack, PackRole, Plan, RoleKind } from "./types";
 
@@ -57,9 +58,8 @@ const BARE_WEB_ADDRESS = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#][^\s<>"{}|\\^`[\]]
  */
 function webUrl(raw: string): string {
   const url = raw.trim();
-  if (/\s/.test(url)) return "";
-  if (HAS_HTTP_SCHEME.test(url)) return url;
-  return BARE_WEB_ADDRESS.test(url) ? `https://${url}` : "";
+  const candidate = HAS_HTTP_SCHEME.test(url) ? url : BARE_WEB_ADDRESS.test(url) ? `https://${url}` : "";
+  return isPrintableLink(candidate) ? candidate : "";
 }
 
 function texts(lines: DraftLine[] | undefined): string[] {

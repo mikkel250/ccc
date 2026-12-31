@@ -93,7 +93,7 @@ function isPrintableText(value: string): boolean {
 }
 
 /** The character rule alone passes `https://?` and a port that is no number, so the URL must parse too. */
-function isPrintableLink(value: string): boolean {
+export function isPrintableLink(value: string): boolean {
   if (!HTTP_URL.test(value)) return false;
   try {
     const { protocol, hostname } = new URL(value);

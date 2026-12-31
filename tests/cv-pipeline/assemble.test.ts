@@ -239,6 +239,8 @@ describe("assembleDocuments: links", () => {
           { label: "Mail", url: "mailto:wren@example.com" },
           { label: "Odd", url: "javascript:alert(1)" },
           { label: "Spaced", url: "example.com/a b" },
+          { label: "No host", url: "https://?" },
+          { label: "Bad port", url: "https://example.com:port/x" },
         ],
       },
       sideProjects: [{ id: "p0", name: "Tidewatch", linkLabel: "tidewatch.example.com", linkUrl: "tidewatch.example.com", factIds: ["p0.b0"] }],
@@ -250,6 +252,8 @@ describe("assembleDocuments: links", () => {
       { label: "Mail", url: "" },
       { label: "Odd", url: "" },
       { label: "Spaced", url: "" },
+      { label: "No host", url: "" },
+      { label: "Bad port", url: "" },
     ];
     assert.deepEqual(cv.links, expected);
     assert.deepEqual(letter?.links, expected);
