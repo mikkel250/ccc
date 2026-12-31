@@ -30,6 +30,8 @@ export type CliOutcome =
       finishReason: "stop" | "length";
       usage: CliUsage;
       costUsd?: number;
+      /** How long the run took by the tool's own measurement. */
+      durationMs?: number;
     }
   | { status: "rejected"; errorMessage: string; apiStatus?: number }
   | { status: "unparsed" };
@@ -114,12 +116,19 @@ function rejected(errorMessage = "", apiStatus?: unknown): CliOutcome {
   };
 }
 
+/** A tool-reported duration is kept only when it is a real, non-negative number. */
+function optionalDurationMs(value: unknown): { durationMs?: number } {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? { durationMs: value }
+    : {};
+}
+
 /** The last step of every parser: a reply must be a non-empty string. */
 function success(
   content: unknown,
   finishReason: "stop" | "length",
   usage: CliUsage,
-  costUsd?: unknown
+  reported: { costUsd?: unknown; durationMs?: unknown } = {}
 ): CliOutcome {
   if (typeof content !== "string" || content.length === 0) return rejected();
   return {
@@ -127,7 +136,8 @@ function success(
     content,
     finishReason,
     usage,
-    ...optionalNumber("costUsd", costUsd),
+    ...optionalNumber("costUsd", reported.costUsd),
+    ...optionalDurationMs(reported.durationMs),
   };
 }
 
@@ -195,7 +205,7 @@ function parseClaudeOutput(stdout: string): CliOutcome {
       completionTokens: asCount(usage.output_tokens),
       ...optionalNumber("cachedPromptTokens", usage.cache_read_input_tokens),
     },
-    body.total_cost_usd
+    { costUsd: body.total_cost_usd, durationMs: body.duration_ms }
   );
 }
 
@@ -309,7 +319,8 @@ function parsePiOutput(stdout: string): CliOutcome {
       completionTokens: asCount(usage.output),
       ...optionalNumber("cachedPromptTokens", usage.cacheRead),
     },
-    asRecord(usage.cost).total
+    // Pi's stream times tool executions only, never the run: no duration.
+    { costUsd: asRecord(usage.cost).total }
   );
 }
 
@@ -321,10 +332,15 @@ function parseCursorOutput(stdout: string): CliOutcome {
   const rejection = rejectUnlessSuccessResult(body);
   if (rejection) return rejection;
   const usage = asRecord(body.usage);
-  return success(body.result, "stop", {
-    promptTokens: asCount(usage.input_tokens),
-    completionTokens: asCount(usage.output_tokens),
-  });
+  return success(
+    body.result,
+    "stop",
+    {
+      promptTokens: asCount(usage.input_tokens),
+      completionTokens: asCount(usage.output_tokens),
+    },
+    { durationMs: body.duration_ms }
+  );
 }
 
 export const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {

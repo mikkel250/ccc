@@ -735,7 +735,7 @@ describe("cli provider login check", () => {
 });
 
 describe("cli provider output", () => {
-  it("reads claude text, usage, cache tokens and cost", async () => {
+  it("reads claude text, usage, cache tokens, cost and the duration claude measured", async () => {
     assert.deepEqual(await run(MODELS.claude), {
       content: "claude says hi",
       usage: {
@@ -747,6 +747,7 @@ describe("cli provider output", () => {
       model: MODELS.claude,
       finishReason: "stop",
       costUsd: 0.0123,
+      durationMs: 1234,
     });
   });
 
@@ -765,12 +766,13 @@ describe("cli provider output", () => {
     });
   });
 
-  it("reads cursor text and usage without inventing cost or cache counts", async () => {
+  it("reads cursor text, usage and duration without inventing cost or cache counts", async () => {
     assert.deepEqual(await run(MODELS.cursor), {
       content: "cursor says hi",
       usage: { promptTokens: 5, completionTokens: 6, totalTokens: 11 },
       model: MODELS.cursor,
       finishReason: "stop",
+      durationMs: 987,
     });
   });
 });
@@ -1450,6 +1452,7 @@ describe("chat() with a cli model", () => {
     const response = await chat(MESSAGES, SYSTEM, { model: MODELS.claude });
     assert.equal(response.content, "claude says hi");
     assert.equal(response.costUsd, 0.0123);
+    assert.equal(response.durationMs, 1234);
   });
 
   it("is bounded by CLI_TIMEOUT_MS, not LLM_TIMEOUT_MS", async () => {

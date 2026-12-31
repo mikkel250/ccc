@@ -51,6 +51,30 @@ describe("claude output", () => {
     );
   });
 
+  it("reports the duration the tool measured", () => {
+    const outcome = parse(result({ duration_ms: 1234 }));
+    assert.equal(outcome.status === "success" && outcome.durationMs, 1234);
+    const fractional = parse(result({ duration_ms: 0.5 }));
+    assert.equal(fractional.status === "success" && fractional.durationMs, 0.5);
+  });
+
+  for (const duration of [-1, "1234", null, [1234], { ms: 1234 }, true]) {
+    it(`leaves out a duration of ${JSON.stringify(duration)} and keeps the reply`, () => {
+      const outcome = parse(result({ duration_ms: duration }));
+      assertSuccess(outcome, "the answer");
+      assert.equal("durationMs" in outcome, false);
+    });
+  }
+
+  it("leaves out a duration no JSON number can hold", () => {
+    // 1e999 parses to Infinity.
+    const outcome = parse(
+      '{"type":"result","subtype":"success","is_error":false,"result":"the answer","duration_ms":1e999}'
+    );
+    assertSuccess(outcome, "the answer");
+    assert.equal("durationMs" in outcome, false);
+  });
+
   for (const stopReason of ["end_turn", "stop_sequence", null]) {
     it(`reports stop for stop_reason ${JSON.stringify(stopReason)}`, () => {
       assertSuccess(parse(result({ stop_reason: stopReason })), "the answer");
@@ -139,6 +163,17 @@ describe("cursor output", () => {
     });
   });
 
+  it("reports the duration the tool measured, when it is a usable number", () => {
+    assert.deepEqual(parse(result({ duration_ms: 987, duration_api_ms: 900 })), {
+      status: "success",
+      content: "the answer",
+      finishReason: "stop",
+      usage: { promptTokens: 5, completionTokens: 6 },
+      durationMs: 987,
+    });
+    assert.equal("durationMs" in parse(result({ duration_ms: -5 })), false);
+  });
+
   for (const [name, fields] of [
     ["a missing type", { type: undefined }],
     ["a missing subtype", { subtype: undefined }],
@@ -221,7 +256,7 @@ describe("pi output", () => {
     settled(),
   ];
 
-  it("reads the final assistant message of a settled run", () => {
+  it("reads the final assistant message of a settled run, which carries no run duration", () => {
     assert.deepEqual(parse(complete()), {
       status: "success",
       content: "the answer",

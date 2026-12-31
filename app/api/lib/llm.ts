@@ -39,6 +39,8 @@ export interface ChatResponse {
   finishReason: string | null;
   /** Cost reported by the provider itself (CLI tools that price a run). */
   costUsd?: number;
+  /** Run time measured by the provider itself (CLI tools that report one). */
+  durationMs?: number;
 }
 
 /**

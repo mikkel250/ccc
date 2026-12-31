@@ -214,6 +214,7 @@ function claude() {
           result: "claude says hi",
           usage: CLAUDE_USAGE,
           total_cost_usd: 0.0123,
+          duration_ms: 1234,
         })
       );
   }
@@ -395,6 +396,7 @@ function cursor() {
               ? { text: "cursor says hi" }
               : "cursor says hi",
           usage: { input_tokens: 5, output_tokens: 6 },
+          duration_ms: 987,
         })
       );
   }

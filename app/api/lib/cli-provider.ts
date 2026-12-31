@@ -665,6 +665,7 @@ export async function callCli(
       model: requestedModel,
       finishReason: outcome.finishReason,
       ...optionalNumber("costUsd", outcome.costUsd),
+      ...optionalNumber("durationMs", outcome.durationMs),
     };
   } finally {
     await rm(cwd, { recursive: true, force: true });
