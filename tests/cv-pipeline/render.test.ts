@@ -57,14 +57,18 @@ function longRole(index: number): PrintableRole {
 
 /** One box per word: [text, xMin, xMax]; rows are stacked 14 pt apart unless `top` is given. */
 function bbox(rows: { words: [string, number, number][]; top?: number }[]): string {
+  const tops = rows.map((row, i) => row.top ?? 100 + i * 14);
   const lines = rows.map((row, i) => {
-    const top = row.top ?? 100 + i * 14;
+    const top = tops[i];
     const words = row.words
       .map(([text, xMin, xMax]) => `<word xMin="${xMin}" yMin="${top}" xMax="${xMax}" yMax="${top + 11}">${text}</word>`)
       .join("");
     return `<line xMin="${row.words[0][1]}" yMin="${top}" xMax="${row.words[row.words.length - 1][2]}" yMax="${top + 11}">${words}</line>`;
   });
-  return `<doc><page width="612.000000" height="792.000000"><flow><block>${lines.join("")}</block></flow></page></doc>`;
+  const left = Math.min(...rows.map((row) => row.words[0][1]));
+  const right = Math.max(...rows.map((row) => row.words[row.words.length - 1][2]));
+  const block = `<block xMin="${left}" yMin="${Math.min(...tops)}" xMax="${right}" yMax="${Math.max(...tops) + 11}">${lines.join("")}</block>`;
+  return `<html><body><doc><page width="612.000000" height="792.000000"><flow>${block}</flow></page></doc></body></html>`;
 }
 
 describe("findOrphans", () => {
@@ -100,6 +104,13 @@ describe("findOrphans", () => {
       []
     );
   });
+
+  it("throws on a layout it cannot trust", () => {
+    const sound = bbox([{ words: full }, { words: [["end.", 54, 75]] }]);
+    for (const xml of [sound.replace(">end.<", "> <"), sound.replace("<doc>", "<doc><page>"), sound.slice(0, -20), ""]) {
+      assert.throws(() => findOrphans(xml, 12), { message: "PDF layout is not readable" });
+    }
+  });
 });
 
 /** Runs inspectPdf against stand-ins for poppler that print the given outputs. */
@@ -122,11 +133,15 @@ async function inspectWith(pageCount: number, bboxOutput: string) {
 }
 
 describe("inspectPdf output checks", () => {
-  const line = `<line xMin="54" yMin="100" xMax="90" yMax="111"><word xMin="54" yMin="100" xMax="90" yMax="111">Robin</word></line>`;
-  const textPage = `<page width="612" height="792"><flow><block>${line}</block></flow></page>`;
+  const box = `xMin="54" yMin="100" xMax="90" yMax="111"`;
+  const word = `<word ${box}>Robin</word>`;
+  const line = `<line ${box}>${word}</line>`;
+  const block = `<block ${box}>${line}</block>`;
+  const textPage = `<page width="612" height="792"><flow>${block}</flow></page>`;
   const emptyPage = `<page width="612" height="792"></page>`;
   const doc = (...pages: string[]) => `<html><body><doc>${pages.join("")}</doc></body></html>`;
   const failure = { ok: false, error: "PDF inspection failed" };
+  const onePage = { ok: true, data: { pages: 1, orphans: [], lastPageLines: 1 } };
 
   it("allows an empty page next to a page with text and counts it", async () => {
     assert.deepEqual(await inspectWith(2, doc(textPage, emptyPage)), {
@@ -135,6 +150,30 @@ describe("inspectPdf output checks", () => {
     });
   });
 
+  it("reads the document as poppler writes it, with its DOCTYPE, head and indentation", async () => {
+    const output = [
+      '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html xmlns="http://www.w3.org/1999/xhtml">',
+      "<head>",
+      "<title>Robin &amp; Example</title>",
+      '<meta name="Producer" content="Invented Writer"/>',
+      "</head>",
+      "<body>",
+      "<doc>",
+      `  ${textPage.replace("<flow>", "\n    <flow>\n      ").replace("</flow>", "\n    </flow>\n  ")}`,
+      "</doc>",
+      "</body>",
+      "</html>",
+    ].join("\n");
+    assert.deepEqual(await inspectWith(1, output), onePage);
+  });
+
+  it("allows boxes up to CV_RENDER_BBOX_TOLERANCE_PT outside the page", async () => {
+    const overhang = doc(textPage.replaceAll(`xMin="54"`, `xMin="-0.5"`));
+    assert.deepEqual(await inspectWith(1, overhang), onePage);
+    assert.deepEqual(await withEnv({ CV_RENDER_BBOX_TOLERANCE_PT: "0.25" }, () => inspectWith(1, overhang)), failure);
+  });
+
+  const inWord = (from: string, to: string) => doc(textPage.replace(word, word.replace(from, to)));
   for (const [problem, pages, output] of [
     ["one empty page where pdfinfo counted two", 2, doc(emptyPage)],
     ["fewer pages than pdfinfo counted", 2, doc(textPage)],
@@ -144,10 +183,42 @@ describe("inspectPdf output checks", () => {
     ["no output", 1, ""],
     ["output cut off mid page", 2, doc(textPage, textPage).slice(0, -30)],
     ["a page that is never closed", 2, doc(textPage, `<page width="612" height="792">`)],
-    ["a line without words", 1, doc(textPage.replace(line, `<line yMin="1" yMax="2"></line>`))],
-    ["a word without coordinates", 1, doc(textPage.replace(`<word xMin="54"`, "<word"))],
+    ["a line without words", 1, doc(textPage, textPage.replace(word, ""))],
+    ["a block without lines", 1, doc(textPage, textPage.replace(line, ""))],
+    ["a flow without blocks", 1, doc(textPage, textPage.replace(block, ""))],
+    ["a word without coordinates", 1, doc(textPage.replace(`<word ${box}`, "<word"))],
     ["a page without a width", 1, doc(textPage.replace(`width="612" `, ""))],
-    ["an unknown entity in a word", 1, doc(textPage.replace("Robin", "&bogus;"))],
+    ["an unknown entity in a word", 1, inWord("Robin", "&bogus;")],
+    ["a word with no text", 1, doc(textPage.replace(word, `<word ${box}/>`))],
+    ["a word of spaces only", 1, inWord("Robin", " \u00a0 ")],
+    ["a page of zero width", 1, doc(textPage.replace(`width="612"`, `width="0"`))],
+    ["a page of zero height", 1, doc(textPage.replace(`height="792"`, `height="0.000000"`))],
+    ["a page of negative width", 1, doc(textPage.replace(`width="612"`, `width="-612"`))],
+    ["a word whose x range is inverted", 1, inWord(`xMin="54"`, `xMin="95"`)],
+    ["a word whose y range is inverted", 1, inWord(`yMax="111"`, `yMax="99"`)],
+    ["a word of zero width", 1, inWord(`xMax="90"`, `xMax="54"`)],
+    ["a line whose y range is inverted", 1, doc(textPage.replace(`<line ${box}`, `<line xMin="54" yMin="111" xMax="90" yMax="100"`))],
+    ["a block of zero height", 1, doc(textPage.replace(`<block ${box}`, `<block xMin="54" yMin="100" xMax="90" yMax="100"`))],
+    ["a word beyond the right edge of its page", 1, doc(textPage.replaceAll(`xMax="90"`, `xMax="700"`))],
+    ["a word below the bottom edge of its page", 1, doc(textPage.replaceAll(`yMax="111"`, `yMax="800"`))],
+    ["a coordinate that is not finite", 1, inWord(`xMax="90"`, `xMax="Infinity"`)],
+    ["a coordinate that is not a decimal number", 1, inWord(`xMin="54"`, `xMin="0x36"`)],
+    ["a coordinate in exponent form", 1, inWord(`xMin="54"`, `xMin="5.4e1"`)],
+    ["a word directly inside a block", 1, doc(textPage.replace(line, word))],
+    ["a line directly inside a page", 1, doc(textPage.replace(`<flow>${block}</flow>`, line))],
+    ["a block inside a line", 1, doc(textPage.replace(word, `${word}${block}`))],
+    ["a page inside a page", 1, doc(textPage.replace("<flow>", `${emptyPage}<flow>`))],
+    ["an element poppler does not write", 1, doc(textPage.replace(word, `<span>${word}</span>`))],
+    ["an element inside a word", 1, inWord("Robin", "Rob<b>in</b>")],
+    ["text outside a word", 1, doc(textPage.replace(word, `stray${word}`))],
+    ["text in the head outside the title", 1, doc(textPage).replace("<body>", "<head>stray</head><body>")],
+    ["text before the body", 1, doc(textPage).replace("<body>", "stray<body>")],
+    ["a page outside the doc element", 1, `<html><body>${textPage}</body></html>`],
+    ["a doc element outside the body", 1, `<html><doc>${textPage}</doc></html>`],
+    ["a doc element as the root", 1, `<doc>${textPage}</doc>`],
+    ["two doc elements", 2, `<html><body><doc>${textPage}</doc><doc>${textPage}</doc></body></html>`],
+    ["two bodies", 2, `<html><body><doc>${textPage}</doc></body><body><doc>${textPage}</doc></body></html>`],
+    ["a DOCTYPE that declares entities", 1, `<!DOCTYPE html [<!ENTITY x "y">]>${doc(textPage)}`],
   ] as const) {
     it(`fails on ${problem}`, async () => {
       assert.deepEqual(await inspectWith(pages, output), failure);
