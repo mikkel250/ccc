@@ -1442,6 +1442,30 @@ describe("cli provider timeout and abort", () => {
     });
   }
 
+  it("kills a detached helper the CLI started from its SIGTERM handler, on timeout", { timeout: 10_000 }, async () => {
+    setScenario("hang_term_starts_detached_grandchild");
+    await assertFailure(run(MODELS.pi), "timeout");
+    assert.equal(signals().length, 1, "SIGTERM is sent first");
+    assert.equal(isAlive(modelRun().pid), false);
+    // Started after the first listing; only the second one can have found it.
+    await assertDead(grandchildPid(), "late grandchild");
+  });
+
+  it("kills a detached helper the CLI started from its SIGTERM handler, on abort", { timeout: 10_000 }, async () => {
+    process.env.CLI_TIMEOUT_MS = "8000";
+    setScenario("hang_term_starts_detached_grandchild");
+    const controller = new AbortController();
+    const pending = chat(MESSAGES, SYSTEM, {
+      model: MODELS.pi,
+      signal: controller.signal,
+    });
+    await untilReady();
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.equal(isAlive(modelRun().pid), false);
+    await assertDead(grandchildPid(), "late grandchild");
+  });
+
   it("kills the run when the caller aborts", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "8000";
     setScenario("hang");

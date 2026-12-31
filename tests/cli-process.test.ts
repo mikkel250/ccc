@@ -238,6 +238,67 @@ describe("runCliProcess process tree", () => {
     });
   }
 
+  /**
+   * A node process that hangs, and on SIGTERM starts a detached helper which
+   * ignores SIGTERM, writes the helper's pid to `pidFile` and stays alive, or
+   * exits by itself `exitAfterMs` later when that is given.
+   */
+  function startsHelperOnSigterm(pidFile: string, exitAfterMs?: number): string[] {
+    const helper = "process.on('SIGTERM', () => {}); setTimeout(() => {}, 20000)";
+    return [
+      "-e",
+      `const { spawn } = require("node:child_process");
+       process.on("SIGTERM", () => {
+         const helper = spawn(process.execPath, ["-e", ${JSON.stringify(helper)}], {
+           stdio: "ignore",
+           detached: true,
+         });
+         helper.unref();
+         require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(helper.pid));
+         ${exitAfterMs === undefined ? "" : `setTimeout(() => process.exit(0), ${exitAfterMs});`}
+       });
+       setInterval(() => {}, 1000);`,
+    ];
+  }
+
+  it("kills a detached helper that the CLI started from its SIGTERM handler before staying alive", { timeout: 10_000 }, async () => {
+    const pidFile = path.join(workDir, "helper-pid");
+    const result = await run(process.execPath, {
+      args: startsHelperOnSigterm(pidFile),
+      timeoutMs: 600,
+      killGraceMs: 400,
+    });
+    assert.equal(result.timedOut, true);
+    assert.equal(result.killedBy, "SIGKILL", "the CLI outlived the grace period");
+    // Not below the CLI at the first listing; only a second one finds it.
+    await assertDead(pidIn(pidFile));
+  });
+
+  it("settles only after the second listing has returned and its kill was sent", { timeout: 10_000 }, async () => {
+    const pidFile = path.join(workDir, "helper-pid");
+    const finished = path.join(workDir, "listings-finished");
+    // Lists at once but returns late, so the CLI, which exits by itself soon
+    // after the grace period, is gone before the second listing has returned.
+    const listing = script(
+      "listing",
+      `/bin/ps "$@"\nsleep 0.4\necho done >> ${finished}`
+    );
+    const result = await run(process.execPath, {
+      args: startsHelperOnSigterm(pidFile, 550),
+      timeoutMs: 600,
+      killGraceMs: 400,
+      processListBin: listing,
+    });
+    assert.equal(result.timedOut, true);
+    assert.equal(result.exitCode, 0, "the CLI exited by itself during the second listing");
+    assert.equal(
+      readFileSync(finished, "utf8").trim().split("\n").length,
+      2,
+      "settled before the second listing had returned"
+    );
+    await assertDead(pidIn(pidFile));
+  });
+
   it("kills a helper in its own process group at the timeout, after the CLI has already gone", { timeout: 10_000 }, async () => {
     const pidFile = path.join(workDir, "helper-pid");
     // The parent exits on SIGTERM at once, long before the grace period ends.

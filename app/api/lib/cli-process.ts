@@ -108,18 +108,28 @@ const HAS_PROCESS_GROUPS = process.platform !== "win32";
 
 /**
  * Spawn without a shell and collect output. The promise settles only once the
- * process has gone.
+ * process has gone and everything the kill path started has finished.
  *
- * On timeout, abort or too much output the whole tree is stopped. The CLI
- * leads its own process group (POSIX), and its descendants are listed once,
- * before any signal. SIGTERM goes to the group. After the grace period, or as
- * soon as the CLI itself has gone, SIGKILL goes to the group and to every
- * listed descendant, which also reaches a helper that moved to a process
- * group of its own.
+ * On timeout, abort or too much output the whole tree is stopped, as far as
+ * that can be done without OS support. The CLI leads its own process group
+ * (POSIX). Its descendants are listed before any signal, then SIGTERM goes to
+ * the group. If the CLI is still alive after the grace period its descendants
+ * are listed a second time, which finds what it started since (from its
+ * SIGTERM handler, for instance), and SIGKILL goes to the group and to every
+ * process in either listing, which also reaches a helper that moved to a
+ * process group of its own. If the CLI goes within the grace period, SIGKILL
+ * goes at once to the group and to the first listing.
  *
- * Known limit: a helper that detached itself from the tree before the listing
- * (a double fork, so its parent is no longer a descendant of the CLI) and also
- * left the process group cannot be found and is not killed.
+ * This containment is best effort. It holds for the CLIs this provider runs,
+ * the owner's own installed ones, started with their tools off, so they have
+ * no reason to start helpers. It does not hold against a program that sets
+ * out to escape. These survive:
+ *
+ * - a process that left the CLI's process group and is in neither listing:
+ *   one that detached from the tree before the first (a double fork), or one
+ *   started after the first by a CLI that was gone before the second;
+ * - any process outside the CLI's group when the listing itself fails or runs
+ *   out of time, because then only the group can be signalled.
  */
 export function runCliProcess(
   input: CliProcessInput
@@ -162,7 +172,10 @@ export function runCliProcess(
     let killTimer: NodeJS.Timeout | undefined;
     /** Settles when the descendants have been listed and SIGTERM was sent. */
     let termination: Promise<void> | undefined;
-    let descendants: number[] = [];
+    /** Settles when the second listing has returned and SIGKILL was sent. */
+    let escalation: Promise<void> | undefined;
+    /** Every process seen below the CLI, in either listing. */
+    const descendants = new Set<number>();
 
     const signalGroup = (signal: NodeJS.Signals): void => {
       // No pid means the spawn itself failed.
@@ -180,8 +193,8 @@ export function runCliProcess(
     };
     const killTree = (): void => {
       signalGroup("SIGKILL");
-      // Listed moments ago and killed within the grace period, so a pid has
-      // had no real chance of being reused by an unrelated process.
+      // Listed at most a grace period and two listings ago, so a pid has had
+      // no real chance of being reused by an unrelated process.
       for (const pid of descendants) {
         try {
           process.kill(pid, "SIGKILL");
@@ -190,24 +203,33 @@ export function runCliProcess(
         }
       }
     };
+    /** Add what is below the CLI right now to `descendants`. */
+    const listDescendants = async (rootPid: number): Promise<void> => {
+      const pids = await snapshotDescendants(
+        input.processListBin,
+        rootPid,
+        input.treeSnapshotTimeoutMs
+      );
+      for (const pid of pids) descendants.add(pid);
+    };
     const terminate = (): void => {
-      if (terminating || child.pid === undefined) return;
+      const rootPid = child.pid;
+      if (terminating || rootPid === undefined) return;
       terminating = true;
       // Listed before any signal: once the CLI dies its children get a new
       // parent and can no longer be traced back to it.
-      termination = snapshotDescendants(
-        input.processListBin,
-        child.pid,
-        input.treeSnapshotTimeoutMs
-      ).then((pids) => {
-        descendants = pids;
+      termination = listDescendants(rootPid).then(() => {
         if (closed) return;
         signalGroup("SIGTERM");
         killTimer = setTimeout(() => {
-          killTree();
-          // Whatever still holds the pipes open must not hold this call open.
-          child.stdout.destroy();
-          child.stderr.destroy();
+          // Still alive, so listed again: whatever the CLI started after the
+          // first listing is below it now and gone from view once it dies.
+          escalation = listDescendants(rootPid).then(() => {
+            killTree();
+            // Whatever still holds the pipes open must not hold this call open.
+            child.stdout.destroy();
+            child.stderr.destroy();
+          });
         }, input.killGraceMs);
       });
     };
@@ -232,9 +254,11 @@ export function runCliProcess(
       input.signal?.removeEventListener("abort", onAbort);
       if (termination) {
         // The CLI has gone; whatever it left behind goes now, without waiting
-        // out the grace period.
+        // out the grace period. A second listing that is under way is waited
+        // for, so nothing is killed after this call has settled.
         await termination;
         clearTimeout(killTimer);
+        await escalation;
         killTree();
       }
       resolve({

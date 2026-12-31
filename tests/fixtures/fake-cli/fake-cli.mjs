@@ -412,12 +412,26 @@ function run(prompt) {
     case "hang_with_grandchild":
     case "hang_with_stubborn_grandchild":
     case "hang_with_detached_grandchild":
+    case "hang_term_starts_detached_grandchild":
     case "hang_after_limit": {
       if (scenario === "hang_after_limit") {
         process.stderr.write("Error: usage limit reached\n");
       }
       process.on("SIGTERM", () => {
         record({ signal: "SIGTERM" });
+        if (scenario === "hang_term_starts_detached_grandchild") {
+          // Started only now, after the kill began: in a group of its own,
+          // holding none of this process's pipes and ignoring SIGTERM. This
+          // process then stays alive through the grace period.
+          const late = spawn(
+            process.execPath,
+            ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 20000)"],
+            { stdio: "ignore", detached: true }
+          );
+          late.unref();
+          record({ grandchildPid: late.pid });
+          return;
+        }
         if (scenario !== "hang_ignore_term") process.exit(143);
       });
       process.stdout.write(leak);
