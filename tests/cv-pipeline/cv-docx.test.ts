@@ -13,7 +13,7 @@ const CV: PrintableCv = {
     { label: "example.com/robin", url: "https://example.com/robin" },
     { label: "bad link", url: "javascript:alert(1)" },
   ],
-  summary: "Keeps public gardens healthy\u0007 through dry summers.",
+  summary: "Keeps public gardens healthy through dry summers.",
   sections: [
     {
       kind: "experience",
@@ -157,6 +157,21 @@ describe("buildCvDocx", () => {
     } finally {
       delete process.env.CV_DOCX_MARGIN_LEFT;
       delete process.env.CV_DOCX_BODY_SIZE;
+    }
+  });
+
+  it("refuses citation, placeholder and Markdown artifacts and control characters", async () => {
+    const role = { title: "Gardener, Parkside", years: "2020", projects: [] };
+    for (const [doc, path] of [
+      [{ ...CV, summary: "Built **tools** [e1.b4]" }, "summary"],
+      [{ ...CV, headline: "Gardener at [Company]" }, "headline"],
+      [{ ...CV, summary: "dry\u0007 summers" }, "summary"],
+      [
+        { ...CV, sections: [{ kind: "experience", roles: [{ ...role, bullets: ["Pruned. [sk3]"] }] }] },
+        "sections[0].roles[0].bullets[0]",
+      ],
+    ] as [PrintableCv, string][]) {
+      await assert.rejects(buildCvDocx(doc), { message: `Could not build .docx: unprintable text at ${path}` });
     }
   });
 });

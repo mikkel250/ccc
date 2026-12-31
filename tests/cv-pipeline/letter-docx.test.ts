@@ -55,4 +55,14 @@ describe("buildLetterDocx", () => {
       delete process.env.LETTER_DOCX_BODY_SIZE;
     }
   });
+
+  it("refuses citation, placeholder and Markdown artifacts", async () => {
+    for (const [doc, path] of [
+      [{ ...LETTER, greeting: "Dear [Company]" }, "greeting"],
+      [{ ...LETTER, paragraphs: ["I prune.", "Built **tools** [e1.b4]"] }, "paragraphs[1]"],
+      [{ ...LETTER, signature: "{{name}}" }, "signature"],
+    ] as [PrintableLetter, string][]) {
+      await assert.rejects(buildLetterDocx(doc), { message: `Could not build .docx: unprintable text at ${path}` });
+    }
+  });
 });

@@ -5,13 +5,8 @@
  */
 import { Paragraph, TextRun } from "docx";
 import { getEnvNumber } from "../../../../lib/env";
-import {
-  getCvDocxLayout,
-  headerParagraphs,
-  packLetterSizeDocx,
-  toPrintableText,
-} from "./cv-docx";
-import type { PrintableLetter } from "./printable";
+import { getCvDocxLayout, headerParagraphs, packLetterSizeDocx } from "./cv-docx";
+import { toPrintableText, type PrintableLetter } from "./printable";
 
 /** Letter body stays between 11 and 12 pt (half-points). */
 const MIN_LETTER_BODY_SIZE = 22;

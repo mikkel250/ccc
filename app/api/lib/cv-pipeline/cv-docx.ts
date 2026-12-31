@@ -19,14 +19,15 @@ import {
   type IParagraphOptions,
 } from "docx";
 import { getEnvNumber, getEnvString } from "../../../../lib/env";
-import { normalizeAllowedDocxHyperlinkUri, sanitizeCvJson } from "../json-docx-builder";
-import type {
-  PrintableCv,
-  PrintableLink,
-  PrintableProject,
-  PrintableRole,
-  PrintableSection,
-  PrintableSideProject,
+import { normalizeAllowedDocxHyperlinkUri } from "../json-docx-builder";
+import {
+  toPrintableText,
+  type PrintableCv,
+  type PrintableLink,
+  type PrintableProject,
+  type PrintableRole,
+  type PrintableSection,
+  type PrintableSideProject,
 } from "./printable";
 
 /** 10.5 pt: the smallest CV body text allowed, whatever the env says. */
@@ -89,19 +90,6 @@ export function getCvDocxLayout() {
 }
 
 export type CvDocxLayout = ReturnType<typeof getCvDocxLayout>;
-
-/** Sanitized copy with every line break or tab inside a field turned into a space. */
-export function toPrintableText<T>(doc: T): T {
-  const flatten = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(/[\t\r\n]+/g, " ");
-    if (Array.isArray(value)) return value.map(flatten);
-    if (value !== null && typeof value === "object") {
-      return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, flatten(v)]));
-    }
-    return value;
-  };
-  return flatten(sanitizeCvJson(doc)) as T;
-}
 
 function hyperlinkOrText(
   label: string,
