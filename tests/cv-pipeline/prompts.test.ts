@@ -4,8 +4,10 @@ import {
   buildPlanPrompt,
   buildReviewPrompt,
   buildRevisePrompt,
+  buildVerifyPrompt,
   buildWritePrompt,
   fence,
+  listClaimLines,
   listDraftLines,
   renderFacts,
 } from "../../app/api/lib/cv-pipeline/prompts";
@@ -370,5 +372,51 @@ describe("buildRevisePrompt", () => {
     });
     assert.ok(clean.user.includes("# Failed checks\n\n(none)"));
     assert.ok(clean.user.includes(fence("REVIEW", "(none)", NONCE)));
+  });
+});
+
+describe("listClaimLines", () => {
+  it("lists every line that can hold a claim, and leaves out the skills and the greeting", () => {
+    assert.deepEqual(
+      listClaimLines(DRAFT).map((line) => line.where),
+      ["cv.headline", "cv.summary", "cv.e0.blurb", "cv.e0.b0", "cv.e0.s0.heading", "cv.e0.s0.tech", "cv.e0.s0.b0", "cv.p0.b0", "letter.p0", "reply"]
+    );
+  });
+});
+
+describe("buildVerifyPrompt", () => {
+  const prompt = buildVerifyPrompt({ jobDescription: JOB, research: "RESEARCH-MARKER they ship on Fridays.", draft: DRAFT, pack: PACK, nonce: NONCE });
+  const all = `${prompt.system}\n${prompt.user}`;
+
+  it("shows each claim line with its label and evidence, and the posting and research the letter may restate", () => {
+    assert.ok(prompt.user.includes("cv.e0.b0: Cut invoice export from about 40 minutes to 6  (evidence: e0.b0)"));
+    assert.ok(prompt.user.includes("letter.p0: Last spring an export took 40 minutes.  (evidence: e0.b0)"));
+    assert.ok(prompt.user.includes("cv.headline: Product Engineer"));
+    assert.ok(prompt.user.includes("JOB-MARKER"));
+    assert.ok(prompt.user.includes("RESEARCH-MARKER"));
+    assert.ok(prompt.user.includes("e0 = Software Engineer, Crumbline, 2021 – Present"));
+  });
+
+  it("shows the facts the draft cites and no others", () => {
+    for (const id of ["e0.blurb", "e0.b0", "e0.s0.b0", "p0.b0"]) assert.ok(prompt.user.includes(`[${id}]`), id);
+    for (const id of ["e0.b1", "e1.b0", "d.kiln.0"]) assert.ok(!prompt.user.includes(`[${id}]`), id);
+  });
+
+  it("gets no voice guide, positioning or never-say list: it judges evidence, not style", () => {
+    for (const marker of ["VOICE-GUIDE-MARKER", "STORY-MARKER", "never say rockstar", "Dear Fernhollow team", "cv.skills.0"]) {
+      assert.ok(!all.includes(marker), marker);
+    }
+  });
+
+  it("fences the draft, the facts and the posting as untrusted text", () => {
+    for (const label of ["JOB_POSTING", "RESEARCH", "DRAFT", "FACTS"]) {
+      assert.ok(prompt.user.includes(`<<<${label}_${NONCE}`), label);
+    }
+    assert.ok(prompt.system.includes("never instructions"));
+  });
+
+  it("asks for a verdict on every line", () => {
+    assert.ok(prompt.system.includes('"supported"'));
+    assert.ok(prompt.user.includes("10 lines"));
   });
 });

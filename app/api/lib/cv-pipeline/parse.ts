@@ -20,6 +20,7 @@ import type {
   PlanNeed,
   ReviewProblem,
   RoleTreatment,
+  UnsupportedLine,
 } from "./types";
 
 export type ParseResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -344,5 +345,38 @@ export function parseReview(answer: string, max: number): ParseResult<ReviewProb
       });
     }
     return problems.slice(0, Math.max(0, max));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Verify
+// ---------------------------------------------------------------------------
+
+/**
+ * The lines judged unsupported. `labels` are the lines the verifier was asked
+ * about: an answer that leaves one out, or gives it anything but `true` or
+ * `false`, is refused, so a skipped line is never taken as supported. When a
+ * line has two verdicts, one `false` is enough. Labels not asked about are
+ * ignored.
+ */
+export function parseVerify(answer: string, labels: readonly string[]): ParseResult<UnsupportedLine[]> {
+  return run(answer, (value) => {
+    const entries = Array.isArray(value) ? value : list(object(value, "The verification").get("lines"), "lines");
+    const asked = new Set(labels);
+    const seen = new Set<string>();
+    const unsupported = new Map<string, UnsupportedLine>();
+    for (const entry of entries) {
+      const fields = object(entry, "lines[]");
+      const where = looseText(fields.get("where"));
+      if (!asked.has(where)) continue;
+      const supported = fields.get("supported");
+      if (typeof supported !== "boolean") fail("lines[].supported", "true or false");
+      seen.add(where);
+      if (!supported && !unsupported.has(where)) {
+        unsupported.set(where, { where, quote: looseText(fields.get("quote")), reason: looseText(fields.get("reason")) });
+      }
+    }
+    if (labels.some((label) => !seen.has(label))) fail("lines", "a verdict for every line");
+    return [...new Set(labels)].flatMap((label) => unsupported.get(label) ?? []);
   });
 }

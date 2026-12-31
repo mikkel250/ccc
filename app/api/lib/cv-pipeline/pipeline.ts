@@ -1,6 +1,7 @@
 /**
  * The CV pipeline: plan, write, check in code, review in a fresh context,
- * revise once, check again, render and fit the layout.
+ * revise once, check again, render and fit the layout, then verify each
+ * line of the final text against the facts it cites.
  *
  * Nothing is passed quietly. A draft with any error left is returned marked
  * `needs_review` with the reasons; a run that never produced a draft fails.
@@ -17,14 +18,16 @@ import {
   REASONING_EFFORTS,
   type ReasoningEffort,
 } from "../../../../lib/env";
-import { parseDraft, parsePlan, parseReview, type ParseResult, type PlanContext } from "./parse";
+import { parseDraft, parsePlan, parseReview, parseVerify, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
   buildReviewPrompt,
   buildRevisePrompt,
+  buildVerifyPrompt,
   buildWritePrompt,
   getMaxPlanFacts,
   getMaxReviewProblems,
+  listClaimLines,
   listDraftLines,
   type StepPrompt,
 } from "./prompts";
@@ -50,7 +53,7 @@ import type {
 // Configuration
 // ---------------------------------------------------------------------------
 
-export type ModelStep = "plan" | "write" | "review" | "revise";
+export type ModelStep = "plan" | "write" | "review" | "revise" | "verify";
 
 export interface StepSettings {
   /** Namespaced model strings, tried in order. */
@@ -80,6 +83,7 @@ const STEP_DEFAULTS: Record<ModelStep, { maxTokens: number; temperature: number 
   write: { maxTokens: 16000, temperature: 0.6 },
   review: { maxTokens: 6000, temperature: 0.2 },
   revise: { maxTokens: 16000, temperature: 0.4 },
+  verify: { maxTokens: 8000, temperature: 0 },
 };
 
 function csv(raw: string | undefined): string[] {
@@ -107,7 +111,13 @@ function stepSettings(step: ModelStep): StepSettings {
 
 export function getPipelineConfig(): PipelineConfig {
   return {
-    steps: { plan: stepSettings("plan"), write: stepSettings("write"), review: stepSettings("review"), revise: stepSettings("revise") },
+    steps: {
+      plan: stepSettings("plan"),
+      write: stepSettings("write"),
+      review: stepSettings("review"),
+      revise: stepSettings("revise"),
+      verify: stepSettings("verify"),
+    },
     maxTrims: Math.max(0, getEnvNumber("CV_PIPELINE_MAX_TRIMS", 8)),
     trimBatch: Math.max(1, getEnvNumber("CV_PIPELINE_TRIM_BATCH", 6)),
     requireLayout: getEnvBoolean("CV_PIPELINE_REQUIRE_LAYOUT", true),
@@ -462,7 +472,29 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     orphans("layout.letter", letterLayout.inspection);
   }
 
-  // 7. Result. Reviewer problems that the one revision left in place are reported, never dropped.
+  // 7. Verify the text that will be sent, line by line, against the facts it cites. The code check
+  // cannot judge meaning; this step does. It runs once and triggers no further revision.
+  const claimLines = listClaimLines(draft);
+  const verified = await run(
+    "verify",
+    "verify",
+    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft, pack, nonce }),
+    (answer) => parseVerify(answer, claimLines.map((line) => line.where))
+  );
+  const verifyIssues: Issue[] = [];
+  if (verified.ok) {
+    for (const line of verified.data) {
+      const said = line.quote ? `"${line.quote}" says more than its evidence.` : "This line says more than its evidence.";
+      verifyIssues.push({ code: "claim_unsupported", severity: "error", where: line.where, message: `${said}${line.reason ? ` ${line.reason}` : ""}` });
+      notes.push(`unsupported at ${line.where}: ${said}${line.reason ? ` ${line.reason}` : ""}`);
+    }
+  } else if (verified.reason === "aborted") {
+    return failure("verify", verified.reason, steps);
+  } else {
+    stepIssues.push({ code: "step_failed", severity: "error", where: "verify", message: "The verify step did not complete, so the lines were not checked against their evidence." });
+  }
+
+  // 8. Result. Reviewer problems that the one revision left in place are reported, never dropped.
   const remaining = revisionKept ? stillPresent(problems, draft) : problems;
   const reviewIssues: Issue[] = remaining.map((problem) => ({
     code: "review_unresolved",
@@ -470,7 +502,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     where: SAFE_WHERE.test(problem.where) ? problem.where : "review",
     message: problem.problem,
   }));
-  const issues = [...check(draft), ...stepIssues, ...reviewIssues, ...layoutIssues];
+  const issues = [...check(draft), ...stepIssues, ...reviewIssues, ...verifyIssues, ...layoutIssues];
 
   const rendered = (docx: Buffer, layout: LayoutResult | undefined): RenderedDocument => ({
     docxBase64: docx.toString("base64"),

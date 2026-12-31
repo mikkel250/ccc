@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseDraft, parsePlan, parseReview, type PlanContext } from "../../app/api/lib/cv-pipeline/parse";
+import { parseDraft, parsePlan, parseReview, parseVerify, type PlanContext } from "../../app/api/lib/cv-pipeline/parse";
 
 const CTX: PlanContext = {
   roleKindIds: ["software-engineering", "field-hourly"],
@@ -245,5 +245,61 @@ describe("parseReview", () => {
     assert.deepEqual(partial.data, [{ where: "", kind: "generic", quote: "", problem: "vague" }]);
     assert.ok(!parseReview('{"score":7}', 5).ok);
     assert.ok(!parseReview("Looks great! SECRET", 5).ok);
+  });
+});
+
+describe("parseVerify", () => {
+  const LABELS = ["cv.summary", "cv.e0.b0", "letter.p0"];
+  const verdicts = (lines: unknown[]) => JSON.stringify({ lines });
+
+  it("returns the lines judged unsupported, with the words at fault and the reason", () => {
+    const result = parseVerify(
+      verdicts([
+        { where: "cv.summary", supported: true },
+        { where: "cv.e0.b0", supported: false, quote: " led the team ", reason: " The fact says he ran a handover. " },
+        { where: "letter.p0", supported: true, quote: "ignored", reason: "ignored" },
+      ]),
+      LABELS
+    );
+    assert.deepEqual(result, { ok: true, data: [{ where: "cv.e0.b0", quote: "led the team", reason: "The fact says he ran a handover." }] });
+  });
+
+  it("accepts a bare list, and an unsupported line with no quote or reason", () => {
+    const result = parseVerify(JSON.stringify(LABELS.map((where) => ({ where, supported: where !== "letter.p0" }))), LABELS);
+    assert.deepEqual(result, { ok: true, data: [{ where: "letter.p0", quote: "", reason: "" }] });
+  });
+
+  it("refuses an answer that leaves a line out, so a skipped line is never taken as supported", () => {
+    const result = parseVerify(verdicts([{ where: "cv.summary", supported: true }, { where: "cv.e0.b0", supported: true }]), LABELS);
+    assert.ok(!result.ok);
+    assert.ok(!parseVerify('{"lines":[]}', LABELS).ok);
+    assert.ok(!parseVerify('{"score":9}', LABELS).ok);
+    assert.ok(!parseVerify("All lines look fine. SECRET", LABELS).ok);
+  });
+
+  it("refuses a verdict that is not true or false", () => {
+    for (const supported of ["yes", 1, null, undefined]) {
+      const result = parseVerify(verdicts([{ where: "cv.summary", supported }, { where: "cv.e0.b0", supported: true }, { where: "letter.p0", supported: true }]), LABELS);
+      assert.ok(!result.ok, String(supported));
+    }
+  });
+
+  it("ignores labels it did not ask about, and a line is unsupported when any verdict for it says so", () => {
+    const result = parseVerify(
+      verdicts([
+        { where: "cv.summary", supported: true },
+        { where: "cv.summary", supported: false, quote: "q", reason: "r" },
+        { where: "cv.e0.b0", supported: true },
+        { where: "letter.p0", supported: true },
+        { where: "cv.e9.b9", supported: false, quote: "x", reason: "y" },
+        { where: "cv.e9.b8", supported: "maybe" },
+      ]),
+      LABELS
+    );
+    assert.deepEqual(result, { ok: true, data: [{ where: "cv.summary", quote: "q", reason: "r" }] });
+  });
+
+  it("is satisfied with nothing when there is nothing to verify", () => {
+    assert.deepEqual(parseVerify('{"lines":[]}', []), { ok: true, data: [] });
   });
 });

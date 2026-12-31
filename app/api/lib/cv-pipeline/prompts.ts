@@ -1,7 +1,9 @@
 /**
- * Prompt builders for the model steps of the CV pipeline: plan, write, review
- * and revise. Each step gets only what it needs (the reviewer never sees the
- * plan; the writer never sees unplanned facts or withheld examples).
+ * Prompt builders for the model steps of the CV pipeline: plan, write, review,
+ * revise and verify. Each step gets only what it needs (the reviewer never
+ * sees the plan; the writer never sees unplanned facts or withheld examples;
+ * the verifier sees the final lines and the facts they cite, nothing else of
+ * the candidate's).
  *
  * Everything returned here is private: it holds pack text and the job
  * posting. Never log or trace a prompt.
@@ -460,6 +462,15 @@ export function listDraftLines(draft: Draft): DraftLineView[] {
   return out;
 }
 
+/**
+ * The lines that can hold a claim about the candidate or the employer, in
+ * print order. The skills lines and the greeting are left out: the code check
+ * traces each skill to the pack, and a greeting claims nothing.
+ */
+export function listClaimLines(draft: Draft): DraftLineView[] {
+  return listDraftLines(draft).filter((line) => !line.where.startsWith("cv.skills.") && line.where !== "letter.greeting");
+}
+
 function renderDraftLines(lines: DraftLineView[]): string {
   return lines
     .map((line) => `${line.where}: ${line.text}${line.factIds.length ? `  (evidence: ${line.factIds.join(", ")})` : ""}`)
@@ -530,6 +541,91 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
     fence("NEVER_SAY", pack.guides.avoid.length ? pack.guides.avoid.map((line) => `- ${line}`).join("\n") : "(nothing listed)", nonce),
     "",
     "List the problems now.",
+  ].join("\n");
+
+  return { system, user };
+}
+
+// ---------------------------------------------------------------------------
+// Verify: each final line against the facts it cites
+// ---------------------------------------------------------------------------
+
+export interface VerifyPromptInput {
+  jobDescription: string;
+  research?: string;
+  /** The draft as it will be sent: after the revision and any cut for length. */
+  draft: Draft;
+  pack: Pack;
+  nonce: string;
+}
+
+/**
+ * The code check traces numbers, names and tools to a source but cannot judge
+ * meaning: which thing a number counts, whether a verb is stronger than the
+ * fact. This step does, one line at a time, and gives a verdict for every
+ * line so that none can be skipped unnoticed.
+ */
+export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
+  const { pack, nonce, draft } = input;
+  const lines = listClaimLines(draft);
+  const cited = new Set(lines.flatMap((line) => line.factIds));
+  const roleTitles = draft.cv.roles
+    .map((role) => {
+      const found = pack.roles.find((candidate) => candidate.id === role.roleId);
+      return found ? `${role.roleId} = ${found.title}, ${found.years}` : undefined;
+    })
+    .filter((line): line is string => line !== undefined);
+
+  const system = [
+    "You check a draft CV and cover letter against its evidence, one line at a time, before a candidate sends them. You did not write them. You do not judge style, relevance or quality. For each line you answer one question: does it say anything its evidence does not?",
+    UNTRUSTED_NOTE,
+    "",
+    "# What counts as evidence",
+    "",
+    "- A line with evidence ids is judged against those facts only. A fact it does not cite is not evidence for it.",
+    "- A role's employer, job title and years, listed under \"Roles in the CV\", are evidence for any line of that role.",
+    "- In the letter and the reply, a sentence about the employer or the job is judged against the job posting and the research. A detail about the employer that is in neither is unsupported.",
+    "- A line with no evidence ids is supported only if it claims nothing that needs evidence. The headline is supported when the roles and facts show the kind of work it names; it is unsupported when it claims a seniority, title, specialty or length of experience they do not show.",
+    "",
+    "# Supported",
+    "",
+    "Wording is free. A line is supported when everything it says the candidate did, used, was responsible for or achieved is stated in its evidence. Rewording, shortening, reordering, combining two cited facts, leaving details out, and using the posting's own term for the same skill or activity are all fine.",
+    "A sentence that only says why the candidate is writing or what they would like to do next is not a claim of fact. Mark it supported unless it also asserts a past event or a detail that no source shows.",
+    "",
+    "# Unsupported",
+    "",
+    "- A number, date, unit or period that differs from the fact (a year's saving stated per month), or a number moved to a different thing (the fact counts customers, the line counts engineers).",
+    "- A hedge or status left out or weakened: about, around, roughly, estimated, up to, proof of concept, prototype, pilot, planned, in progress.",
+    "- A stronger verb or role than the fact gives: led, owned, managed, designed or built where the fact says helped, supported, contributed, took part or was one of a team.",
+    "- A bigger scope: the company where the fact says one team, every customer where it says some, production where it says a demo.",
+    "- An outcome, cause, tool, technology, employer, client, title or responsibility that the cited facts do not state.",
+    "- An absolute the fact does not state: always, never, all, zero, no downtime, 100%, first, only.",
+    "- Two facts joined so that one seems to have caused, or happened inside, the other when the facts do not say so.",
+    "",
+    "When you cannot tell a fair rewording from a stronger claim, ask: would the candidate have to defend something in an interview that the evidence does not say? If so, the line is unsupported.",
+    "",
+    "# Output",
+    "",
+    "Give a verdict for every line, in the order given, each label exactly once. For an unsupported line, `quote` is the exact words that go beyond the evidence and `reason` says in one sentence what the evidence says instead. Leave both out for a supported line. Do not suggest rewrites.",
+    "",
+    JSON_ONLY,
+    "",
+    '{"lines":[{"where":"cv.e0.b0","supported":true},{"where":"cv.e0.b1","supported":false,"quote":"","reason":""}]}',
+  ].join("\n");
+
+  const user = [
+    ...jobBlock(input.jobDescription, input.research, nonce),
+    "",
+    "Roles in the CV:",
+    ...roleTitles,
+    "",
+    `Draft: ${lines.length} lines, each with its location label and the ids of its evidence:`,
+    fence("DRAFT", renderDraftLines(lines), nonce),
+    "",
+    "The facts those lines cite:",
+    fence("FACTS", cited.size ? renderFacts(pack, cited) : "(none cited)", nonce),
+    "",
+    `Give your verdict on each of the ${lines.length} lines now.`,
   ].join("\n");
 
   return { system, user };

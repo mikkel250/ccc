@@ -135,12 +135,21 @@ function reviewJson(problems: Record<string, string>[] = []): string {
   return JSON.stringify({ problems });
 }
 
+/** A verdict for every labelled line in a verify prompt; the lines named in `unsupported` fail. */
+function verifyJson(prompt: StepPrompt, unsupported: Record<string, string> = {}): string {
+  const labels = [...prompt.user.matchAll(/^((?:cv|letter|reply)[\w.]*): /gm)].map((match) => match[1]);
+  return JSON.stringify({
+    lines: labels.map((where) => (where in unsupported ? { where, supported: false, quote: "QUOTE", reason: unsupported[where] } : { where, supported: true })),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Fakes
 // ---------------------------------------------------------------------------
 
 type Scripted = string | { fail: StepFailureReason };
-type Script = Partial<Record<PipelineStepName, Scripted[]>>;
+/** `verify` left out: every line is judged supported. `unsupported`: the verifier fails those lines. */
+type Script = Partial<Record<PipelineStepName, Scripted[]>> & { unsupported?: Record<string, string> };
 
 const CONFIG: PipelineConfig = {
   steps: {
@@ -148,6 +157,7 @@ const CONFIG: PipelineConfig = {
     write: { models: ["x/writer"], effort: "low", maxTokens: 100, temperature: 0 },
     review: { models: ["y/reviewer"], maxTokens: 100, temperature: 0 },
     revise: { models: ["x/reviser"], maxTokens: 100, temperature: 0 },
+    verify: { models: ["z/verifier"], maxTokens: 100, temperature: 0 },
   },
   maxTrims: 8,
   trimBatch: 3,
@@ -199,7 +209,8 @@ function harness(script: Script, options: HarnessOptions = {}) {
 
   const runStep = async <T>(request: StepRequest<T>): Promise<StepResult<T>> => {
     requests.push({ step: request.step, models: request.models, effort: request.effort, prompt: request.prompt });
-    const next = script[request.step]?.shift();
+    const scripted = script[request.step];
+    const next = request.step === "verify" && scripted === undefined ? verifyJson(request.prompt, script.unsupported) : scripted?.shift();
     if (next === undefined) throw new Error(`unexpected ${request.step} call`);
     clock += 10;
     const row = { step: request.step, model: request.models[0], attempt: 1, ms: 10, promptTokens: 100, completionTokens: 20, estCostUsd: 0.01 };
@@ -275,8 +286,8 @@ describe("runCvPipeline: clean run", () => {
 
     assert.equal(result.status, "ready");
     assert.deepEqual(result.issues, []);
-    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review"]);
-    assert.deepEqual(requests.map((request) => request.models[0]), ["x/planner", "x/writer", "y/reviewer"]);
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "verify"]);
+    assert.deepEqual(requests.map((request) => request.models[0]), ["x/planner", "x/writer", "y/reviewer", "z/verifier"]);
     assert.equal(requests[1].effort, "low");
     assert.equal(result.roleKind, "software-engineering");
     assert.equal(result.exampleUsed, "alder");
@@ -287,8 +298,8 @@ describe("runCvPipeline: clean run", () => {
     assert.equal(result.letter?.pages, 1);
     assert.equal(result.letterText, "Opening paragraph.\n\nClosing paragraph.");
     assert.deepEqual(result.curatedJson, { bullets: ["E0-A", "E0-B", "E1-A"] });
-    assert.equal(result.steps.length, 3);
-    assert.deepEqual(result.totals, { ms: 30, promptTokens: 300, completionTokens: 60, estCostUsd: 0.03 });
+    assert.equal(result.steps.length, 4);
+    assert.deepEqual(result.totals, { ms: 40, promptTokens: 400, completionTokens: 80, estCostUsd: 0.04 });
   });
 
   it("returns PDFs when asked, and the reply when asked", async () => {
@@ -362,7 +373,7 @@ describe("runCvPipeline: check, review, one revision", () => {
     });
     const result = succeeded(await runCvPipeline(deps, INPUT));
     assert.equal(result.status, "ready");
-    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise"]);
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise", "verify"]);
     assert.ok(requests[3].prompt.user.includes("absolute_unsupported") || requests[3].prompt.user.includes("unsupported absolute"));
     assert.deepEqual(result.curatedJson, { bullets: ["E0-A", "E0-B", "E1-A"] });
   });
@@ -468,7 +479,7 @@ describe("runCvPipeline: step failures", () => {
     const result = succeeded(await runCvPipeline(deps, INPUT));
     assert.equal(result.status, "needs_review");
     assert.deepEqual(codes(result), ["step_failed@review"]);
-    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise"]);
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise", "verify"]);
   });
 
   it("returns the first draft as needs_review when the revision could not run", async () => {
@@ -489,6 +500,7 @@ describe("runCvPipeline: step failures", () => {
       { plan: [{ fail: "aborted" as const }] },
       { plan: [planJson()], write: [draftJson()], review: [{ fail: "aborted" as const }] },
       { plan: [planJson()], write: [draftJson({ summary: "WARNME" })], review: [reviewJson()], revise: [{ fail: "aborted" as const }] },
+      { plan: [planJson()], write: [draftJson()], review: [reviewJson()], verify: [{ fail: "aborted" as const }] },
     ]) {
       const result = await runCvPipeline(harness(script).deps, INPUT);
       assert.ok(!result.ok);
@@ -603,7 +615,7 @@ describe("runCvPipeline: layout", () => {
     assert.equal(result.letterText, "one two three");
     assert.equal(result.letter?.pages, 1);
     assert.deepEqual(result.curatedJson, { bullets: ["E0-A", "E0-B", "E1-A"] }, "the CV is not touched by the letter cut");
-    assert.deepEqual(requests.at(-1)?.models, ["x/reviser"]);
+    assert.deepEqual(requests.find((request) => request.step === "trim")?.models, ["x/reviser"]);
   });
 
   it("keeps the longer letter and needs review when the cut fails, is still too long or breaks a check", async () => {
@@ -614,6 +626,67 @@ describe("runCvPipeline: layout", () => {
       assert.equal(result.status, "needs_review");
       assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
       assert.equal(result.letterText, long.join("\n\n"));
+    }
+  });
+});
+
+describe("runCvPipeline: verify each line against its evidence", () => {
+  it("needs review when a line says more than its evidence, names the line, and does not revise again", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()], unsupported: { "cv.e0.b1": "REASON-MARKER the fact says about 40." } });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b1"]);
+    assert.ok(result.issues[0].message.includes("REASON-MARKER") && result.issues[0].message.includes("QUOTE"));
+    assert.ok(result.reviewerNotes.some((note) => note.includes("cv.e0.b1") && note.includes("REASON-MARKER")));
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "verify"]);
+    assert.ok(result.cv.docxBase64, "the draft is still returned");
+  });
+
+  it("verifies the text that will be sent: after the revision and after the letter is cut", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["FIRST-DRAFT with ZERO-DOWNTIME", 5]], letter: ["one two three four", "five six seven eight"] })],
+        review: [reviewJson()],
+        revise: [draftJson({ e0: [["REVISED-BULLET", 5]], letter: ["one two three four", "five six seven eight"] })],
+        trim: [draftJson({ letter: ["CUT-LETTER two three"] })],
+      },
+      { letterWordsPerPage: 5 }
+    );
+    succeeded(await runCvPipeline(deps, INPUT));
+    const verify = requests.at(-1);
+    assert.equal(verify?.step, "verify");
+    assert.ok(verify.prompt.user.includes("cv.e0.b0: REVISED-BULLET"));
+    assert.ok(verify.prompt.user.includes("letter.p0: CUT-LETTER two three"));
+    assert.ok(!verify.prompt.user.includes("FIRST-DRAFT") && !verify.prompt.user.includes("five six seven eight"));
+  });
+
+  it("verifies only the bullets that survive the cut to fit the page", async () => {
+    const { deps, requests } = harness(
+      { plan: [planJson()], write: [draftJson({ e0: [["KEEP-A", 5], ["KEEP-B", 4], ["KEEP-C", 4], ["DROPPED-D", 1]] })], review: [reviewJson()] },
+      { roleKinds: [{ ...KIND, maxCvPages: 1 }] }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    const verify = requests.at(-1)?.prompt.user ?? "";
+    assert.ok(verify.includes("KEEP-C") && !verify.includes("DROPPED-D"));
+  });
+
+  it("does not send the plan to the verifier", async () => {
+    const { deps, requests } = harness({ plan: [planJson({ leadWith: "LEADWITH-MARKER", letterAngle: "ANGLE-MARKER" })], write: [draftJson()], review: [reviewJson()] });
+    succeeded(await runCvPipeline(deps, INPUT));
+    const verify = `${requests[3].prompt.system}${requests[3].prompt.user}`;
+    assert.ok(!verify.includes("LEADWITH-MARKER") && !verify.includes("ANGLE-MARKER"));
+    assert.ok(verify.includes("JD-MARKER"));
+  });
+
+  it("needs review when the verifier could not run or skipped a line: an unverified draft is never ready", async () => {
+    const skipped = JSON.stringify({ lines: [{ where: "cv.summary", supported: true }] });
+    for (const verify of [{ fail: "usage_limit" as const }, { fail: "timeout" as const }, skipped, "Everything is supported."]) {
+      const { deps } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()], verify: [verify] });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), ["step_failed@verify"]);
     }
   });
 });
@@ -639,6 +712,7 @@ describe("getPipelineConfig", () => {
     assert.deepEqual(config.steps.write.models, ["cli/claude/one", "anthropic/two"]);
     assert.equal(config.steps.write.effort, "low");
     assert.deepEqual(config.steps.plan.models, ["anthropic/fallback-model"]);
+    assert.deepEqual(config.steps.verify.models, ["anthropic/fallback-model"]);
     assert.equal(config.steps.plan.effort, undefined);
     assert.equal(config.maxTrims, 3);
     assert.deepEqual(config.blockingReviewKinds, ["overclaim"]);

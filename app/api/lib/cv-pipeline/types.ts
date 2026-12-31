@@ -277,6 +277,7 @@ export type IssueCode =
   | "orphan_line"
   | "layout_unverified"
   | "review_unresolved"
+  | "claim_unsupported"
   | "step_failed";
 
 export interface Issue {
@@ -297,6 +298,14 @@ export interface ReviewProblem {
   fix?: string;
 }
 
+/** A line the verify step judged to say more than the facts it cites. */
+export interface UnsupportedLine {
+  where: string;
+  /** The words that go beyond the evidence. May be empty. */
+  quote: string;
+  reason: string;
+}
+
 export interface PdfInspection {
   pages: number;
   /** Lines holding a single short word at the end of a paragraph. */
@@ -309,7 +318,7 @@ export interface PdfInspection {
 // Telemetry and result
 // ---------------------------------------------------------------------------
 
-export type PipelineStepName = "plan" | "write" | "review" | "revise" | "trim";
+export type PipelineStepName = "plan" | "write" | "review" | "revise" | "trim" | "verify";
 
 export interface StepTelemetry {
   step: PipelineStepName;

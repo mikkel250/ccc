@@ -61,7 +61,8 @@ All new pipeline code lives in `app/api/lib/cv-pipeline/`; tests in `tests/cv-pi
 5. **Review.** Fresh context, a different model when one is configured. Input: JD, the draft as text, the planned facts, the avoid list. Not the plan. Output: `ReviewProblem[]`, no score.
 6. **Revise once.** Input: draft, code issues, reviewer problems, facts, voice. Then step 4 again.
 7. **Render.** Build `.docx`, render PDF with LibreOffice, inspect with poppler. Over the page limit: drop the lowest-priority bullet and re-render, up to `CV_PIPELINE_MAX_TRIMS`. Type, margins and spacing never change.
-8. **Result.** `ready` when no `error` issue remains; otherwise `needs_review` with the issues. Nothing is passed quietly.
+8. **Verify.** One model call on the text that will be sent (after the revision and any cut for length). Input: the JD, each line that can hold a claim with its label and fact ids, and only the facts those lines cite. Output: a verdict for every line; an answer that skips a line is refused. A line judged to say more than its evidence is a `claim_unsupported` error, and a verify step that could not run is a `step_failed` error, so an unverified draft is never `ready`. It triggers no further revision. Added December 31, 2026, after two review rounds showed the code check cannot judge meaning (which thing a number counts, whether a verb is stronger than the fact); the code check is now a tracing check and this step judges meaning.
+9. **Result.** `ready` when no `error` issue remains; otherwise `needs_review` with the issues. Nothing is passed quietly.
 
 ## Rules the code check enforces
 
