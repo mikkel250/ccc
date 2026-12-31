@@ -398,7 +398,8 @@ export async function buildCvDocx(doc: PrintableCv): Promise<Buffer> {
   }
   for (const section of cv.sections) {
     const body = sectionBody(section, layout);
-    if (body.length) children.push(sectionHeading(SECTION_TITLES[section.kind], layout), ...body);
+    const title = (section.kind === "experience" && section.heading) || SECTION_TITLES[section.kind];
+    if (body.length) children.push(sectionHeading(title, layout), ...body);
   }
   return packLetterSizeDocx(children, layout, layout.bodySize);
 }

@@ -95,6 +95,65 @@ describe("buildCvDocx", () => {
     ]);
   });
 
+  describe("experience heading", () => {
+    const role = (title: string) => ({ title, years: "2020", projects: [], bullets: ["Pruned."] });
+    const headingStyle = (xml: string, text: string) => /<w:pPr>.*?<\/w:pPr>/.exec(paragraphWith(xml, `>${text}</w:t>`))?.[0];
+
+    it("prints Experience when the section names no heading", async () => {
+      const sections: PrintableCv["sections"] = [{ kind: "experience", roles: [role("Gardener, Parkside")] }];
+      const lines = (await docxToText(await buildCvDocx({ ...CV, sections }))).split("\n");
+      assert.deepEqual(lines.slice(5), ["Experience", "Gardener, Parkside\t2020", "• Pruned."]);
+    });
+
+    it("prints the section's own heading, styled like every other section heading", async () => {
+      const sections: PrintableCv["sections"] = [
+        { kind: "experience", heading: "Relevant Experience", roles: [role("Gardener, Parkside")] },
+        { kind: "skills", groups: [{ category: "Planting", items: ["grafting"] }] },
+      ];
+      const buf = await buildCvDocx({ ...CV, sections });
+      assert.deepEqual((await docxToText(buf)).split("\n").slice(5), [
+        "Relevant Experience",
+        "Gardener, Parkside\t2020",
+        "• Pruned.",
+        "Skills",
+        "Planting: grafting",
+      ]);
+      const xml = await part(buf, "word/document.xml");
+      assert.match(headingStyle(xml, "Skills") ?? "", /<w:pStyle w:val="Heading1"\/>/);
+      assert.equal(headingStyle(xml, "Relevant Experience"), headingStyle(xml, "Skills"));
+    });
+
+    it("prints two experience sections in order, each under its own heading", async () => {
+      const sections: PrintableCv["sections"] = [
+        { kind: "experience", heading: "Relevant Experience", roles: [role("Gardener, Parkside"), role("Arborist, Hillside")] },
+        { kind: "experience", heading: "Additional Experience", roles: [role("Florist, Riverside")] },
+        { kind: "experience", roles: [role("Courier, Lakeside")] },
+      ];
+      assert.deepEqual((await docxToText(await buildCvDocx({ ...CV, sections }))).split("\n").slice(5), [
+        "Relevant Experience",
+        "Gardener, Parkside\t2020",
+        "• Pruned.",
+        "Arborist, Hillside\t2020",
+        "• Pruned.",
+        "Additional Experience",
+        "Florist, Riverside\t2020",
+        "• Pruned.",
+        "Experience",
+        "Courier, Lakeside\t2020",
+        "• Pruned.",
+      ]);
+    });
+
+    it("passes the heading through the printable guard", async () => {
+      for (const heading of ["## Experience", "Experience [e1]", "- Experience"]) {
+        await assert.rejects(
+          buildCvDocx({ ...CV, sections: [{ kind: "experience", heading, roles: [role("Gardener, Parkside")] }] }),
+          { message: "Could not build .docx: unprintable text at sections[0].heading" }
+        );
+      }
+    });
+  });
+
   it("uses US Letter, Times New Roman and body text of at least 10.5 pt, with no tables or boxes", async () => {
     const buf = await buildCvDocx(CV);
     const xml = await part(buf, "word/document.xml");

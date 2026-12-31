@@ -39,7 +39,8 @@ export interface PrintableSkillGroup {
 }
 
 export type PrintableSection =
-  | { kind: "experience"; roles: PrintableRole[] }
+  /** `heading` replaces "Experience", so a CV can hold several experience sections under different headings. */
+  | { kind: "experience"; heading?: string; roles: PrintableRole[] }
   | { kind: "projects"; projects: PrintableSideProject[] }
   | { kind: "skills"; groups: PrintableSkillGroup[] }
   | { kind: "education"; lines: string[] }
