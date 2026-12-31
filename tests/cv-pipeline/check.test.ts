@@ -436,6 +436,55 @@ describe("checkDraft: where support may come from", () => {
     assert.deepEqual(codes("At Fernhollow Freight I ran 500 depots using Terraform.", { company: "Fernhollow Freight" }), untraced);
   });
 
+  it("reads a sentence with we, us or our as the candidate's, even when it says you", () => {
+    const untraced = ["number_untraced", "term_untraced"];
+    const codes = (text: string) => [...new Set(codesAt("letter", text, ["e1.b0"], { jobDescription: `${JOB}\nDepots across the US.` }))].sort();
+    for (const text of [
+      "Like you, we ran 500 depots using Terraform.",
+      "Like yours, our team ran 500 depots using Terraform.",
+      "As with you, we've run 500 depots using Terraform.",
+      "Like you, 500 depots on Terraform were run by us.",
+      "Your 500 depots on Terraform are like ours.",
+      "You know 500 depots on Terraform, which we'd run ourselves.",
+    ]) {
+      assert.deepEqual(codes(text), untraced, text);
+    }
+    // The country is not a pronoun.
+    assert.deepEqual(codes("I led three engineers. You run 500 depots across the US on Terraform."), []);
+  });
+
+  it("matches the company's name as whole words, as it is written", () => {
+    const codes = (text: string, company: string) => [...new Set(codesAt("letter", text, ["e1.b0"], { company }))].sort();
+    const untraced = ["number_untraced", "term_untraced"];
+    assert.deepEqual(codes("Ran 500 depots with Terraform.", "IT"), untraced);
+    assert.deepEqual(codes("Ran 500 depots with Terraform and kept it running.", "IT"), untraced);
+    assert.deepEqual(codes("It took 500 depots and Terraform.", "IT"), untraced);
+    assert.deepEqual(codes("Kept 500 depots on target with Terraform.", "Target"), untraced);
+    assert.deepEqual(codes("At Target, 500 depots run on Terraform.", "Target"), []);
+    assert.deepEqual(codes("The 500 depots of IT run on Terraform.", "IT"), []);
+    assert.deepEqual(codes("The 500 depots of Zephyrine-Labs run on Terraform.", "zephyrine labs"), []);
+    assert.deepEqual(codes("The 500 depots of eParcel run on Terraform.", "eParcel"), []);
+  });
+
+  it("exempts the company and role of the request only where the full name stands", () => {
+    const role = "Terraform Engineer";
+    assert.deepEqual(codesAt("letter", "I used Terraform.", ["e1.b0"], { role }), ["term_untraced"]);
+    assert.deepEqual(codesAt("letter", "I am applying for the Terraform Engineer role.", [], { role }), []);
+    assert.deepEqual(codesAt("letter", "I am applying for the Terraform Engineer role and used Terraform.", ["e1.b0"], { role }), ["term_untraced"]);
+    assert.deepEqual(codesAt("letter", "I used Kafka at work.", ["e1.b0"], { company: "Kafka Freight" }), ["term_untraced"]);
+    assert.deepEqual(codesAt("letter", "I would like to join Kafka Freight.", [], { company: "Kafka Freight" }), []);
+    // A number in the name goes with the name.
+    assert.deepEqual(codesAt("letter", "I would like to join Depot 54.", [], { company: "Depot 54" }), []);
+    assert.deepEqual(codesAt("letter", "I ran 54 depots.", ["e1.b0"], { company: "Depot 54" }), ["number_untraced"]);
+    const headline = (text: string) => {
+      const draft = cleanDraft();
+      draft.cv.headline = text;
+      return check(draft, { role }).map((i) => [i.code, i.where]);
+    };
+    assert.deepEqual(headline("Terraform Engineer"), []);
+    assert.deepEqual(headline("Product Engineer, Terraform"), [["term_untraced", "cv.headline"]]);
+  });
+
   // The skills list proves the skill, not that it was used in this job.
   catches("term_untraced", "bullet", "Ran bookings on Docker.", ["sk1"]);
   catches("term_untraced", "bullet", "Ran bookings on Docker for 85 clinics.", ["e1.b0", "sk1"]);

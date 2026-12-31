@@ -41,6 +41,7 @@ import {
   phrasePattern,
   sentenceSpans,
   sharesSubject,
+  skeletonPattern,
   type HedgeClass,
   type NumberSignal,
   type Term,
@@ -89,6 +90,8 @@ interface Place {
   scopes?: FactScope[];
   /** Names the line may use without a fact: its own employer or project. */
   ownNames: string[];
+  /** Names of the request the line may use where they stand in full: `Terraform Engineer` does not free `Terraform`. */
+  requestNames: string[];
   /** Letter and reply: a sentence that is not about the candidate may restate the job description and research. */
   prose: boolean;
   /** Summary, letter and reply: a cited skills-list fact vouches for a tool. Under a role or project it does not. */
@@ -122,11 +125,14 @@ const FIRST_PERSON_I =
   /(?<![\p{L}\p{N}/])(?<!\b(?:[Pp]hase|[Tt]ype|[Tt]ier|[Ll]evel|[Pp]art|[Cc]lass|[Ss]eries|[Ss]tage)\s)I(?![\p{L}\p{N}/])/u;
 const FIRST_PERSON_OTHER = /(?<![\p{L}\p{N}])(?:my|me|mine|myself)(?![\p{L}\p{N}])/iu;
 /** Marks a letter or reply sentence as a statement about the candidate. Wider than the bullet rule on purpose. */
-const CANDIDATE_SENTENCE = /(?<![\p{L}\p{N}/.])(?:i(?:'(?:m|ve|d|ll))?|me|my|mine|myself)(?![\p{L}\p{N}/]|\.\p{L})/iu;
-/** Marks a letter or reply sentence as addressed to the company. "We" is left out: in a letter it is the candidate's team. */
+const CANDIDATE_SENTENCE =
+  /(?<![\p{L}\p{N}/.])(?:i(?:'(?:m|ve|d|ll))?|me|my|mine|myself|we(?:'(?:re|ve|d|ll))?|our|ours|ourselves)(?![\p{L}\p{N}/]|\.\p{L})/iu;
+/** Apart from the others because `US` is a country. */
+const CANDIDATE_SENTENCE_US = /(?<![\p{L}\p{N}/.])[Uu]s(?![\p{L}\p{N}/]|\.\p{L})/u;
+/** Marks a letter or reply sentence as addressed to the company. "We" does not: in a letter it is the candidate's team. */
 const COMPANY_SENTENCE = /(?<![\p{L}\p{N}])(?:you|your|yours|yourselves)(?![\p{L}\p{N}])/iu;
 const CANDIDATE_SENTENCE_HINT =
-  " A sentence about the candidate may use only the cited facts. If this is the company's detail, give it a sentence of its own that says \"you\" or \"your\" or names the company, and has no \"I\" or \"my\".";
+  " A sentence about the candidate may use only the cited facts. If this is the company's detail, give it a sentence of its own that says \"you\" or \"your\" or names the company, and has no \"I\", \"my\", \"we\" or \"our\".";
 /** Characters before a number searched for a duration word such as "over". */
 const DURATION_LOOK_BACK_CHARS = 20;
 const MAX_SUGGESTED_FACTS = 3;
@@ -326,11 +332,39 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const jobSupport = supportFrom([jobText]);
   const inJob = (name: string) => name.trim() !== "" && jobSupport.hasPhrase(name);
   const plannedJobTitle = inJob(plan.jobTitle) ? [plan.jobTitle] : [];
-  const neutralNames = [ctx.company ?? "", ctx.role ?? "", ...(inJob(plan.company) ? [plan.company] : []), ...plannedJobTitle];
-  /** Lower-cased names of the company applied to; a letter sentence naming one is about the company. */
-  const companyNames = [ctx.company ?? "", ...(inJob(plan.company) ? [plan.company] : [])]
-    .map((name) => normaliseText(name).trim().toLowerCase())
-    .filter((name) => name !== "");
+  const usableNames = (names: (string | undefined)[]) =>
+    names.map((name) => normaliseText(name ?? "").trim()).filter((name) => name !== "" && isReadable(name));
+  /** A letter sentence naming one of these is about the company. */
+  const companyNames = usableNames([ctx.company, ...(inJob(plan.company) ? [plan.company] : [])]);
+  const roleNames = usableNames([ctx.role, ...plannedJobTitle]);
+
+  /** Where a whole name stands in a normalised text, as words, in any case. */
+  function nameSpans(text: string, names: string[]): Span[] {
+    return names.flatMap((name) =>
+      [...text.matchAll(compilePattern(skeletonPattern(name), "g"))].map((match) => ({
+        start: match.index!, end: match.index! + match[0].length,
+      }))
+    );
+  }
+  /** The text with those names written as ordinary letters, so nothing in them is read as a term. Keeps every position. */
+  function withoutNames(text: string, names: string[]): string {
+    return nameSpans(text, names).reduce(
+      (rest, { start, end }) => rest.slice(0, start) + "x".repeat(end - start) + rest.slice(end), text
+    );
+  }
+  /**
+   * `target` is not the company Target and `It` is not the company IT: the name
+   * has to start with a capital, and a one-word name in capitals has to be in capitals.
+   */
+  function namesCompany(sentence: string): boolean {
+    return companyNames.some((name) =>
+      nameSpans(sentence, [name]).some(({ start, end }) => {
+        const found = sentence.slice(start, end);
+        const inCapitals = /^\p{Lu}+$/u.test(name);
+        return found === name || (/^[\p{Lu}\p{N}]/u.test(found) && (!inCapitals || found === found.toUpperCase()));
+      })
+    );
+  }
 
   /** The employer or project a fact belongs to: citing the fact entitles a letter to name it. */
   function namesBehind(facts: Fact[]): string[] {
@@ -359,14 +393,14 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
   // --- Rules for one text ----------------------------------------------------
 
-  /** Sentences of a letter or reply that are about the company: they address or name it and have no "I" or "my". */
+  /** Sentences of a letter or reply that are about the company: they address or name it and have no "I", "my" or "we". */
   function outsideAllowedIn(place: Place, text: string): OutsideAllowed {
     if (!place.prose) return NEVER_OUTSIDE;
-    const aboutCompany = (sentence: string) =>
-      COMPANY_SENTENCE.test(sentence) || companyNames.some((name) => sentence.toLowerCase().includes(name));
+    const aboutCandidate = (sentence: string) => CANDIDATE_SENTENCE.test(sentence) || CANDIDATE_SENTENCE_US.test(sentence);
+    const aboutCompany = (sentence: string) => COMPANY_SENTENCE.test(sentence) || namesCompany(sentence);
     const spans: Span[] = sentenceSpans(text, abbreviations).filter(({ start, end }) => {
       const sentence = text.slice(start, end);
-      return !CANDIDATE_SENTENCE.test(sentence) && aboutCompany(sentence);
+      return !aboutCandidate(sentence) && aboutCompany(sentence);
     });
     return (position) => spans.some((span) => position >= span.start && position < span.end);
   }
@@ -379,15 +413,19 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return unsupported;
   }
 
-  function checkNumbers(place: Place, text: string, facts: Fact[], skip: Span[], outsideAllowed: OutsideAllowed): void {
+  const isInside = (number: NumberSignal, spans: Span[]) =>
+    spans.some((span) => number.start < span.end && number.end > span.start);
+
+  function checkNumbers(place: Place, text: string, facts: Fact[], flagged: Span[], outsideAllowed: OutsideAllowed): void {
     const numbers = extractNumbers(text);
+    // `zero downtime` is already reported as an absolute; a number in the company's name belongs to the name.
+    const skip = [...flagged, ...nameSpans(text, place.requestNames)];
     const factsCountOrdinals = facts.some((fact) =>
       signalsOf(fact).numbers.some((n) => n.readings[0].unit === "ordinal" && !n.wordOrdinal)
     );
     numbers.forEach((number, index) => {
       if (number.wordOrdinal && !factsCountOrdinals) return;
-      // `zero downtime` is already reported as an absolute.
-      if (skip.some((span) => number.start < span.end && number.end > span.start)) return;
+      if (isInside(number, skip)) return;
       const has = (fact: Fact) => signalsOf(fact).numbers.some((n) => numbersMatch(number, n));
       const sources = facts.filter(has);
       if (sources.length === 0) {
@@ -475,7 +513,8 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     place: Place, text: string, facts: Fact[], own: TermSupport, outsideAllowed: OutsideAllowed, outside?: TermSupport
   ): void {
     const groups: Term[][] = [];
-    for (const term of untracedTerms(text, own, { includeInitial: place.checkFirstWord }, outsideAllowed, outside)) {
+    const scanned = withoutNames(text, place.requestNames);
+    for (const term of untracedTerms(scanned, own, { includeInitial: place.checkFirstWord }, outsideAllowed, outside)) {
       const group = groups[groups.length - 1];
       const previous = group?.[group.length - 1];
       if (previous && previous.index === term.index - 1 && /^[\s-]*$/.test(text.slice(previous.end, term.start))) group.push(term);
@@ -493,7 +532,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     }
   }
 
-  /** What a line may name besides its facts: its own entry, the candidate, and in prose the company and role applied for. */
+  /** What a line may name besides its facts: its own entry and the candidate. `requestNames` are handled where they stand. */
   function ownTexts(place: Place, facts: Fact[]): string[] {
     return [
       ...facts.map((fact) => fact.text),
@@ -502,7 +541,6 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       pack.name,
       // Calling work a POC or a beta lowers the claim, so it needs no source.
       ...statusTerms,
-      ...(place.prose ? neutralNames : []),
     ];
   }
 
@@ -564,11 +602,12 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   function claimsSomething(place: Place, text: string, outsideAllowed: OutsideAllowed): boolean {
     const own = ownTexts(place, []);
     const outside = supportFrom([...own, ...outsideTexts]);
+    const names = nameSpans(text, place.requestNames);
     const restated = (number: NumberSignal) =>
-      outsideAllowed(number.start) && outsideNumbers.some((n) => numbersMatch(number, n));
+      isInside(number, names) || outsideAllowed(number.start) && outsideNumbers.some((n) => numbersMatch(number, n));
     return (
       extractNumbers(text).some((number) => !number.wordOrdinal && !restated(number)) ||
-      untracedTerms(text, supportFrom(own), {}, outsideAllowed, outside).length > 0
+      untracedTerms(withoutNames(text, place.requestNames), supportFrom(own), {}, outsideAllowed, outside).length > 0
     );
   }
 
@@ -619,7 +658,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   // --- The CV ----------------------------------------------------------------
 
   const cvPlace = (where: string, scopes: FactScope[] | undefined, ownNames: string[], checkFirstWord = false): Place => ({
-    where, scopes, ownNames, checkFirstWord, prose: false, skillFactsCount: false, impersonal: true, mayCiteNothing: false,
+    where, scopes, ownNames, checkFirstWord, requestNames: [], prose: false, skillFactsCount: false, impersonal: true, mayCiteNothing: false,
   });
   const bulletLines = (where: string, bullets: DraftLine[], scopes: FactScope[] | undefined, names: string[]): PlacedLine[] =>
     bullets.map((line, i) => ({ place: cvPlace(`${where}.b${i}`, scopes, names), line }));
@@ -731,13 +770,11 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       .filter((role) => kept.has(role.id))
       .flatMap((role) => [role.title, ...role.subroles.map((sub) => sub.heading)]);
     const own = supportFrom([
-      ctx.role ?? "",
-      ...plannedJobTitle,
       ...titles,
       ...plannedFacts.map((fact) => fact.text),
       ...pack.skills.flatMap((group) => group.items),
     ]);
-    const place = cvPlace(where, undefined, [], true);
+    const place: Place = { ...cvPlace(where, undefined, [], true), requestNames: roleNames };
     const flagged = checkAbsolutes(where, text, plannedFacts);
     checkNumbers(place, text, plannedFacts, flagged, NEVER_OUTSIDE);
     reportUntracedTerms(place, text, plannedFacts, own, NEVER_OUTSIDE);
@@ -771,7 +808,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   // --- Letter and reply ------------------------------------------------------
 
   const prosePlace = (where: string, mayCiteNothing: boolean): Place => ({
-    where, mayCiteNothing, ownNames: [], prose: true, skillFactsCount: true, impersonal: false, checkFirstWord: false,
+    where, mayCiteNothing, ownNames: [], requestNames: [...companyNames, ...roleNames], prose: true, skillFactsCount: true, impersonal: false, checkFirstWord: false,
   });
 
   function checkSalutation(where: string, raw: string): void {
