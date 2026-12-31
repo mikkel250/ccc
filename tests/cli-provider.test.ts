@@ -524,6 +524,59 @@ describe("cli provider errors", () => {
     });
   }
 
+  for (const [tool, model] of Object.entries(MODELS)) {
+    it(`does not return ${tool} text from a run that exited nonzero`, async () => {
+      process.env.FAKE_CLI_SCENARIO = "exit_nonzero_success";
+      const error = await assertFailure(run(model), "failed");
+      assert.match(error.message, /exit 1/);
+    });
+
+    it(`does not return ${tool} text from a run that was killed`, async () => {
+      process.env.FAKE_CLI_SCENARIO = "killed_after_output";
+      const error = await assertFailure(run(model), "failed");
+      assert.match(error.message, /signal SIGKILL/);
+    });
+
+    it(`rejects truncated ${tool} output`, async () => {
+      process.env.FAKE_CLI_SCENARIO = "truncated";
+      await assertFailure(run(model), "bad_output");
+    });
+  }
+
+  for (const tool of ["claude", "cursor"] as const) {
+    it(`rejects a ${tool} result that is not a string`, async () => {
+      process.env.FAKE_CLI_SCENARIO = "result_not_string";
+      await assertFailure(run(MODELS[tool]), "bad_output");
+    });
+  }
+
+  for (const [scenario, kind] of [
+    ["stale_then_truncated", "bad_output"],
+    ["malformed_line", "bad_output"],
+    ["no_completion", "bad_output"],
+    ["will_retry", "bad_output"],
+    ["aborted_settled", "failed"],
+    ["success_then_error", "failed"],
+  ] as const) {
+    it(`never returns an earlier pi message when the stream is ${scenario}`, async () => {
+      process.env.FAKE_CLI_SCENARIO = scenario;
+      await assertFailure(run(MODELS.pi), kind);
+    });
+  }
+
+  it("accepts a pi run that failed, retried and then completed", async () => {
+    process.env.FAKE_CLI_SCENARIO = "retry_then_success";
+    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+  });
+
+  it("classifies a usage limit ahead of the timeout that followed it", { timeout: 10_000 }, async () => {
+    process.env.CLI_TIMEOUT_MS = "1500";
+    process.env.CLI_KILL_GRACE_MS = "200";
+    process.env.FAKE_CLI_SCENARIO = "hang_after_limit";
+    await assertFailure(run(MODELS.pi), "usage_limit");
+    assert.equal(isAlive(modelRun().pid), false);
+  });
+
   it("classifies a claude 401 as auth", async () => {
     process.env.FAKE_CLI_SCENARIO = "api_401";
     await assertFailure(run(MODELS.claude), "auth");

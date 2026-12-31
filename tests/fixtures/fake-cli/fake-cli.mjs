@@ -47,8 +47,22 @@ const said = (text) => (leak ? `${text} ${leak}` : text);
 
 function finish(stdout, { stderr = "", code = 0 } = {}) {
   process.stderr.write(stderr + leakedStderr());
+  if (isAuthCheck) {
+    process.stdout.write(stdout);
+    process.exitCode = code;
+    return;
+  }
+  if (scenario === "truncated") {
+    process.stdout.write(stdout.slice(0, Math.floor(stdout.length / 2)));
+    return;
+  }
+  if (scenario === "killed_after_output") {
+    // Complete, success-shaped output from a process that then dies.
+    process.stdout.write(stdout, () => process.kill(process.pid, "SIGKILL"));
+    return;
+  }
   process.stdout.write(stdout);
-  process.exitCode = code;
+  process.exitCode = scenario === "exit_nonzero_success" ? 1 : code;
 }
 
 const jsonl = (events) => events.map((e) => `${JSON.stringify(e)}\n`).join("");
@@ -107,6 +121,8 @@ function claude() {
       );
     case "empty":
       return finish(reply({ is_error: false, result: "" }));
+    case "result_not_string":
+      return finish(reply({ is_error: false, result: { text: "claude says hi" } }));
     default:
       return finish(
         reply({
@@ -119,73 +135,131 @@ function claude() {
   }
 }
 
+/**
+ * Pi's `--mode json` stream as documented for pi 1.12 (docs/json.md): a session
+ * header, then per agent run `agent_start`, turns of `turn_start` ...
+ * `message_end`, `turn_end`, and finally `agent_end` and `agent_settled`.
+ * JSON mode exits 0 even when the assistant message is an error.
+ */
 function pi(prompt) {
-  const user = {
-    type: "message_end",
-    message: { role: "user", content: [{ type: "text", text: prompt }] },
-  };
+  const user = { role: "user", content: [{ type: "text", text: prompt }] };
   const assistant = (fields) => ({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      content: [
-        { type: "thinking", thinking: "hmm" },
-        { type: "text", text: "pi says " },
-        { type: "text", text: "hi" },
-      ],
-      usage: {
-        input: 1,
-        output: 2,
-        cacheRead: 3,
-        cacheWrite: 4,
-        cost: { total: 0.5 },
-      },
-      stopReason: "stop",
-      ...fields,
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "hmm" },
+      { type: "text", text: "pi says " },
+      { type: "text", text: "hi" },
+    ],
+    usage: {
+      input: 1,
+      output: 2,
+      cacheRead: 3,
+      cacheWrite: 4,
+      cost: { total: 0.5 },
     },
+    stopReason: "stop",
+    ...fields,
   });
+  const earlier = assistant({
+    content: [{ type: "text", text: "earlier turn" }],
+  });
+  const failure = (errorMessage) =>
+    assistant({
+      content: [{ type: "text", text: "" }],
+      stopReason: "error",
+      errorMessage,
+    });
+  const turn = (message, index) => [
+    { type: "turn_start" },
+    ...(index === 0
+      ? [
+          { type: "message_start", message: user },
+          { type: "message_end", message: user },
+        ]
+      : []),
+    { type: "message_start", message: { ...message, content: [] } },
+    {
+      type: "message_update",
+      usage: message.usage,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "pi" },
+    },
+    { type: "message_end", message },
+    { type: "turn_end", message, toolResults: [] },
+  ];
+  const agentRun = (messages, willRetry = false) => [
+    { type: "agent_start" },
+    ...messages.flatMap(turn),
+    { type: "agent_end", messages, willRetry },
+  ];
+  const session = { type: "session", version: 3, id: "fake" };
+  const settled = (aborted = false) => ({ type: "agent_settled", aborted });
+  const stream = (messages) => [session, ...agentRun(messages), settled()];
+  const good = stream([earlier, assistant({})]);
   const warning = "Warning: something harmless about a rate limit\n";
   switch (scenario) {
     case "usage_limit":
       return finish(
-        jsonl([
-          user,
-          assistant({
-            content: [],
-            stopReason: "error",
-            errorMessage: said("You have hit your ChatGPT usage limit"),
-          }),
-        ]),
-        { code: 1 }
+        jsonl(stream([failure(said("You have hit your ChatGPT usage limit"))]))
       );
     case "failed":
       // The echoed prompt mentions quota; that must not look like a limit.
+      return finish(jsonl(stream([failure(said("PRIVATE_OUTPUT broke"))])));
+    case "success_then_error":
+      return finish(jsonl(stream([earlier, failure("PRIVATE_OUTPUT broke")])));
+    case "crash_after_echo":
       return finish(
         jsonl([
-          user,
-          assistant({
-            content: [],
-            stopReason: "error",
-            errorMessage: said("PRIVATE_OUTPUT broke"),
-          }),
+          session,
+          { type: "agent_start" },
+          { type: "message_end", message: user },
         ]),
         { code: 1 }
       );
-    case "crash_after_echo":
-      return finish(jsonl([user]), { code: 1 });
     case "length":
-      return finish(jsonl([user, assistant({ stopReason: "length" })]));
-    default:
+      return finish(jsonl(stream([assistant({ stopReason: "length" })])));
+    case "stale_then_truncated": {
+      // A finished earlier turn, then the final message cut off mid-record.
+      const lastMessageEnd = good.findLastIndex(
+        (event) => event.type === "message_end"
+      );
+      const cut = JSON.stringify(good[lastMessageEnd]);
+      return finish(
+        jsonl(good.slice(0, lastMessageEnd)) + cut.slice(0, cut.length - 40)
+      );
+    }
+    case "malformed_line":
+      return finish(
+        `${jsonl(good.slice(0, 3))}{"type":"message_upd\n${jsonl(good.slice(3))}`
+      );
+    case "no_completion":
+      // Ends on a record boundary, after the answer but before the turn closed.
+      return finish(
+        jsonl(
+          good.slice(
+            0,
+            good.findLastIndex((event) => event.type === "message_end") + 1
+          )
+        )
+      );
+    case "will_retry":
+      return finish(jsonl([session, ...agentRun([assistant({})], true)]));
+    case "aborted_settled":
+      return finish(
+        jsonl([session, ...agentRun([assistant({})]), settled(true)])
+      );
+    case "retry_then_success":
       return finish(
         jsonl([
-          { type: "session" },
-          user,
-          assistant({ content: [{ type: "text", text: "earlier turn" }] }),
-          assistant({}),
-          { type: "agent_end" },
-        ]),
-        { stderr: warning }
+          session,
+          ...agentRun([failure("529 overloaded")], true),
+          { type: "auto_retry_start", attempt: 1, errorMessage: "529 overloaded" },
+          ...agentRun([assistant({})]),
+          { type: "auto_retry_end", success: true, attempt: 2 },
+          settled(),
+        ])
       );
+    default:
+      return finish(jsonl(good), { stderr: warning });
   }
 }
 
@@ -206,7 +280,10 @@ function cursor() {
         JSON.stringify({
           type: "result",
           is_error: false,
-          result: "cursor says hi",
+          result:
+            scenario === "result_not_string"
+              ? { text: "cursor says hi" }
+              : "cursor says hi",
           usage: { input_tokens: 5, output_tokens: 6 },
         })
       );
@@ -220,7 +297,11 @@ function run(prompt) {
     case "hang":
     case "hang_ignore_term":
     case "hang_with_grandchild":
-    case "hang_with_stubborn_grandchild": {
+    case "hang_with_stubborn_grandchild":
+    case "hang_after_limit": {
+      if (scenario === "hang_after_limit") {
+        process.stderr.write("Error: usage limit reached\n");
+      }
       process.on("SIGTERM", () => {
         record({ signal: "SIGTERM" });
         if (scenario !== "hang_ignore_term") process.exit(143);

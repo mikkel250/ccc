@@ -98,7 +98,11 @@ interface CliUsage {
   cachedPromptTokens?: number;
 }
 
-/** What a tool's stdout says happened. `errorText` is for classification only. */
+/**
+ * What a tool's stdout says happened. `success` needs the whole output to parse
+ * and the tool's own success marker; `unparsed` covers malformed, truncated and
+ * unfinished output. `errorText` is for classification only.
+ */
 type CliOutcome =
   | { status: "success"; content: string; usage: CliUsage; costUsd?: number }
   | { status: "error"; errorText: string; apiStatus?: number }
@@ -143,11 +147,17 @@ function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
   }
 }
 
-function parseJsonLines(raw: string): Record<string, unknown>[] {
-  return raw
-    .split("\n")
-    .map(parseJsonRecord)
-    .filter(isRecord);
+/**
+ * Split a JSONL stream. `malformed` is set when any line is not a JSON object,
+ * which is how a cut-off record shows up.
+ */
+function parseJsonLines(raw: string): {
+  records: Record<string, unknown>[];
+  malformed: boolean;
+} {
+  const lines = raw.split("\n").filter((line) => line.trim() !== "");
+  const records = lines.map(parseJsonRecord).filter(isRecord);
+  return { records, malformed: records.length !== lines.length };
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -172,11 +182,13 @@ function optionalNumber<K extends string>(
 }
 
 function success(
-  content: string,
+  content: unknown,
   usage: CliUsage,
   costUsd?: unknown
 ): CliOutcome {
-  if (content.length === 0) return { status: "unparsed" };
+  if (typeof content !== "string" || content.length === 0) {
+    return { status: "unparsed" };
+  }
   return {
     status: "success",
     content,
@@ -200,7 +212,7 @@ function parseClaudeOutput(stdout: string): CliOutcome {
   }
   const usage = asRecord(body.usage);
   return success(
-    asString(body.result),
+    body.result,
     {
       promptTokens:
         asCount(usage.input_tokens) +
@@ -213,15 +225,72 @@ function parseClaudeOutput(stdout: string): CliOutcome {
   );
 }
 
+/** Pi events that mean a run is still producing output. */
+const PI_WORK_EVENT_TYPES = new Set([
+  "agent_start",
+  "turn_start",
+  "message_start",
+  "message_update",
+  "message_end",
+  "turn_end",
+]);
+
+function isPiWorkEvent(event: Record<string, unknown>): boolean {
+  return PI_WORK_EVENT_TYPES.has(asString(event.type));
+}
+
+/** Error text Pi reports in an event, wherever that event type keeps it. */
+function piReportedErrors(event: Record<string, unknown>): string[] {
+  return [
+    asRecord(event.message).errorMessage,
+    event.errorMessage,
+    event.finalError,
+  ]
+    .map(asString)
+    .filter(Boolean);
+}
+
+/**
+ * Pi's JSON mode exits 0 even when the model call failed, and an earlier
+ * assistant message may precede the real answer. The answer is therefore read
+ * only from the `turn_end` that directly precedes the closing `agent_end`.
+ */
 function parsePiOutput(stdout: string): CliOutcome {
-  const message = parseJsonLines(stdout)
-    .filter((event) => event.type === "message_end")
-    .map((event) => asRecord(event.message))
-    .filter((candidate) => candidate.role === "assistant")
-    .at(-1);
-  if (!message) return { status: "unparsed" };
+  const { records: events, malformed } = parseJsonLines(stdout);
+  const errorText = events.flatMap(piReportedErrors).join(" ");
+  const unfinished: CliOutcome = errorText
+    ? { status: "error", errorText }
+    : { status: "unparsed" };
+
+  const runEnd = events.findLastIndex((event) => event.type === "agent_end");
+  if (malformed || runEnd === -1) return unfinished;
+  if (
+    events[runEnd]!.willRetry === true ||
+    events.slice(runEnd + 1).some(isPiWorkEvent)
+  ) {
+    return unfinished;
+  }
+  if (
+    events.some(
+      (event) => event.type === "agent_settled" && event.aborted === true
+    )
+  ) {
+    return { status: "error", errorText };
+  }
+  const turnEnd = events
+    .slice(0, runEnd)
+    .findLastIndex((event) => event.type === "turn_end");
+  if (
+    turnEnd === -1 ||
+    events.slice(turnEnd + 1, runEnd).some(isPiWorkEvent)
+  ) {
+    return unfinished;
+  }
+
+  const message = asRecord(events[turnEnd]!.message);
+  if (message.role !== "assistant") return unfinished;
   if (message.stopReason === "error" || message.stopReason === "aborted") {
-    return { status: "error", errorText: asString(message.errorMessage) };
+    return { status: "error", errorText };
   }
   if (message.stopReason !== "stop") return { status: "unparsed" };
   const parts = Array.isArray(message.content) ? message.content : [];
@@ -256,7 +325,7 @@ function parseCursorOutput(stdout: string): CliOutcome {
     return { status: "error", errorText: asString(body.result) };
   }
   const usage = asRecord(body.usage);
-  return success(asString(body.result), {
+  return success(body.result, {
     promptTokens: asCount(usage.input_tokens),
     completionTokens: asCount(usage.output_tokens),
   });
@@ -527,12 +596,8 @@ function abortError(): DOMException {
   return new DOMException("The operation was aborted", "AbortError");
 }
 
-/** Throw for the ways a process can fail before its output matters. */
-function assertProcessRan(
-  tool: CliTool,
-  result: ProcessResult,
-  timeoutMs: number
-): void {
+/** Throw when the process never started or the caller cancelled it. */
+function assertProcessStarted(tool: CliTool, result: ProcessResult): void {
   if (result.spawnError) {
     if (result.spawnError.code === "ENOENT") {
       throw new CliProviderError(
@@ -546,12 +611,13 @@ function assertProcessRan(
     );
   }
   if (result.aborted) throw abortError();
-  if (result.timedOut) {
-    throw new CliProviderError(
-      "timeout",
-      `CLI provider (${tool}): timed out after ${timeoutMs}ms`
-    );
-  }
+}
+
+function timeoutError(tool: CliTool, timeoutMs: number): CliProviderError {
+  return new CliProviderError(
+    "timeout",
+    `CLI provider (${tool}): timed out after ${timeoutMs}ms`
+  );
 }
 
 function matchesUsageLimit(text: string): boolean {
@@ -575,13 +641,22 @@ const CLI_FLAG_ERROR_LINE =
 /** Facts about a finished process that are safe in a message or a log line. */
 function describeProcess(result: ProcessResult): string {
   const bytes = (text: string): number => Buffer.byteLength(text, "utf8");
-  return `exit ${result.exitCode}; stdout ${bytes(result.stdout)} bytes, stderr ${bytes(result.stderr)} bytes`;
+  const ending = result.killedBy
+    ? `signal ${result.killedBy}`
+    : `exit ${result.exitCode}`;
+  return `${ending}; stdout ${bytes(result.stdout)} bytes, stderr ${bytes(result.stderr)} bytes`;
 }
 
+/**
+ * Name the failure of a run that did not exit 0 with complete, successful
+ * output. Checked in order: usage limit, auth, timeout, bad output, other.
+ * stdout and stderr are read here and never copied into the message.
+ */
 function classifyFailure(
   tool: CliTool,
   result: ProcessResult,
-  outcome: Exclude<CliOutcome, { status: "success" }>
+  outcome: CliOutcome,
+  timeoutMs: number
 ): CliProviderError {
   // `Warning:` lines are harmless and may mention limits.
   const stderr = result.stderr.replace(/^Warning:.*$/gm, "");
@@ -590,7 +665,11 @@ function classifyFailure(
   // the prompt, which may itself mention a quota or a limit.
   let reported = "";
   if (outcome.status === "error") reported = outcome.errorText;
-  else if (result.exitCode !== 0 && !/^\s*\{/m.test(result.stdout)) {
+  else if (
+    outcome.status === "unparsed" &&
+    result.exitCode !== 0 &&
+    !/^\s*\{/m.test(result.stdout)
+  ) {
     reported = result.stdout;
   }
 
@@ -606,10 +685,11 @@ function classifyFailure(
       `CLI provider (${tool}): login rejected`
     );
   }
+  if (result.timedOut) return timeoutError(tool, timeoutMs);
   if (outcome.status === "unparsed" && result.exitCode === 0) {
     return new CliProviderError(
       "bad_output",
-      `CLI provider (${tool}): unusable output`
+      `CLI provider (${tool}): unusable output (${describeProcess(result)})`
     );
   }
   const rejectedFlag = !result.stdout.trim() && CLI_FLAG_ERROR_LINE.test(stderr);
@@ -647,7 +727,8 @@ async function assertSubscriptionLogin(
     stdin: "",
     timeoutMs,
   });
-  assertProcessRan(tool, result, timeoutMs);
+  assertProcessStarted(tool, result);
+  if (result.timedOut) throw timeoutError(tool, timeoutMs);
   if (!login.isSubscription(result)) {
     throw new CliProviderError(
       "auth",
@@ -716,11 +797,16 @@ export async function callCli(
       stdin: formatCliPrompt(messages, systemPrompt),
       timeoutMs,
     });
-    assertProcessRan(tool, result, timeoutMs);
+    assertProcessStarted(tool, result);
 
     const outcome = adapter.parse(result.stdout);
-    if (outcome.status !== "success") {
-      throw classifyFailure(tool, result, outcome);
+    // Text is returned only from a run that exited 0 by itself.
+    if (
+      outcome.status !== "success" ||
+      result.exitCode !== 0 ||
+      result.timedOut
+    ) {
+      throw classifyFailure(tool, result, outcome, timeoutMs);
     }
     const { promptTokens, completionTokens } = outcome.usage;
     return {
