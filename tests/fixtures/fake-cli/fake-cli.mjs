@@ -54,6 +54,14 @@ function finish(stdout, { stderr = "", code = 0 } = {}) {
 const jsonl = (events) => events.map((e) => `${JSON.stringify(e)}\n`).join("");
 
 function authCheck() {
+  if (scenario === "auth_slow") {
+    record({ ready: true });
+    setTimeout(
+      () => finish(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" })),
+      400
+    );
+    return undefined;
+  }
   if (scenario === "logged_out") {
     return finish(JSON.stringify({ loggedIn: false }), { code: 1 });
   }
@@ -211,11 +219,15 @@ function run(prompt) {
   switch (scenario) {
     case "hang":
     case "hang_ignore_term":
-    case "hang_with_grandchild": {
+    case "hang_with_grandchild":
+    case "hang_with_stubborn_grandchild": {
       process.on("SIGTERM", () => {
         record({ signal: "SIGTERM" });
         if (scenario !== "hang_ignore_term") process.exit(143);
       });
+      process.stdout.write(leak);
+      process.stderr.write(leakedStderr());
+      const ready = () => record({ ready: true });
       if (scenario === "hang_with_grandchild") {
         // Holds the stdout pipe open after this process has exited.
         const child = spawn(
@@ -224,10 +236,23 @@ function run(prompt) {
           { stdio: ["ignore", "inherit", "inherit"] }
         );
         record({ grandchildPid: child.pid });
+        ready();
+      } else if (scenario === "hang_with_stubborn_grandchild") {
+        // Ignores SIGTERM and holds none of this process's pipes, so nothing
+        // but a signal to the whole process group reaches it.
+        const child = spawn(
+          process.execPath,
+          [
+            "-e",
+            "process.on('SIGTERM', () => {}); console.log('up'); setTimeout(() => {}, 20000)",
+          ],
+          { stdio: ["ignore", "pipe", "ignore"] }
+        );
+        record({ grandchildPid: child.pid });
+        child.stdout.once("data", ready);
+      } else {
+        ready();
       }
-      process.stdout.write(leak);
-      process.stderr.write(leakedStderr());
-      record({ ready: true });
       setInterval(() => {}, 1000);
       return undefined;
     }

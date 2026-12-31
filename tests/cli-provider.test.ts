@@ -73,10 +73,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const entry of records()) {
-    const pid = entry.grandchildPid;
-    if (typeof pid === "number" && isAlive(pid)) process.kill(pid, "SIGKILL");
-  }
   rmSync(workDir, { recursive: true, force: true });
   for (const key of Object.keys(process.env)) {
     if (!(key in originalEnv)) delete process.env[key];
@@ -111,6 +107,30 @@ function isAlive(pid: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * A signalled process stays visible until its parent reaps it, so this waits a
+ * bounded moment for that. It sends nothing itself.
+ */
+async function assertDead(pid: number, what: string): Promise<void> {
+  const giveUpAt = Date.now() + 2_000;
+  while (isAlive(pid) && Date.now() < giveUpAt) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(isAlive(pid), false, `${what} (pid ${pid}) is still running`);
+}
+
+function grandchildPid(): number {
+  const pid = records().find((r) => "grandchildPid" in r)?.grandchildPid;
+  assert.equal(typeof pid, "number", "the fake CLI started a grandchild");
+  return pid as number;
+}
+
+async function untilReady(): Promise<void> {
+  while (!records().some((r) => r.ready)) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 
@@ -698,25 +718,64 @@ describe("cli provider timeout and abort", () => {
     await assertKilled("hang_ignore_term");
   });
 
-  it(
-    "returns when a grandchild keeps the output pipe open",
-    { timeout: 10_000 },
-    async () => {
-      await assertKilled("hang_with_grandchild");
-    }
-  );
+  for (const scenario of [
+    "hang_with_grandchild",
+    "hang_with_stubborn_grandchild",
+  ]) {
+    it(`kills the CLI's own child on timeout (${scenario})`, { timeout: 10_000 }, async () => {
+      await assertKilled(scenario);
+      await assertDead(grandchildPid(), "grandchild");
+    });
+
+    it(`kills the CLI's own child on abort (${scenario})`, { timeout: 10_000 }, async () => {
+      process.env.CLI_TIMEOUT_MS = "8000";
+      process.env.FAKE_CLI_SCENARIO = scenario;
+      const controller = new AbortController();
+      const pending = run(MODELS.pi, { signal: controller.signal });
+      await untilReady();
+      controller.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      const { pid, cwd } = modelRun();
+      assert.equal(isAlive(pid), false);
+      await assertDead(grandchildPid(), "grandchild");
+      assert.equal(existsSync(cwd), false);
+    });
+  }
 
   it("kills the run when the caller aborts", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "8000";
     process.env.FAKE_CLI_SCENARIO = "hang";
     const controller = new AbortController();
     const pending = run(MODELS.pi, { signal: controller.signal });
-    while (!records().some((r) => r.ready)) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await untilReady();
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
     assert.equal(isAlive(modelRun().pid), false);
+  });
+
+  for (const tool of ["claude", "pi"] as const) {
+    it(`spawns nothing for ${tool} when aborted while the temp directory is being made`, async () => {
+      const controller = new AbortController();
+      const pending = run(MODELS[tool], { signal: controller.signal });
+      // callCli is now suspended on mkdtemp, before any abort listener exists.
+      controller.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.deepEqual(records(), []);
+    });
+  }
+
+  it("does not start the model run when aborted during the login check", { timeout: 10_000 }, async () => {
+    process.env.FAKE_CLI_SCENARIO = "auth_slow";
+    const controller = new AbortController();
+    const pending = run(MODELS.claude, { signal: controller.signal });
+    await untilReady();
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.deepEqual(
+      invocations().map((i) => i.argv),
+      [["auth", "status"]]
+    );
+    assert.equal(isAlive(invocations()[0]!.pid), false);
   });
 
   it("does not start when the caller has already aborted", async () => {
