@@ -1,0 +1,277 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { assembleDocuments } from "../../app/api/lib/cv-pipeline/assemble";
+import type { Draft, Fact, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
+
+// Invented person and employers.
+
+function fact(id: string, scope: string, text: string): Fact {
+  return { id, scope, text, kind: "bullet" };
+}
+
+const FACTS: Fact[] = [
+  fact("e0.b0", "role:e0", "Cut invoice export time from about 40 minutes to 6."),
+  fact("e0.s0.b0", "project:e0.s0", "Built the routing board."),
+  fact("e1.b0", "role:e1", "Answered around 30 customer tickets a day."),
+  fact("e2.b0", "role:e2", "Ran the Saturday market stall."),
+  fact("p0.b0", "side:p0", "Wrote a tide-table app."),
+];
+
+const PACK: Pack = {
+  name: "Wren Okafor",
+  contact: {
+    location: "Lisbon",
+    phone: "555 0100",
+    email: "wren@example.com",
+    links: [{ label: "wren.example.com", url: "https://wren.example.com" }],
+  },
+  roles: [
+    {
+      id: "e0",
+      title: "Software Engineer, Crumbline",
+      dates: "Mar 2021 - Present",
+      years: "2021 – Present",
+      blurbFactId: "e0.blurb",
+      factIds: ["e0.b0"],
+      subroles: [{ id: "e0.s0", heading: "Routing board", factIds: ["e0.s0.b0"] }],
+    },
+    { id: "e1", title: "Support Agent, Pennywhistle", dates: "Jan 2018 - Feb 2021", years: "2018 – 2021", factIds: ["e1.b0"], subroles: [] },
+    { id: "e2", title: "Stallholder, Harrow Market", dates: "2015 - 2017", years: "2015 – 2017", factIds: ["e2.b0"], subroles: [] },
+  ],
+  sideProjects: [{ id: "p0", name: "Tidewatch", linkLabel: "tidewatch.example.com", linkUrl: "https://tidewatch.example.com", factIds: ["p0.b0"] }],
+  skills: [{ id: "sk0", category: "Languages", items: ["TypeScript", "SQL"] }],
+  education: [
+    { id: "ed0", text: "BSc Geography, Harrowgate College" },
+    { id: "ed1", text: "Diploma in Cartography, Fenwick Institute" },
+  ],
+  certifications: [{ id: "c0", text: "First Aid at Work" }],
+  facts: Object.fromEntries(FACTS.map((entry) => [entry.id, entry])),
+  guides: { voice: "", story: "", avoid: [] },
+  banned: [],
+  examples: [],
+};
+
+const KIND: RoleKind = {
+  id: "software-engineering",
+  label: "Software engineering",
+  describes: "",
+  lead: "",
+  condense: "",
+  omitSections: [],
+  sectionOrder: ["summary", "experience", "projects", "skills", "education", "certifications"],
+  maxCvPages: 2,
+  targetCvWords: 900,
+  targetLetterWords: 350,
+};
+
+const PLAN: Plan = {
+  roleKind: "software-engineering",
+  company: "Fernhollow Freight",
+  jobTitle: "Product Engineer",
+  headline: "Product Engineer",
+  needs: [],
+  leadWith: "",
+  roles: [
+    { roleId: "e0", treatment: "full", subroleIds: ["e0.s0"] },
+    { roleId: "e1", treatment: "condensed" },
+    { roleId: "e2", treatment: "line", additional: true },
+  ],
+  sideProjectIds: ["p0"],
+  factIds: FACTS.map((entry) => entry.id),
+  leaveOut: [],
+  gaps: [],
+  jdAsksForAiCoding: false,
+  example: { name: null, close: false },
+  letterAngle: "",
+};
+
+function line(text: string, factIds: string[] = ["e0.b0"], priority?: number) {
+  return { text, factIds, ...(priority ? { priority } : {}) };
+}
+
+function draft(overrides: Partial<Draft["cv"]> = {}, rest: Partial<Draft> = {}): Draft {
+  return {
+    cv: {
+      headline: "Product Engineer",
+      summary: line("I build tools for small teams."),
+      roles: [
+        // Deliberately out of order: the document follows the master CV's order.
+        { roleId: "e1", bullets: [line("Answered about 30 tickets a day.", ["e1.b0"], 2)] },
+        {
+          roleId: "e0",
+          blurb: line("Invoicing software for bakeries.", ["e0.blurb"]),
+          projects: [{ subroleId: "e0.s0", heading: line("Routing board", ["e0.s0.h"]), tech: line("TypeScript, SQL", ["sk0"]), bullets: [line("Built the board.", ["e0.s0.b0"])] }],
+          bullets: [line("Cut export time from about 40 minutes to 6.", ["e0.b0"], 5)],
+        },
+        { roleId: "e2" },
+      ],
+      sideProjects: [{ projectId: "p0", bullets: [line("Wrote a tide-table app.", ["p0.b0"])] }],
+      skills: [{ category: "Languages", items: ["TypeScript", "SQL"] }],
+      educationIds: ["ed1", "ed0"],
+      certificationIds: ["c0"],
+      ...overrides,
+    },
+    letter: { greeting: "Dear Fernhollow team,", paragraphs: [line("First paragraph."), line("Second paragraph.")], closing: "Regards," },
+    ...rest,
+  };
+}
+
+describe("assembleDocuments: CV", () => {
+  it("takes name, contact, links, titles, years, project names and links, and education from the pack", () => {
+    const { cv } = assembleDocuments(draft(), PLAN, PACK, KIND);
+    assert.equal(cv.name, "Wren Okafor");
+    assert.equal(cv.contactLine, "Lisbon | 555 0100 | wren@example.com");
+    assert.deepEqual(cv.links, [{ label: "wren.example.com", url: "https://wren.example.com" }]);
+    assert.equal(cv.headline, "Product Engineer");
+    assert.equal(cv.summary, "I build tools for small teams.");
+    assert.deepEqual(cv.sections, [
+      {
+        kind: "experience",
+        roles: [
+          {
+            title: "Software Engineer, Crumbline",
+            years: "2021 – Present",
+            blurb: "Invoicing software for bakeries.",
+            projects: [{ heading: "Routing board", tech: "TypeScript, SQL", bullets: ["Built the board."] }],
+            bullets: ["Cut export time from about 40 minutes to 6."],
+          },
+          { title: "Support Agent, Pennywhistle", years: "2018 – 2021", projects: [], bullets: ["Answered about 30 tickets a day."] },
+          { title: "Stallholder, Harrow Market", years: "2015 – 2017", projects: [], bullets: [] },
+        ],
+      },
+      { kind: "projects", projects: [{ name: "Tidewatch", linkLabel: "tidewatch.example.com", linkUrl: "https://tidewatch.example.com", bullets: ["Wrote a tide-table app."] }] },
+      { kind: "skills", groups: [{ category: "Languages", items: ["TypeScript", "SQL"] }] },
+      { kind: "education", lines: ["BSc Geography, Harrowgate College", "Diploma in Cartography, Fenwick Institute"] },
+      { kind: "certifications", lines: ["First Aid at Work"] },
+    ]);
+  });
+
+  it("prints no fact id or priority anywhere", () => {
+    const out = JSON.stringify(assembleDocuments(draft(), PLAN, PACK, KIND));
+    for (const marker of ["factIds", "priority", "e0.b0", "e0.s0.h", "e0.blurb", "roleId", "subroleId", "projectId"]) {
+      assert.ok(!out.includes(marker), marker);
+    }
+  });
+
+  it("follows the role kind's section order, omitted sections and headings", () => {
+    const kind: RoleKind = {
+      ...KIND,
+      sectionOrder: ["summary", "skills", "experience", "education", "projects", "certifications"],
+      omitSections: ["projects", "summary"],
+      experienceHeading: "Relevant Experience",
+      additionalExperienceHeading: "Additional Experience",
+    };
+    const { cv, curatedJson } = assembleDocuments(draft(), PLAN, PACK, kind);
+    assert.equal(cv.summary, "");
+    assert.deepEqual(
+      cv.sections.map((section) => (section.kind === "experience" ? `${section.heading}:${section.roles.length}` : section.kind)),
+      ["skills", "Relevant Experience:2", "Additional Experience:1", "education", "certifications"]
+    );
+    assert.deepEqual(curatedJson.summary, []);
+    assert.equal(curatedJson.projects, undefined);
+  });
+
+  it("keeps one experience section when the kind has no additional heading", () => {
+    const { cv } = assembleDocuments(draft(), PLAN, PACK, { ...KIND, experienceHeading: "Work History" });
+    const experience = cv.sections.filter((section) => section.kind === "experience");
+    assert.equal(experience.length, 1);
+    assert.equal(experience[0].kind === "experience" && experience[0].heading, "Work History");
+  });
+
+  it("leaves out empty sections, unknown ids, repeated roles and roles the plan omits", () => {
+    const plan: Plan = { ...PLAN, roles: [{ roleId: "e0", treatment: "full" }, { roleId: "e1", treatment: "omit" }] };
+    const { cv } = assembleDocuments(
+      draft({
+        roles: [
+          { roleId: "e0", bullets: [line("First.")] },
+          { roleId: "e0", bullets: [line("Repeated.")] },
+          { roleId: "e9", bullets: [line("Unknown role.")] },
+          { roleId: "e1", bullets: [line("Omitted by the plan.", ["e1.b0"])] },
+        ],
+        sideProjects: [{ projectId: "p9", bullets: [line("Unknown project.")] }],
+        skills: [{ category: "Tools", items: [" "] }],
+        educationIds: ["ed9"],
+        certificationIds: [],
+      }),
+      plan,
+      PACK,
+      KIND
+    );
+    assert.deepEqual(cv.sections, [
+      { kind: "experience", roles: [{ title: "Software Engineer, Crumbline", years: "2021 – Present", projects: [], bullets: ["First."] }] },
+    ]);
+  });
+
+  it("drops a project whose id the role does not have, and tidies whitespace in written text", () => {
+    const { cv } = assembleDocuments(
+      draft({
+        summary: line("  I build tools\nfor   small teams. "),
+        roles: [
+          {
+            roleId: "e0",
+            projects: [
+              { subroleId: "e1.s0", heading: line("Not this role's"), bullets: [line("Nope.")] },
+              { subroleId: "e0.s0", heading: line(" Routing board "), bullets: [line("Built\tthe board. "), line("   ")] },
+            ],
+          },
+        ],
+      }),
+      PLAN,
+      PACK,
+      KIND
+    );
+    assert.equal(cv.summary, "I build tools for small teams.");
+    const [experience] = cv.sections;
+    assert.ok(experience.kind === "experience");
+    assert.deepEqual(experience.roles[0].projects, [{ heading: "Routing board", bullets: ["Built the board."] }]);
+  });
+});
+
+describe("assembleDocuments: letter", () => {
+  it("builds the letter with the pack's name and contact, and a plain-text copy", () => {
+    const { letter, letterText } = assembleDocuments(draft(), PLAN, PACK, KIND);
+    assert.deepEqual(letter, {
+      name: "Wren Okafor",
+      contactLine: "Lisbon | 555 0100 | wren@example.com",
+      links: [{ label: "wren.example.com", url: "https://wren.example.com" }],
+      greeting: "Dear Fernhollow team,",
+      paragraphs: ["First paragraph.", "Second paragraph."],
+      closing: "Regards,",
+      signature: "Wren Okafor",
+    });
+    assert.equal(letterText, "Dear Fernhollow team,\n\nFirst paragraph.\n\nSecond paragraph.\n\nRegards,\nWren Okafor");
+  });
+
+  it("has no letter when the draft has none", () => {
+    const out = assembleDocuments(draft({}, { letter: undefined }), PLAN, PACK, KIND);
+    assert.equal(out.letter, undefined);
+    assert.equal(out.letterText, undefined);
+  });
+});
+
+describe("assembleDocuments: curated JSON", () => {
+  it("uses the master CV's field names, with years for dates and no ids", () => {
+    const { curatedJson } = assembleDocuments(draft(), PLAN, PACK, KIND);
+    assert.deepEqual(curatedJson, {
+      name: "Wren Okafor",
+      contact: PACK.contact,
+      headline: "Product Engineer",
+      summary: ["I build tools for small teams."],
+      skills: [{ category: "Languages", items: "TypeScript, SQL" }],
+      experience: [
+        {
+          title: "Software Engineer, Crumbline",
+          dates: "2021 – Present",
+          blurb: "Invoicing software for bakeries.",
+          bullets: ["Cut export time from about 40 minutes to 6."],
+          subroles: [{ heading: "Routing board", tech: "TypeScript, SQL", bullets: ["Built the board."] }],
+        },
+        { title: "Support Agent, Pennywhistle", dates: "2018 – 2021", bullets: ["Answered about 30 tickets a day."] },
+        { title: "Stallholder, Harrow Market", dates: "2015 – 2017" },
+      ],
+      projects: [{ name: "Tidewatch", linkLabel: "tidewatch.example.com", linkUrl: "https://tidewatch.example.com", bullets: ["Wrote a tide-table app."] }],
+      education: ["BSc Geography, Harrowgate College", "Diploma in Cartography, Fenwick Institute"],
+      certifications: ["First Aid at Work"],
+    });
+  });
+});
