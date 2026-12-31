@@ -80,7 +80,7 @@ scripts/security/update-tools.sh gitleaks 8.30.1  # a specific version
 scripts/security/update-tools.sh all
 ```
 
-It needs `gh`, `curl` and `node`, plus `uv` for Semgrep and zizmor. For a release binary it downloads the linux-x64 asset, requires its sha256 to match the project's published checksum file and, when GitHub recorded one, the asset digest, and rewrites the line in `tools.lock` with the checksum's source URL. shellcheck publishes no checksum file, so its checksum is the GitHub asset digest. For Semgrep and zizmor it rewrites the `.in` file and recompiles the `.txt` file with hashes.
+It needs `gh`, `curl` and `node`, plus `uv` for Semgrep and zizmor. For a release binary it downloads the linux-x64 asset, requires its sha256 to match the project's published checksum file and, when GitHub recorded one, the asset digest, and rewrites the line in `tools.lock` with the checksum's source URL. shellcheck publishes no checksum file, so its checksum is the GitHub asset digest. For Semgrep and zizmor it rewrites the `.in` file and recompiles the `.txt` file with hashes; if the compile fails, both files stay as they were.
 
 After any pin change: read the diff, `brew upgrade` the tool so your local version matches, then run `npm run security` and `npm run security:selftest`. Trivy's releases and actions were tampered with earlier in 2026, so never copy a Trivy checksum from anywhere but its release's own checksum file.
 
@@ -89,7 +89,7 @@ After any pin change: read the diff, `brew upgrade` the tool so your local versi
 `scripts/security/selftest.sh` proves the scans fail closed. In a throwaway clone it:
 
 1. Runs every scanner on the clean clone. If one already fails there, each plant must still add a finding the clean run did not have.
-2. Forces every floor: a tree with too few shell scripts, Trivy targets, files and workflows; a clean lockfile that is not the repo's own; source files with no `tests/`; a file Semgrep cannot parse; a workflow zizmor cannot parse; a repository with no commits; a shallow clone; a tracked `.env` and `secrets/` file; a symlinked directory and a symlinked file; each tool missing from `PATH`; a tool at an unpinned version with `CI=true`.
+2. Forces every floor: a tree with too few shell scripts, Trivy targets, files and workflows; a clean lockfile that is not the repo's own; source files with no `tests/`; a file Semgrep cannot parse; a workflow zizmor cannot parse; a repository with no commits; a shallow clone; a tracked `.env` and `secrets/` file; a symlinked directory and a symlinked file; each tool missing from `PATH`; a tool at an unpinned version with `CI=true`; and `update-tools.sh` with a compiler that fails, which must change neither pin file.
 3. Plants one problem per scanner (four for Trivy: a vulnerable lockfile entry, a vulnerable development dependency, a Dockerfile that runs as root, a secret) and requires each scanner to fail and name its plant. One Semgrep plant is under `tests/`, another in a file over Semgrep's default size limit. One gitleaks plant exists only in a merge resolution, and two are in `.env.example` (a token on the placeholder line, and a key on the line after a placeholder) to prove the allowlist below hides nothing else. It also checks that no planted secret and no ignored private file appears in the output.
 
 Planted secrets are random and assembled at run time, so the script itself contains nothing a scanner or GitHub push protection would match.

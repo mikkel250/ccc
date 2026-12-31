@@ -80,7 +80,7 @@ update_binary() {
 }
 
 update_pip() {
-  local tool=$1 dir=$here/requirements repo version
+  local tool=$1 dir=$here/requirements repo version python new
   case $tool in
     semgrep) repo=semgrep/semgrep ;;
     zizmor) repo=zizmorcore/zizmor ;;
@@ -89,13 +89,23 @@ update_pip() {
   [[ -n $version ]] || version=$(newest_release "$repo")
   version=${version#v}
   [[ $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "$tool: no usable release (${version:-none})" >&2; return 1; }
-  printf '%s==%s\n' "$tool" "$version" > "$dir/$tool.in"
+  python=$(cat "$dir/.python-version")
+  # Compiled aside under the same file names, and moved into place only on
+  # success, so a failure leaves both pin files as they were.
+  new=$(mktemp -d "${TMPDIR:-/tmp}/update-$tool.XXXXXXXX")
+  printf '%s==%s\n' "$tool" "$version" > "$new/$tool.in"
   # Resolved with Python 3.12 (requirements/.python-version), which CI uses.
   # PIP_UPLOADED_PRIOR_TO applies the cooldown to every dependency.
-  (cd "$dir" && PIP_UPLOADED_PRIOR_TO=$cutoff \
+  (cd "$new" && PIP_UPLOADED_PRIOR_TO=$cutoff \
     CUSTOM_COMPILE_COMMAND="pip-compile --allow-unsafe --generate-hashes --output-file=$tool.txt --strip-extras $tool.in" \
-    uvx --python "$(cat .python-version)" --from "pip-tools==$PIP_TOOLS_VERSION" --with "pip==$PIP_VERSION" \
-    pip-compile --quiet --upgrade --allow-unsafe --generate-hashes --strip-extras --output-file="$tool.txt" "$tool.in")
+    uvx --python "$python" --from "pip-tools==$PIP_TOOLS_VERSION" --with "pip==$PIP_VERSION" \
+    pip-compile --quiet --upgrade --allow-unsafe --generate-hashes --strip-extras --output-file="$tool.txt" "$tool.in") || {
+    rm -rf -- "$new"
+    echo "$tool: pip-compile failed; requirements/ is unchanged" >&2
+    return 1
+  }
+  mv "$new/$tool.in" "$new/$tool.txt" "$dir/"
+  rm -rf -- "$new"
   echo "$tool: recompiled requirements/$tool.txt from $(cat "$dir/$tool.in")"
 }
 

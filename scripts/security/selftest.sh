@@ -195,6 +195,23 @@ must_fail 'unpinned version in CI' '^gitleaks: version 0\.0\.0 is not the pinned
 ! grep -Eq -- "$(summary_re gitleaks)" "$log" || fail 'unpinned version in CI: the scan went on'
 echo "selftest: every floor failed when forced"
 
+# update-tools.sh changes both pin files of a pip tool or neither. uvx, which
+# runs pip-compile, is a stub: first one that fails, then one that succeeds.
+stubs=$tmp/stubs
+mkdir "$stubs"
+printf '#!/bin/sh\necho "stub compiler failed" >&2\nexit 23\n' > "$stubs/uvx"
+chmod +x "$stubs/uvx"
+update() { env PATH="$stubs:$PATH" bash scripts/security/update-tools.sh semgrep 9.9.9; }
+must_fail 'failed pip-compile' '^stub compiler failed$' update
+[[ -z $(git status --porcelain) ]] || fail 'failed pip-compile: a pin file changed'
+# shellcheck disable=SC2016 # the stub's own variables, not expanded here
+printf '%s\n' '#!/bin/sh' 'for a; do case $a in --output-file=*) echo semgrep==9.9.9 > "${a#*=}" ;; esac; done' > "$stubs/uvx"
+update > "$log" 2>&1 || fail 'update-tools.sh failed with a compiler that succeeds'
+for f in scripts/security/requirements/semgrep.{in,txt}; do
+  grep -Fxq 'semgrep==9.9.9' "$f" || fail "update-tools.sh did not update $f"
+done
+restore
+
 # --- 3. Plants --------------------------------------------------------------
 
 [[ -z $(git status --porcelain) ]] || fail "the clone is not clean before planting"
