@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import JSZip from "jszip";
 import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
+import { buildCvDocx } from "../../app/api/lib/cv-pipeline/cv-docx";
 import { buildLetterDocx } from "../../app/api/lib/cv-pipeline/letter-docx";
 import type { PrintableLetter } from "../../app/api/lib/cv-pipeline/printable";
 
@@ -19,6 +20,20 @@ async function part(buf: Buffer, name: string): Promise<string> {
   const file = (await JSZip.loadAsync(buf)).file(name);
   assert.ok(file, `${name} missing`);
   return file.async("string");
+}
+
+/** Sizes of the name, contact line and links line: the header both documents share. */
+async function headerSizes(buf: Buffer): Promise<string[]> {
+  const styles = await part(buf, "word/styles.xml");
+  const xml = await part(buf, "word/document.xml");
+  const paragraphs = xml.match(/<w:p>.*?<\/w:p>/g) ?? [];
+  const sizesIn = (text: string) =>
+    [...(paragraphs.find((p) => p.includes(text))?.matchAll(/<w:sz w:val="(\d+)"/g) ?? [])].map((m) => m[1]);
+  return [
+    /w:styleId="Title">(?:(?!<\/w:style>).)*?<w:sz w:val="(\d+)"/.exec(styles)![1],
+    ...sizesIn("555-0100"),
+    ...sizesIn("example.com/robin</w:t>"),
+  ];
 }
 
 describe("buildLetterDocx", () => {
@@ -63,6 +78,40 @@ describe("buildLetterDocx", () => {
       [{ ...LETTER, signature: "{{name}}" }, "signature"],
     ] as [PrintableLetter, string][]) {
       await assert.rejects(buildLetterDocx(doc), { message: `Could not build .docx: unprintable text at ${path}` });
+    }
+  });
+
+  it("prints its header at the CV's sizes, whatever size the body is", async () => {
+    const cv = { ...LETTER, headline: "", summary: "", sections: [] };
+    for (const env of [
+      {},
+      { CV_DOCX_NAME_SIZE: "2", CV_DOCX_CONTACT_SIZE: "2", LETTER_DOCX_BODY_SIZE: "2" },
+      { CV_DOCX_NAME_SIZE: "60", CV_DOCX_CONTACT_SIZE: "28" },
+    ] as Record<string, string>[]) {
+      Object.assign(process.env, env);
+      try {
+        const letter = await headerSizes(await buildLetterDocx(LETTER));
+        assert.deepEqual(letter, await headerSizes(await buildCvDocx(cv)));
+        assert.ok(letter.length >= 3 && letter.every((size) => Number(size) >= 21), letter.join(","));
+      } finally {
+        for (const key of Object.keys(env)) delete process.env[key];
+      }
+    }
+  });
+
+  it("leaves body runs to the clamped default style and reports a clamped body size", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    process.env.LETTER_DOCX_BODY_SIZE = "3";
+    try {
+      await buildLetterDocx(LETTER);
+      const xml = await part(await buildLetterDocx(LETTER), "word/document.xml");
+      for (const text of ["Dear hiring team,", "walled gardens.", "Kind regards,"]) {
+        const paragraph = (xml.match(/<w:p>.*?<\/w:p>/g) ?? []).find((p) => p.includes(text));
+        assert.ok(paragraph && !paragraph.includes("<w:sz "), text);
+      }
+      assert.equal(warn.mock.calls.filter((c) => String(c.arguments[0]).startsWith("LETTER_DOCX_BODY_SIZE=3 ")).length, 1);
+    } finally {
+      delete process.env.LETTER_DOCX_BODY_SIZE;
     }
   });
 });

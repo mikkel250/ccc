@@ -30,8 +30,8 @@ import {
   type PrintableSideProject,
 } from "./printable";
 
-/** 10.5 pt: the smallest CV body text allowed, whatever the env says. */
-const MIN_CV_BODY_SIZE = 21;
+/** 10.5 pt: the smallest text either document prints, whatever the env says. */
+const MIN_TEXT_SIZE = 21;
 const BULLET_LIST = "cv-bullets";
 /** `2023`, `2023 – 2025` or `2025 – Present`, with a hyphen or en dash. */
 const YEARS = /^\d{4}(\s?[-–]\s?(\d{4}|Present))?$/;
@@ -44,6 +44,24 @@ const SECTION_TITLES: Record<PrintableSection["kind"], string> = {
   education: "Education",
   certifications: "Certifications",
 };
+
+const reportedSizes = new Set<string>();
+
+/** A text size in half-points from env, held inside [min, max]. A value outside is reported once. */
+export function getEnvTextSize(
+  key: string,
+  defaultValue: number,
+  min = MIN_TEXT_SIZE,
+  max = Number.POSITIVE_INFINITY
+): number {
+  const asked = getEnvNumber(key, defaultValue);
+  const size = Math.min(max, Math.max(min, asked));
+  if (size !== asked && !reportedSizes.has(`${key}=${asked}`)) {
+    reportedSizes.add(`${key}=${asked}`);
+    console.warn(`${key}=${asked} is outside the allowed text size; using ${size}`);
+  }
+  return size;
+}
 
 /** Page, type and header values shared by the CV and the cover letter. */
 export function getCvDocxLayout() {
@@ -62,22 +80,22 @@ export function getCvDocxLayout() {
     marginRight,
     /** Right tab stop on the role line: the full text width. */
     textWidth: pageWidth - marginLeft - marginRight,
-    bodySize: Math.max(MIN_CV_BODY_SIZE, getEnvNumber("CV_DOCX_BODY_SIZE", 22)),
-    nameSize: getEnvNumber("CV_DOCX_NAME_SIZE", 40),
+    bodySize: getEnvTextSize("CV_DOCX_BODY_SIZE", 22),
+    nameSize: getEnvTextSize("CV_DOCX_NAME_SIZE", 40),
     nameAfter: getEnvNumber("CV_DOCX_NAME_AFTER", 20),
-    headlineSize: getEnvNumber("CV_DOCX_HEADLINE_SIZE", 25),
+    headlineSize: getEnvTextSize("CV_DOCX_HEADLINE_SIZE", 25),
     headlineAfter: getEnvNumber("CV_DOCX_HEADLINE_AFTER", 40),
-    contactSize: getEnvNumber("CV_DOCX_CONTACT_SIZE", 21),
+    contactSize: getEnvTextSize("CV_DOCX_CONTACT_SIZE", 21),
     contactAfter: getEnvNumber("CV_DOCX_CONTACT_AFTER", 20),
     linksAfter: getEnvNumber("CV_DOCX_LINKS_AFTER", 473),
     summaryAfter: getEnvNumber("CV_DOCX_SUMMARY_AFTER", 60),
-    headingSize: getEnvNumber("CV_DOCX_HEADING_SIZE", 25),
+    headingSize: getEnvTextSize("CV_DOCX_HEADING_SIZE", 25),
     headingBefore: getEnvNumber("CV_DOCX_HEADING_BEFORE", 150),
     headingAfter: getEnvNumber("CV_DOCX_HEADING_AFTER", 70),
     /** Eighths of a point. */
     headingRuleSize: getEnvNumber("CV_DOCX_HEADING_RULE_SIZE", 8),
     headingRuleSpace: getEnvNumber("CV_DOCX_HEADING_RULE_SPACE", 1),
-    roleSize: getEnvNumber("CV_DOCX_ROLE_SIZE", 23),
+    roleSize: getEnvTextSize("CV_DOCX_ROLE_SIZE", 23),
     roleBefore: getEnvNumber("CV_DOCX_ROLE_BEFORE", 150),
     roleAfter: getEnvNumber("CV_DOCX_ROLE_AFTER", 20),
     blurbAfter: getEnvNumber("CV_DOCX_BLURB_AFTER", 30),

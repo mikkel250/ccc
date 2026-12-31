@@ -193,4 +193,31 @@ describe("buildCvDocx", () => {
       );
     }
   });
+
+  it("holds every visible text size at 10.5 pt or larger, reporting each bad variable once", async (t) => {
+    const keys = ["BODY", "NAME", "HEADLINE", "CONTACT", "HEADING", "ROLE"].map((name) => `CV_DOCX_${name}_SIZE`);
+    const warn = t.mock.method(console, "warn", () => {});
+    for (const key of keys) process.env[key] = "2";
+    try {
+      await buildCvDocx(CV);
+      const buf = await buildCvDocx(CV);
+      const runs = [...(await part(buf, "word/document.xml")).matchAll(/<w:sz w:val="(\d+)"/g)].map((m) => Number(m[1]));
+      assert.ok(runs.length > 0);
+      assert.deepEqual(runs.filter((size) => size < 21), []);
+      const styles = await part(buf, "word/styles.xml");
+      assert.match(styles, /<w:rPrDefault>(?:(?!<\/w:rPrDefault>).)*<w:sz w:val="21"\/>/);
+      // The styles the CV's paragraphs use; the library's unused footnote styles are never printed.
+      for (const style of ["Title", "Heading1", "Heading2"]) {
+        const found = new RegExp(`w:styleId="${style}">(?:(?!</w:style>).)*?<w:sz w:val="(\\d+)"`).exec(styles);
+        assert.equal(found?.[1], "21", style);
+      }
+      const messages = warn.mock.calls.map((call) => String(call.arguments[0]));
+      assert.deepEqual(
+        keys.map((key) => messages.filter((message) => message.startsWith(`${key}=2 `)).length),
+        keys.map(() => 1)
+      );
+    } finally {
+      for (const key of keys) delete process.env[key];
+    }
+  });
 });

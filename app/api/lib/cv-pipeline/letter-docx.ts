@@ -5,17 +5,25 @@
  */
 import { Paragraph, TextRun } from "docx";
 import { getEnvNumber } from "../../../../lib/env";
-import { getCvDocxLayout, headerParagraphs, packLetterSizeDocx } from "./cv-docx";
+import {
+  getCvDocxLayout,
+  getEnvTextSize,
+  headerParagraphs,
+  packLetterSizeDocx,
+} from "./cv-docx";
 import { toPrintableText, type PrintableLetter } from "./printable";
 
-/** Letter body stays between 11 and 12 pt (half-points). */
+/**
+ * Body text (greeting, paragraphs, closing, signature and the default paragraph
+ * style) stays between 11 and 12 pt (half-points). The header (name, contact
+ * line, links) is the CV's, sizes included, so the two documents match.
+ */
 const MIN_LETTER_BODY_SIZE = 22;
 const MAX_LETTER_BODY_SIZE = 24;
 
 function getLetterDocxLayout() {
-  const bodySize = getEnvNumber("LETTER_DOCX_BODY_SIZE", 23);
   return {
-    bodySize: Math.min(MAX_LETTER_BODY_SIZE, Math.max(MIN_LETTER_BODY_SIZE, bodySize)),
+    bodySize: getEnvTextSize("LETTER_DOCX_BODY_SIZE", 23, MIN_LETTER_BODY_SIZE, MAX_LETTER_BODY_SIZE),
     /** Line spacing in 240ths of a line. */
     line: getEnvNumber("LETTER_DOCX_LINE", 283),
     paragraphAfter: getEnvNumber("LETTER_DOCX_PARAGRAPH_AFTER", 160),
