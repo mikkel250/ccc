@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { constants as bufferConstants } from "node:buffer";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -39,6 +40,7 @@ import {
   modelRuns,
   records,
   setLeak,
+  setLockTempRoot,
   setPlantBin,
   setRepoint,
   setSay,
@@ -597,6 +599,46 @@ describe("cli provider temp directory cleanup", () => {
     const error = await assertFailure(run(MODELS.pi), "failed");
     assert.match(error.message, /could not start \(EACCES\)/);
     assertNothingLeft();
+  });
+
+  for (const [scenario, model] of [
+    ["success", MODELS.claude],
+    ["success", MODELS.pi],
+    ["failed", MODELS.cursor],
+    ["usage_limit", MODELS.claude],
+  ] as const) {
+    it(`fails with a fixed error when it cannot be removed (${scenario}, ${model})`, async () => {
+      setScenario(scenario);
+      setLockTempRoot(true);
+      try {
+        const error = await assertFailure(run(model), "failed");
+        assert.equal(
+          error.message,
+          `CLI provider (${model.split("/")[1]}): could not remove its temporary directory`
+        );
+        assert.equal(inspect(error, { depth: 5 }).includes(tempRoot), false);
+        assert.equal(error.cause, undefined, "no system error travels with it");
+        assert.equal(readdirSync(tempRoot).length, 1, "it really was left behind");
+      } finally {
+        chmodSync(tempRoot, 0o755);
+      }
+    });
+  }
+
+  it("fails with the same fixed error through chat()", async () => {
+    setLockTempRoot(true);
+    try {
+      await assert.rejects(
+        chat(MESSAGES, SYSTEM, { model: MODELS.claude }),
+        (error: unknown) =>
+          getCliErrorKind(error) === "failed" &&
+          error instanceof Error &&
+          error.message ===
+            "CLI provider (claude): could not remove its temporary directory"
+      );
+    } finally {
+      chmodSync(tempRoot, 0o755);
+    }
   });
 
   it("makes none for a refused configuration", async () => {

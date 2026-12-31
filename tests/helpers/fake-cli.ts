@@ -47,6 +47,8 @@ interface FakeCliControl {
   repoint?: { link: string; target: string };
   /** Text the `error_field` and `stderr_only` scenarios report. */
   say?: string;
+  /** A model run makes the parent of its working directory read-only. */
+  lockTempRoot?: boolean;
 }
 
 /**
@@ -170,6 +172,12 @@ export function writePiHome(
       typeof content === "string" ? content : JSON.stringify(content)
     );
   }
+}
+
+/** Make every model run leave its working directory impossible to remove. */
+export function setLockTempRoot(lockTempRoot: boolean): void {
+  control.lockTempRoot = lockTempRoot;
+  writeControl();
 }
 
 export function setRepoint(link: string, target: string): void {

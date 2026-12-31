@@ -10,6 +10,9 @@
  * shaped like flag errors) and inside whatever it prints on stdout, so tests
  * can prove none of it leaves the provider.
  *
+ * `lockTempRoot: true` makes a model run take away write access to the parent
+ * of its working directory, so that directory can no longer be removed.
+ *
  * `say` is the text the `error_field` and `stderr_only` scenarios report. When
  * it is absent they repeat the last content line of the prompt instead, bare.
  */
@@ -536,6 +539,10 @@ if (scenario === "stdin_closed_early" && !isAuthCheck) {
   process.stdin.on("end", () => {
     const prompt = Buffer.concat(chunks).toString("utf8");
     recordInvocation(prompt);
+    if (control.lockTempRoot && !isAuthCheck) {
+      // Nothing can be removed from the directory this run's directory is in.
+      chmodSync(path.dirname(process.cwd()), 0o555);
+    }
     run(prompt);
   });
 }

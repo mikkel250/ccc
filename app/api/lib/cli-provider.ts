@@ -692,6 +692,26 @@ function assertCliAllowed(): void {
 }
 
 /**
+ * Remove a call's temporary directory. A directory that stays behind may hold
+ * what the CLI wrote there, so failing to remove it fails the call, whatever
+ * the run itself came to. The message is fixed: the system's error names the
+ * path, and neither goes into it.
+ */
+async function removeTempDirectory(
+  tool: CliTool,
+  directory: string
+): Promise<void> {
+  try {
+    await rm(directory, { recursive: true, force: true });
+  } catch {
+    throw new CliProviderError(
+      "failed",
+      `CLI provider (${tool}): could not remove its temporary directory`
+    );
+  }
+}
+
+/**
  * Variables that hosting platforms and CI runners set. With any of them set to
  * a non-empty value this is not the owner's own machine, and a subscription
  * login must not be used there. CLI_EXTRA_HOSTED_ENV_MARKERS can add names;
@@ -829,6 +849,6 @@ export async function callCli(
       ...optionalNumber("durationMs", outcome.durationMs),
     };
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    await removeTempDirectory(tool, cwd);
   }
 }
