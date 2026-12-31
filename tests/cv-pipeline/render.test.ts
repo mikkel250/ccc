@@ -1,10 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { buildCvDocx } from "../../app/api/lib/cv-pipeline/cv-docx";
+import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
 import type { PrintableCv, PrintableRole } from "../../app/api/lib/cv-pipeline/printable";
 import { findOrphans, inspectPdf, pdfToText, renderPdf } from "../../app/api/lib/cv-pipeline/render";
 
@@ -200,6 +202,19 @@ describe("render and inspect", { skip: binariesMissing }, () => {
     const text = await pdfToText(result.pdf);
     assert.ok(text.ok);
     assert.match(text.text, /Robin Example/);
+  });
+
+  it("reads the text of a .docx that LibreOffice saved", () => {
+    const dir = mkdtempSync(join(tmpdir(), "render-test-"));
+    try {
+      writeFileSync(join(dir, "note.txt"), "Robin Example\nHead Gardener\n");
+      const profile = `-env:UserInstallation=${pathToFileURL(join(dir, "profile")).href}`;
+      const convert = ["--headless", "--infilter=Text (encoded):UTF8", "--convert-to", "docx", "--outdir", dir];
+      spawnSync("soffice", [profile, ...convert, join(dir, "note.txt")], { stdio: "ignore" });
+      assert.equal(docxToText(readFileSync(join(dir, "note.docx"))), "Robin Example\nHead Gardener");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("fails generically on input that is not a PDF", async () => {

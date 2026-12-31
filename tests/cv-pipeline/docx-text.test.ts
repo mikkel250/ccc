@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { crc32, deflateRawSync } from "node:zlib";
 import JSZip from "jszip";
 import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
 
@@ -24,6 +25,81 @@ async function zipXml(xml: string): Promise<Buffer> {
   const zip = new JSZip();
   zip.file("word/document.xml", xml);
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
+interface HeaderFields {
+  flags: number;
+  method: number;
+  crc: number;
+  compressedSize: number;
+  size: number;
+  name: string;
+  extra: Buffer;
+}
+
+interface ArchiveOptions {
+  method?: 0 | 8;
+  /** Applied to both headers, before `local` and `central`. */
+  both?: Partial<HeaderFields>;
+  local?: Partial<HeaderFields>;
+  central?: Partial<HeaderFields> & { offset?: number; copies?: number };
+  /** Changes to the stored bytes after the CRC was taken. */
+  data?: (bytes: Buffer) => Buffer;
+  end?: { entries?: number; disk?: number };
+  tail?: Buffer;
+}
+
+const PLAIN_XML = Buffer.from("<w:document><w:body><w:p><w:r><w:t>Plain words</w:t></w:r></w:p></w:body></w:document>");
+
+/** A one-part archive built by hand, so single header fields can be made wrong. */
+function archive(options: ArchiveOptions = {}): Buffer {
+  const method = options.method ?? 0;
+  const packed = method === 8 ? deflateRawSync(PLAIN_XML) : Buffer.from(PLAIN_XML);
+  const data = options.data ? options.data(packed) : packed;
+  const real: HeaderFields = {
+    flags: 0,
+    method,
+    crc: crc32(PLAIN_XML),
+    compressedSize: data.length,
+    size: PLAIN_XML.length,
+    name: "word/document.xml",
+    extra: Buffer.alloc(0),
+    ...options.both,
+  };
+  const header = (length: number, signature: number, at: number, fields: HeaderFields) => {
+    const out = Buffer.alloc(length);
+    out.writeUInt32LE(signature, 0);
+    out.writeUInt16LE(fields.flags, at);
+    out.writeUInt16LE(fields.method, at + 2);
+    out.writeUInt32LE(fields.crc, at + 8);
+    out.writeUInt32LE(fields.compressedSize, at + 12);
+    out.writeUInt32LE(fields.size, at + 16);
+    out.writeUInt16LE(Buffer.byteLength(fields.name), at + 20);
+    out.writeUInt16LE(fields.extra.length, at + 22);
+    return out;
+  };
+  const localFields = { ...real, ...options.local };
+  const localPart = Buffer.concat([
+    header(30, 0x04034b50, 6, localFields),
+    Buffer.from(localFields.name),
+    localFields.extra,
+    data,
+  ]);
+  const centralFields = { ...real, ...options.central };
+  const record = header(46, 0x02014b50, 8, centralFields);
+  record.writeUInt32LE(options.central?.offset ?? 0, 42);
+  const copies = options.central?.copies ?? 1;
+  const directory = Buffer.concat(
+    Array.from({ length: copies }, () => [record, Buffer.from(centralFields.name), centralFields.extra]).flat()
+  );
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(options.end?.disk ?? 0, 4);
+  end.writeUInt16LE(options.end?.entries ?? copies, 8);
+  end.writeUInt16LE(options.end?.entries ?? copies, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(localPart.length, 16);
+  return Buffer.concat([localPart, directory, end, options.tail ?? Buffer.alloc(0)]);
 }
 
 const EXPECTED = "Robin Example\nGardener\t2020\n• Pruned roses & hedges – <weekly>\nDear team,\nHello";
@@ -134,5 +210,64 @@ describe("docxToText", () => {
       if (previous === undefined) delete process.env.CV_DOCX_TEXT_MAX_BYTES;
       else process.env.CV_DOCX_TEXT_MAX_BYTES = previous;
     }
+  });
+});
+
+describe("docxToText zip checks", () => {
+  for (const method of [0, 8] as const) {
+    it(`reads a hand-built archive (method ${method})`, () => {
+      assert.equal(docxToText(archive({ method })), "Plain words");
+    });
+
+    it(`takes sizes and CRC from the directory when a data descriptor follows (method ${method})`, () => {
+      const zip = archive({ method, both: { flags: 8 }, local: { crc: 0, compressedSize: 0, size: 0 } });
+      assert.equal(docxToText(zip), "Plain words");
+    });
+  }
+
+  const changed = (bytes: Buffer) => Buffer.from(bytes.toString("latin1").replace("Plain", "Plan!"), "latin1");
+  const zip64Extra = Buffer.from([1, 0, 0, 0]);
+  const rejected: [string, ArchiveOptions][] = [
+    ["altered stored bytes", { data: changed }],
+    ["a wrong CRC", { method: 8, both: { crc: 1 } }],
+    ["an inflated length below the declared one", { method: 8, both: { size: PLAIN_XML.length + 1 } }],
+    ["an inflated length above the declared one", { method: 8, both: { size: PLAIN_XML.length - 1 } }],
+    ["a stored entry whose two sizes differ", { both: { size: PLAIN_XML.length - 1 } }],
+    ["a truncated deflate stream", { method: 8, data: (bytes) => bytes.subarray(0, -4) }],
+    ["a local name that differs", { local: { name: "word/document.xmk" } }],
+    ["a local method that differs", { local: { method: 8 } }],
+    ["a local CRC that differs", { local: { crc: 1 } }],
+    ["a local compressed size that differs", { local: { compressedSize: 1 } }],
+    ["a local size that differs", { local: { size: 1 } }],
+    ["a data descriptor flag on one header only", { local: { flags: 8 } }],
+    ["data running past the directory", { both: { compressedSize: PLAIN_XML.length + 40, size: PLAIN_XML.length + 40 } }],
+    ["a local offset outside the file", { central: { offset: 100_000 } }],
+    ["an encrypted entry", { both: { flags: 1 } }],
+    ["a local header marked encrypted", { local: { flags: 1 } }],
+    ["strong encryption", { both: { flags: 0x40 } }],
+    ["an unsupported method", { both: { method: 12 } }],
+    ["a ZIP64 size marker", { central: { size: 0xffffffff } }],
+    ["a ZIP64 offset marker", { central: { offset: 0xffffffff } }],
+    ["a ZIP64 extra field in the directory", { central: { extra: zip64Extra } }],
+    ["a ZIP64 extra field in the local header", { local: { extra: zip64Extra } }],
+    ["a ZIP64 entry count", { end: { entries: 0xffff } }],
+    ["more entries than the directory holds", { end: { entries: 2 } }],
+    ["fewer entries than the directory holds", { central: { copies: 2 }, end: { entries: 1 } }],
+    ["a second document part", { central: { copies: 2 } }],
+    ["a split archive", { end: { disk: 1 } }],
+    ["bytes after the end record", { tail: Buffer.from("x") }],
+  ];
+  for (const [problem, options] of rejected) {
+    it(`rejects ${problem}`, () => {
+      assert.throws(() => docxToText(archive(options)), { message: GENERIC });
+    });
+  }
+
+  it("rejects a ZIP64 end-of-directory locator", () => {
+    const zip = archive();
+    const locator = Buffer.alloc(20);
+    locator.writeUInt32LE(0x07064b50, 0);
+    const spliced = Buffer.concat([zip.subarray(0, -22), locator, zip.subarray(-22)]);
+    assert.throws(() => docxToText(spliced), { message: GENERIC });
   });
 });
