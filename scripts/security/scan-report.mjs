@@ -19,11 +19,12 @@ import { pathToFileURL } from "node:url";
 
 /** The least each scanner must cover. A scan below its floor fails even when it finds nothing. */
 export const FLOORS = Object.freeze({
-  // dev/up.sh plus the scripts under scripts/security/.
-  shellcheckFiles: 3,
+  // dev/up.sh and the four scripts under scripts/security/.
+  shellcheckFiles: 5,
   trivyTargets: 1,
   semgrepFiles: 100,
-  zizmorWorkflows: 1,
+  // ci.yml and security.yml.
+  zizmorWorkflows: 2,
 });
 
 /** The lockfile Trivy must have read for the dependency scan to count. */

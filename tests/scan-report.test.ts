@@ -293,10 +293,10 @@ describe("reportSemgrep", () => {
 });
 
 describe("reportZizmor", () => {
-  it("passes a clean report over at least one workflow", () => {
+  it("passes a clean report over the expected workflow files", () => {
     const report = reportZizmor([], FLOORS.zizmorWorkflows);
     assert.equal(report.failed, false);
-    assert.match(output(report), /^zizmor: 1 workflow files, 0 findings$/m);
+    assert.match(output(report), new RegExp(`^zizmor: ${FLOORS.zizmorWorkflows} workflow files, 0 findings$`, "m"));
   });
 
   it("prints severity, file, line and audit for the primary location", () => {
@@ -342,8 +342,8 @@ describe("reportZizmor", () => {
     assert.match(output(report), /^zizmor: 2 workflow files, 0 findings, 1 ignored$/m);
   });
 
-  it("fails when there are no workflow files", () => {
-    const report = reportZizmor([], 0);
+  it("fails when a workflow file is missing", () => {
+    const report = reportZizmor([], FLOORS.zizmorWorkflows - 1);
     assert.equal(report.failed, true);
     assert.match(output(report), /zizmor: expected at least \d+ workflow files/);
   });
