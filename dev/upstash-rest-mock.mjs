@@ -4,8 +4,9 @@
  * Speaks the HTTP command-array protocol used by @upstash/redis (incl. /pipeline).
  *
  * Sliding-window EVAL matches @upstash/ratelimit: return [remaining, limit],
- * with remaining = -1 when the request is denied. EVALSHA answers NOSCRIPT
- * so the SDK falls back to EVAL (same as a cold Upstash instance).
+ * with remaining = -1 when the request is denied. The SDK uses EVAL for
+ * loopback URLs. For Upstash URLs it tries EVALSHA first; the mock answers
+ * NOSCRIPT so the SDK falls back to EVAL, as on a cold instance.
  *
  * String results are raw JSON unless the request sends `Upstash-Encoding: base64`.
  * `OK`, null, and numbers stay raw.
