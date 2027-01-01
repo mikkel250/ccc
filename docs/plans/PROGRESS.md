@@ -120,6 +120,7 @@ Do not start the blind comparison during the shift: its judge must be a differen
 | `unit/u1-cli-provider` | `ce44c2a..2155eb2` | Claude only, wrapped echo protection | Yes |
 | `unit/u2-fact-checks` | `9a1637b..ce4dc54` | Seven tracing fixes | Yes |
 | `feature/cv-pipeline` | `35ec418..77d35cb` | Integration fixes, shared display fields, quality prompts | Yes |
+| `feature/cv-pipeline` | `1510476..1e9e6c2` | Linux CI caught a fast exit with empty stdin before pipe finish. Only a successfully spawned process with zero input bytes is exempt from the flush check. | Yes |
 | Frontend `ci/security-scans` | `8df8132..4fa3c0b` | Scans, pinned CI, compatible lock updates, scoped overrides, historical fixture exceptions and self-test | Separate repo, draft #67 |
 
 ## First end-to-end run (2026-12-31)
