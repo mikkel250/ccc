@@ -629,6 +629,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
     "- Each problem quotes the exact words at fault, says what is wrong in one or two sentences, and suggests a fix when you can. A fix may only use what the facts say. Never suggest adding a number, tool or outcome that is not in the facts.",
     "- Do not ask for facts that are missing from the list. If the posting wants something the facts cannot support, that is a gap, not a problem with the draft.",
     `- At most ${max} problems, most serious first. If the draft has no real problems, return an empty list. Do not invent problems to fill the list, and do not praise.`,
+    "- The summary (`cv.summary`) may be written in the first person (I, me, my). That is how this candidate writes it: do not report it as a problem.",
     "- `where` is the location label at the start of the line you quote.",
     "- `quote` is copied word for word from one line of the draft; a few words are enough. Do not paraphrase it, shorten it with an ellipsis or join words from two lines: the quote is how the fix is checked afterwards, and a problem without a usable quote cannot be acted on.",
     "- `kind` is one of the seven names above, spelled as shown.",

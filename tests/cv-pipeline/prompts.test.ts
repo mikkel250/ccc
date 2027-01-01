@@ -471,6 +471,10 @@ describe("listDraftLines: ids the pack does not have", () => {
 
 describe("buildReviewPrompt", () => {
   const prompt = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, nonce: NONCE });
+
+  it("says first person in the summary is allowed and is not a problem", () => {
+    assert.match(prompt.system, /`cv\.summary`[^\n]*first person[^\n]*not (report|a problem)/i);
+  });
   const all = `${prompt.system}\n${prompt.user}`;
 
   it("never shows the reviewer the plan", () => {
