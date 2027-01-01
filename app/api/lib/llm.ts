@@ -603,8 +603,8 @@ export async function callAnthropic(
   systemPrompt: string,
   options: ChatOptions = {}
 ): Promise<ChatResponse> {
-  const { maxTokens: defaultMaxTokens, temperature: defaultTemperature } = getLLMConfig();
-  const { temperature = defaultTemperature, maxTokens = defaultMaxTokens, model: rawModel } = options;
+  const { maxTokens: defaultMaxTokens } = getLLMConfig();
+  const { maxTokens = defaultMaxTokens, model: rawModel } = options;
 
   if (!rawModel) throw new Error('model is required for callAnthropic');
 
@@ -624,7 +624,6 @@ export async function callAnthropic(
       model,
       system: systemPrompt,
       messages: claudeMessages,
-      temperature,
       max_tokens: maxTokens,
     },
     options.signal ? { signal: options.signal } : undefined,

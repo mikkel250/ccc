@@ -175,6 +175,31 @@ describe("provider default models", () => {
     assert.equal(capturedModel, "claude-sonnet-4-6");
   });
 
+  it("callAnthropic uses the provider's default sampling even with an explicit temperature", async () => {
+    const mockClient = {
+      messages: {
+        create: async (params: { model: string }) => {
+          assert.equal(Object.hasOwn(params, "temperature"), false);
+          assert.equal(params.model, "claude-sonnet-5-6");
+          return {
+            model: params.model,
+            content: [{ type: "text", text: "ok" }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: "end_turn",
+          };
+        },
+      },
+    } as unknown as Anthropic;
+
+    const result = await callAnthropic([{ role: "user", content: "Hi" }], "System", {
+      anthropicClient: mockClient,
+      model: "anthropic/claude-sonnet-5-6",
+      temperature: 0.3,
+    });
+
+    assert.equal(result.content, "ok");
+  });
+
   it("callAnthropic passes through pinned versioned model IDs", async () => {
     let capturedModel: string | undefined;
     const mockClient = {
