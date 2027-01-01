@@ -1175,7 +1175,8 @@ describe("runCvPipeline: verify each line against its evidence", () => {
     );
     succeeded(await runCvPipeline(unlisted.deps, INPUT));
     const review = unlisted.requests.find((request) => request.step === "review")?.prompt;
-    assert.ok(review?.user.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: e1.b0)"));
+    assert.ok(review);
+    assert.ok(review.user.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: e1.b0)"));
     assert.match(review.system, /skills list[^\n]*needs no other evidence/);
 
     const listed = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
