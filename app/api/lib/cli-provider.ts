@@ -1,16 +1,13 @@
 /**
- * `cli` LLM provider: runs Claude Code, Pi or Cursor on the owner's own machine
+ * `cli` LLM provider: runs Claude Code on the owner's own machine
  * so a call bills a subscription instead of an API key.
  *
  * Model strings are `cli/<tool>/<model>`. The prompt travels on stdin only, the
  * process gets an allowlisted environment and an empty temp directory, and
  * error messages never carry prompt or output text.
- *
- * The direct Codex CLI is refused: `codex exec --sandbox read-only` still lets
- * the model read files. OpenAI models run through Pi (`cli/pi/openai-codex/...`).
  */
 import { constants as bufferConstants } from "node:buffer";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -27,7 +24,6 @@ import {
 import {
   CLI_TOOLS,
   isCliTool,
-  isRecord,
   optionalNumber,
   type CliOutcome,
   type CliTool,
@@ -75,8 +71,7 @@ const DEFAULT_CLI_DIAGNOSTIC_MAX_CHARS = 300;
 /**
  * The default usage-limit patterns. Each must match a tool's whole one-line
  * message, for example Claude Code's
- * `You've hit your 5-hour limit · resets 3:20am (Europe/Lisbon)` and Pi's
- * `You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.`
+ * `You've hit your 5-hour limit · resets 3:20am (Europe/Lisbon)`.
  * They name the shape of every part, so text added to a message is not taken
  * for part of it. A literal comma is written `\x2c`: a comma ends a pattern.
  */
@@ -95,7 +90,6 @@ const DEFAULT_CLI_USAGE_LIMIT_PATTERNS = [
   "(?:error: )?rate limit(?: reached| exceeded)?\\.?",
   "(?:error: )?quota(?: exceeded| exhausted)?\\.?",
 ].join(",");
-const DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex";
 const DEFAULT_CLI_FIXED_SYSTEM_PROMPT =
   "Follow the instructions in the <system> block of the input and reply with the requested output only.";
 
@@ -167,9 +161,6 @@ function getCliAuthCheckTimeoutMs(): number {
   );
 }
 
-/** Named so the refusal can point at the supported route instead of "unknown tool". */
-const UNSUPPORTED_CODEX_TOOL = "codex";
-
 /**
  * Model names and effort values come from configuration and become argv, so
  * they are held to a narrow shape: no leading `-` (it would read as a flag), no
@@ -179,31 +170,9 @@ const UNSUPPORTED_CODEX_TOOL = "codex";
 const CLI_MODEL_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:@+[\]-]*$/;
 const CLI_EFFORT_VALUE = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
-/**
- * Pi takes any provider it has credentials for, API keys included. Only the
- * providers listed here are considered at all: the ones the owner has signed
- * in to with a subscription account. See assertPiSubscriptionLogin for the
- * proof each call then needs.
- */
-function getPiSubscriptionProviders(): string[] {
-  return getEnvString(
-    "CLI_PI_SUBSCRIPTION_PROVIDERS",
-    DEFAULT_CLI_PI_SUBSCRIPTION_PROVIDERS
-  )!
-    .split(",")
-    .map((provider) => provider.trim())
-    .filter(Boolean);
-}
-
 /** Messages here are fixed: a refused value is never repeated. */
 export function parseCliModel(model: string): { tool: CliTool; model: string } {
   const [prefix, tool = "", ...rest] = model.split("/");
-  if (prefix === "cli" && tool === UNSUPPORTED_CODEX_TOOL) {
-    throw new CliProviderError(
-      "config",
-      "CLI provider: the direct Codex CLI is not supported; use cli/pi/openai-codex/<model>"
-    );
-  }
   if (prefix !== "cli" || rest.length === 0) {
     throw new CliProviderError(
       "config",
@@ -216,22 +185,10 @@ export function parseCliModel(model: string): { tool: CliTool; model: string } {
       `CLI provider: unknown tool (expected ${Object.keys(CLI_TOOLS).join(", ")})`
     );
   }
-  if (tool === "pi" && rest.length < 2) {
-    throw new CliProviderError(
-      "config",
-      "CLI provider: a pi model must be cli/pi/<pi-provider>/<model>"
-    );
-  }
   if (!rest.every((segment) => CLI_MODEL_SEGMENT.test(segment))) {
     throw new CliProviderError(
       "config",
       "CLI provider: the model name may only use letters, digits and . _ : @ + [ ] -, each /-separated part starting with a letter or digit"
-    );
-  }
-  if (tool === "pi" && !getPiSubscriptionProviders().includes(rest[0]!)) {
-    throw new CliProviderError(
-      "config",
-      "CLI provider: this pi provider is not listed in CLI_PI_SUBSCRIPTION_PROVIDERS, so it may bill an API key"
     );
   }
   return { tool, model: rest.join("/") };
@@ -440,7 +397,8 @@ function isUsageLimitDiagnostic(
   ) {
     return false;
   }
-  const echoed = normalizeForComparison(diagnostic);
+  // The CLI can prepend its optional wrapper to an otherwise bare prompt line.
+  const echoed = normalizeForComparison(diagnostic).replace(/^error: /, "");
   if (sentTexts.some((sent) => normalizeForComparison(sent).includes(echoed))) {
     return false;
   }
@@ -536,7 +494,7 @@ type LoginProcessInput = Pick<
 >;
 
 /**
- * Run the tool's login check, when it has one, and refuse anything that is not
+ * Run the tool's login check and refuse anything that is not
  * a subscription login. Nothing is remembered between calls: the check runs
  * before every model run, with the binary and environment that run will use,
  * so a changed login, HOME or PATH is always seen.
@@ -546,7 +504,6 @@ async function assertSubscriptionLogin(
   processInput: LoginProcessInput
 ): Promise<void> {
   const { login } = CLI_TOOLS[tool];
-  if (!login) return;
   const timeoutMs = getCliAuthCheckTimeoutMs();
   const result = await runCliProcess({
     ...processInput,
@@ -560,98 +517,6 @@ async function assertSubscriptionLogin(
     throw new CliProviderError(
       "auth",
       `CLI provider (${tool}): not logged in with a subscription login`
-    );
-  }
-}
-
-/** Where Pi keeps its credentials and model configuration, below HOME. */
-const PI_AGENT_DIR = [".pi", "agent"];
-const PI_AUTH_FILE = "auth.json";
-const PI_MODELS_FILE = "models.json";
-/** The `type` Pi stores for a login made with `/login`, as against `api_key`. */
-const PI_SUBSCRIPTION_CREDENTIAL_TYPE = "oauth";
-
-type JsonFile =
-  | { status: "missing" }
-  | { status: "unreadable" }
-  | { status: "read"; value: unknown };
-
-async function readJsonFile(file: string): Promise<JsonFile> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch (error) {
-    return isRecord(error) && error.code === "ENOENT"
-      ? { status: "missing" }
-      : { status: "unreadable" };
-  }
-  try {
-    return { status: "read", value: JSON.parse(text) };
-  } catch {
-    return { status: "unreadable" };
-  }
-}
-
-/** True when Pi's credential file holds a `/login` credential for the provider. */
-async function hasPiOauthCredential(
-  agentDir: string,
-  piProvider: string
-): Promise<boolean> {
-  const auth = await readJsonFile(path.join(agentDir, PI_AUTH_FILE));
-  if (auth.status !== "read" || !isRecord(auth.value)) return false;
-  if (!Object.hasOwn(auth.value, piProvider)) return false;
-  const credential = auth.value[piProvider];
-  // Only `type` is read. Nothing else in this file is looked at or kept.
-  return (
-    isRecord(credential) && credential.type === PI_SUBSCRIPTION_CREDENTIAL_TYPE
-  );
-}
-
-/**
- * True when Pi's models.json cannot send the provider's calls anywhere but to
- * its subscription: the file is absent, or it gives the provider neither an
- * `apiKey` nor a `baseUrl`. A file that cannot be read as what Pi documents
- * proves nothing, so it does not pass.
- */
-async function piModelsFileKeepsSubscription(
-  agentDir: string,
-  piProvider: string
-): Promise<boolean> {
-  const models = await readJsonFile(path.join(agentDir, PI_MODELS_FILE));
-  if (models.status === "missing") return true;
-  if (models.status !== "read" || !isRecord(models.value)) return false;
-  const { providers } = models.value;
-  if (providers === undefined) return true;
-  if (!isRecord(providers)) return false;
-  if (!Object.hasOwn(providers, piProvider)) return true;
-  const provider = providers[piProvider];
-  return (
-    isRecord(provider) &&
-    !Object.hasOwn(provider, "apiKey") &&
-    !Object.hasOwn(provider, "baseUrl")
-  );
-}
-
-/**
- * Pi has no login check to run, and takes whatever credential it finds for a
- * provider: a subscription login, a stored API key, or a key and endpoint from
- * models.json. So before Pi is started its own files, under the HOME it will
- * get, must show a subscription login for the provider and nothing that
- * replaces it. Every way of failing gives the same fixed message.
- */
-async function assertPiSubscriptionLogin(
-  piProvider: string,
-  home: string | undefined
-): Promise<void> {
-  const agentDir = home ? path.join(home, ...PI_AGENT_DIR) : undefined;
-  if (
-    agentDir === undefined ||
-    !(await hasPiOauthCredential(agentDir, piProvider)) ||
-    !(await piModelsFileKeepsSubscription(agentDir, piProvider))
-  ) {
-    throw new CliProviderError(
-      "config",
-      `CLI provider (pi): cannot confirm a subscription login for the pi provider ${piProvider}; sign in with pi's /login on a subscription, and keep apiKey and baseUrl for it out of pi's models.json`
     );
   }
 }
@@ -760,11 +625,6 @@ export async function callCli(
 
   const adapter = CLI_TOOLS[tool];
   const env = buildCliEnv();
-  // A pi model is `<pi-provider>/<model>`; parseCliModel has checked its shape.
-  if (tool === "pi") {
-    await assertPiSubscriptionLogin(model.split("/")[0]!, env.HOME);
-    if (signal?.aborted) throw abortError();
-  }
   // Resolved once, to its real path: the login check and the model run start
   // the same file.
   const bin = await resolveCliBinary(

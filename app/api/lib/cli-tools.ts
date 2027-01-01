@@ -4,7 +4,7 @@
  */
 import type { ReasoningEffort } from "../../../lib/env";
 
-export type CliTool = "claude" | "pi" | "cursor";
+export type CliTool = "claude";
 
 export interface CliUsage {
   promptTokens: number;
@@ -51,13 +51,13 @@ export interface CliToolAdapter {
     fixedSystemPrompt: string
   ): string[];
   parse(stdout: string): CliOutcome;
-  login?: {
+  login: {
     args: string[];
     isSubscription(status: CliLoginStatus): boolean;
   };
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -68,21 +68,6 @@ function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * Split a JSONL stream on LF. Returns undefined when any line is not a JSON
- * object, which is how a cut-off record shows up, or when there is no record.
- */
-function parseJsonLines(raw: string): Record<string, unknown>[] | undefined {
-  const lines = raw
-    .split("\n")
-    .map((line) => line.replace(/\r$/, ""))
-    .filter((line) => line.trim() !== "");
-  const records = lines.map(parseJsonRecord).filter(isRecord);
-  return records.length > 0 && records.length === lines.length
-    ? records
-    : undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -143,7 +128,7 @@ function success(
 
 /**
  * The `{"type":"result","subtype":"success","is_error":false}` envelope Claude
- * Code and Cursor both print. Returns the rejection when `body` is not one.
+ * Code prints. Returns the rejection when `body` is not one.
  *
  * A reported HTTP error status (`api_error_status` other than null) always
  * rejects, whatever the other fields say: a run that names a 401 is not a
@@ -209,140 +194,6 @@ function parseClaudeOutput(stdout: string): CliOutcome {
   );
 }
 
-/** Pi events that mean a run is still producing output. */
-const PI_WORK_EVENT_TYPES = new Set([
-  "agent_start",
-  "turn_start",
-  "message_start",
-  "message_update",
-  "message_end",
-  "turn_end",
-]);
-
-function isPiWorkEvent(event: Record<string, unknown>): boolean {
-  return PI_WORK_EVENT_TYPES.has(asString(event.type));
-}
-
-function isPiAssistantMessageEnd(event: Record<string, unknown>): boolean {
-  return (
-    event.type === "message_end" && asRecord(event.message).role === "assistant"
-  );
-}
-
-function piMessageText(message: Record<string, unknown>): string {
-  const parts = Array.isArray(message.content) ? message.content : [];
-  return parts
-    .map(asRecord)
-    .filter((part) => part.type === "text")
-    .map((part) => asString(part.text))
-    .join("");
-}
-
-/**
- * Pi's `--mode json` stream (pi 1.12 docs/json.md and message-types.md). JSON
- * mode exits 0 even when the model call failed, so the stream alone decides.
- * One invocation can hold several agent runs (a retry starts a new one), and
- * only the final run, the records from the last `agent_start` on, can answer.
- * A reply counts only when every one of these holds:
- *
- * - every line is a JSON object;
- * - the last record is `agent_settled` with `aborted: false`;
- * - the last `auto_retry_end` anywhere in the stream, when there is one, has
- *   `success: true`;
- * - the final run's last `agent_end` has `willRetry: false` and no work
- *   follows it;
- * - the final run's last assistant `message_end`, the authoritative final
- *   message, has stop reason `stop` (or `length`, reported as such);
- * - the final run's last `turn_end` comes after that message, before the
- *   `agent_end`, and carries the same text.
- *
- * Nothing is taken from an earlier run: not the answer, not the turn, not the
- * error text.
- */
-function parsePiOutput(stdout: string): CliOutcome {
-  const events = parseJsonLines(stdout);
-  if (!events) return UNPARSED;
-
-  const finalRun = events.slice(
-    Math.max(0, events.findLastIndex((event) => event.type === "agent_start"))
-  );
-  const finalMessage = asRecord(
-    finalRun.findLast(isPiAssistantMessageEnd)?.message
-  );
-  const retryEnd = events.findLast((event) => event.type === "auto_retry_end");
-  // Pi's own error fields only: the stream also echoes the prompt. One field,
-  // never two joined, so a caller can tell a complete diagnostic from a mix.
-  const reject = (): CliOutcome =>
-    rejected(
-      asString(finalMessage.errorMessage) || asString(retryEnd?.finalError)
-    );
-
-  if (finalRun[0]!.type !== "agent_start") return reject();
-  const settled = events.at(-1)!;
-  if (settled.type !== "agent_settled" || settled.aborted !== false) {
-    return reject();
-  }
-  if (retryEnd && retryEnd.success !== true) return reject();
-  const runEnd = finalRun.findLastIndex((event) => event.type === "agent_end");
-  if (
-    runEnd === -1 ||
-    finalRun[runEnd]!.willRetry !== false ||
-    finalRun.slice(runEnd + 1).some(isPiWorkEvent)
-  ) {
-    return reject();
-  }
-  const messageEnd = finalRun.findLastIndex(isPiAssistantMessageEnd);
-  const turnEnd = finalRun.findLastIndex((event) => event.type === "turn_end");
-  if (messageEnd === -1 || !(messageEnd < turnEnd && turnEnd < runEnd)) {
-    return reject();
-  }
-  const turnMessage = asRecord(finalRun[turnEnd]!.message);
-  const content = piMessageText(finalMessage);
-  if (
-    turnMessage.role !== "assistant" ||
-    piMessageText(turnMessage) !== content
-  ) {
-    return reject();
-  }
-  const { stopReason } = finalMessage;
-  if (stopReason !== "stop" && stopReason !== "length") return reject();
-
-  const usage = asRecord(finalMessage.usage);
-  return success(
-    content,
-    stopReason,
-    {
-      promptTokens:
-        asCount(usage.input) +
-        asCount(usage.cacheRead) +
-        asCount(usage.cacheWrite),
-      completionTokens: asCount(usage.output),
-      ...optionalNumber("cachedPromptTokens", usage.cacheRead),
-    },
-    // Pi's stream times tool executions only, never the run: no duration.
-    { costUsd: asRecord(usage.cost).total }
-  );
-}
-
-/** Cursor prints one JSON object: a successful result, or `{"type":"error"}`. */
-function parseCursorOutput(stdout: string): CliOutcome {
-  const body = parseJsonRecord(stdout);
-  if (!body) return UNPARSED;
-  if (body.type === "error") return rejected(asString(body.message));
-  const rejection = rejectUnlessSuccessResult(body);
-  if (rejection) return rejection;
-  const usage = asRecord(body.usage);
-  return success(
-    body.result,
-    "stop",
-    {
-      promptTokens: asCount(usage.input_tokens),
-      completionTokens: asCount(usage.output_tokens),
-    },
-    { durationMs: body.duration_ms }
-  );
-}
-
 export const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {
   claude: {
     binEnv: "CLI_CLAUDE_BIN",
@@ -376,50 +227,6 @@ export const CLI_TOOLS: Record<CliTool, CliToolAdapter> = {
         );
       },
     },
-  },
-  pi: {
-    binEnv: "CLI_PI_BIN",
-    defaultBin: "pi",
-    args: (model, effort, fixedSystemPrompt) => [
-      "-p",
-      "--no-tools",
-      "--no-extensions",
-      "--no-skills",
-      "--no-prompt-templates",
-      "--no-context-files",
-      "--no-mcp",
-      "--no-session",
-      "--mode",
-      "json",
-      "--model",
-      model,
-      // Pi spells "no reasoning" as `off`.
-      ...(effort ? ["--thinking", effort === "none" ? "off" : effort] : []),
-      "--system-prompt",
-      fixedSystemPrompt,
-    ],
-    parse: parsePiOutput,
-  },
-  cursor: {
-    binEnv: "CLI_CURSOR_BIN",
-    defaultBin: "agent",
-    // Cursor has no effort flag; the model name carries it.
-    args: (model, _effort, fixedSystemPrompt) => [
-      "-p",
-      "--output-format",
-      "json",
-      "--model",
-      model,
-      "--tools",
-      "",
-      "--disable-web-search",
-      "--no-memory",
-      "--no-subagents",
-      "--no-plan",
-      "--system-prompt-override",
-      fixedSystemPrompt,
-    ],
-    parse: parseCursorOutput,
   },
 };
 

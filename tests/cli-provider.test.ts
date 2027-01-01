@@ -54,7 +54,6 @@ import {
   tearDownFakeCli,
   untilRecorded,
   writeFakeCliLauncher,
-  writePiHome,
   type FakeCliInvocation,
 } from "./helpers/fake-cli";
 
@@ -68,19 +67,14 @@ let originalEnv: NodeJS.ProcessEnv;
 let workDir: string;
 /** Launcher for the fake CLI; see tests/helpers/fake-cli.ts. */
 let fakeBin: string;
-/** HOME of every call: an invented Pi subscription login and nothing else. */
-let home: string;
-
 beforeEach(() => {
   originalEnv = { ...process.env };
   ({ workDir, bin: fakeBin } = setUpFakeCli());
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("CLI_")) delete process.env[key];
   }
-  home = path.join(workDir, "home");
-  writePiHome(home, {
-    auth: { "openai-codex": { type: "oauth", access: "PRIVATE_token" } },
-  });
+  const home = path.join(workDir, "home");
+  mkdirSync(home);
   Object.assign(process.env, {
     HOME: home,
     CLI_PROVIDERS_ENABLED: "true",
@@ -172,8 +166,6 @@ function abortedOnceTempDirExists(tempRoot: string): {
 
 const MODELS = {
   claude: "cli/claude/opus",
-  pi: "cli/pi/openai-codex/gpt-x",
-  cursor: "cli/cursor/composer-2.5",
 };
 
 describe("cli provider routing", () => {
@@ -184,9 +176,9 @@ describe("cli provider routing", () => {
   });
 
   it("parses the tool and keeps the rest of the string as the model", () => {
-    assert.deepEqual(parseCliModel("cli/pi/openai-codex/gpt-x"), {
-      tool: "pi",
-      model: "openai-codex/gpt-x",
+    assert.deepEqual(parseCliModel("cli/claude/vendor/model"), {
+      tool: "claude",
+      model: "vendor/model",
     });
     assert.deepEqual(parseCliModel("cli/claude/opus"), {
       tool: "claude",
@@ -197,22 +189,28 @@ describe("cli provider routing", () => {
   it("rejects an unknown tool and a missing model", () => {
     assert.throws(() => parseCliModel("cli/gemini/pro"), /unknown tool/);
     assert.throws(() => parseCliModel("cli/claude"), /cli\/<tool>\/<model>/);
-    assert.throws(() => parseCliModel("cli/pi/gpt-x"), /pi-provider/);
+    assert.throws(() => parseCliModel("cli/pi/gpt-x"), /unknown tool/);
     assert.throws(() => parseCliModel("anthropic/sonnet"), /cli\/<tool>/);
   });
 
-  it("refuses the direct Codex CLI before anything is spawned", async () => {
-    // A codex binary on PATH must not be reachable through any spelling.
-    process.env.CLI_CODEX_BIN = fakeBin;
-    for (const model of ["cli/codex/gpt-y", "cli/codex/openai/gpt-y"]) {
+  for (const model of [
+    "cli/pi/openai-codex/gpt-x",
+    "cli/pi/github-copilot/gpt-x",
+    "cli/cursor/composer-2.5",
+    "cli/codex/gpt-y",
+    "cli/codex/openai/gpt-y",
+  ]) {
+    it(`rejects unsupported ${model} before any spawn`, async () => {
+      process.env.CLI_CODEX_BIN = fakeBin;
+      process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex,github-copilot";
       const error = await assertFailure(run(model), "config");
-      assert.equal(
-        error.message,
-        "CLI provider: the direct Codex CLI is not supported; use cli/pi/openai-codex/<model>"
-      );
-    }
-    assert.deepEqual(records(), []);
-  });
+      assert.equal(error.message, "CLI provider: unknown tool (expected claude)");
+      assert.throws(() => parseCliModel(model), CliProviderError);
+      await assert.rejects(chat(MESSAGES, SYSTEM, { model }),
+        (cause: unknown) => getCliErrorKind(cause) === "config");
+      assert.deepEqual(records(), []);
+    });
+  }
 
   for (const model of [
     "cli/claude/--dangerously-skip-permissions",
@@ -221,11 +219,11 @@ describe("cli provider routing", () => {
     "cli/claude/opus\n--tools",
     "cli/claude/op\u0000us",
     "cli/claude/opus;id",
-    "cli/pi/--no-session/gpt-x",
-    "cli/pi/openai-codex/-gpt-x",
-    "cli/pi/openai-codex/gpt x",
-    "cli/pi/openai-codex//gpt-x",
-    "cli/cursor/$(id)",
+    "cli/claude/--no-session/gpt-x",
+    "cli/claude/vendor/-gpt-x",
+    "cli/claude/vendor/gpt x",
+    "cli/claude/vendor//gpt-x",
+    "cli/claude/$(id)",
   ]) {
     it(`refuses the unsafe model name ${JSON.stringify(model)} before anything is spawned`, async () => {
       const error = await assertFailure(run(model), "config");
@@ -238,64 +236,23 @@ describe("cli provider routing", () => {
     });
   }
 
-  for (const model of [
-    "cli/pi/anthropic/claude-sonnet-4-6",
-    "cli/pi/openrouter/openai/gpt-x",
-    "cli/pi/openai/gpt-x",
-    "cli/pi/OPENAI-CODEX/gpt-x",
-  ]) {
-    it(`refuses the pi provider of ${model} unless it is listed as a subscription provider`, async () => {
-      const error = await assertFailure(run(model), "config");
-      assert.equal(
-        error.message,
-        "CLI provider: this pi provider is not listed in CLI_PI_SUBSCRIPTION_PROVIDERS, so it may bill an API key"
-      );
-      assert.throws(() => parseCliModel(model), CliProviderError);
-      assert.deepEqual(records(), []);
-    });
-  }
-
-  it("runs pi on a provider added to CLI_PI_SUBSCRIPTION_PROVIDERS", async () => {
-    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex, github-copilot";
-    // Listing a provider is not enough: pi must hold a subscription login for it.
-    writePiHome(home, {
-      auth: {
-        "openai-codex": { type: "oauth" },
-        "github-copilot": { type: "oauth" },
-      },
-    });
-    const reply = await run("cli/pi/github-copilot/gpt-x");
-    assert.equal(reply.content, "pi says hi");
-    const { argv } = modelRun();
-    assert.equal(argv[argv.indexOf("--model") + 1], "github-copilot/gpt-x");
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
-  });
-
-  it("replaces the default pi list instead of adding to it", async () => {
-    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "github-copilot";
-    await assertFailure(run(MODELS.pi), "config");
-    assert.deepEqual(records(), []);
-  });
-
   it("accepts the punctuation real model names use", () => {
     for (const name of ["opus[1m]", "claude-sonnet-4.5", "gpt-5.4:max", "auto"]) {
       assert.equal(parseCliModel(`cli/claude/${name}`).model, name);
     }
     assert.equal(
-      parseCliModel("cli/pi/openai-codex/vendor/model_v2@beta").model,
-      "openai-codex/vendor/model_v2@beta"
+      parseCliModel("cli/claude/vendor/model_v2@beta").model,
+      "vendor/model_v2@beta"
     );
   });
 
   for (const effort of ["--bare", "high --bare", "high\n", "", "hi/gh"]) {
     it(`refuses the unsafe effort value ${JSON.stringify(effort)} before anything is spawned`, async () => {
-      for (const model of [MODELS.claude, MODELS.pi]) {
-        const error = await assertFailure(
-          run(model, { reasoningEffort: effort as ChatOptions["reasoningEffort"] }),
-          "config"
-        );
-        if (effort) assert.equal(error.message.includes(effort), false);
-      }
+      const error = await assertFailure(
+        run(MODELS.claude, { reasoningEffort: effort as ChatOptions["reasoningEffort"] }),
+        "config"
+      );
+      if (effort) assert.equal(error.message.includes(effort), false);
       assert.deepEqual(records(), []);
     });
   }
@@ -333,55 +290,6 @@ describe("cli provider flags", () => {
   it("adds claude --effort when reasoning effort is set", async () => {
     await run(MODELS.claude, { reasoningEffort: "high" });
     assert.deepEqual(modelRun().argv.slice(-2), ["--effort", "high"]);
-  });
-
-  it("runs pi with the isolation flags and thinking level", async () => {
-    await run(MODELS.pi, { reasoningEffort: "low" });
-    assert.deepEqual(modelRun().argv, [
-      "-p",
-      "--no-tools",
-      "--no-extensions",
-      "--no-skills",
-      "--no-prompt-templates",
-      "--no-context-files",
-      "--no-mcp",
-      "--no-session",
-      "--mode",
-      "json",
-      "--model",
-      "openai-codex/gpt-x",
-      "--thinking",
-      "low",
-      "--system-prompt",
-      DEFAULT_FIXED_PROMPT,
-    ]);
-  });
-
-  it("omits pi --thinking when effort is unset and maps none to off", async () => {
-    await run(MODELS.pi);
-    assert.equal(modelRun().argv.includes("--thinking"), false);
-    await run(MODELS.pi, { reasoningEffort: "none" });
-    const { argv } = modelRun();
-    assert.equal(argv[argv.indexOf("--thinking") + 1], "off");
-  });
-
-  it("runs cursor with the isolation flags", async () => {
-    await run(MODELS.cursor, { reasoningEffort: "high" });
-    assert.deepEqual(modelRun().argv, [
-      "-p",
-      "--output-format",
-      "json",
-      "--model",
-      "composer-2.5",
-      "--tools",
-      "",
-      "--disable-web-search",
-      "--no-memory",
-      "--no-subagents",
-      "--no-plan",
-      "--system-prompt-override",
-      DEFAULT_FIXED_PROMPT,
-    ]);
   });
 });
 
@@ -430,7 +338,6 @@ describe("cli provider prompt delivery failures", () => {
   }
 
   it("delivers a prompt larger than a pipe buffer to a CLI that reads it", async () => {
-    // Claude, because Pi's stream repeats the prompt and would pass the output limit.
     const reply = await callCli(LARGE_MESSAGES, SYSTEM, { model: MODELS.claude });
     assert.equal(reply.content, "claude says hi");
     assert.ok(modelRun().stdin.length > 4 << 20);
@@ -470,7 +377,7 @@ describe("cli provider output limit", () => {
   it("kills a CLI that prints without end, well before the run timeout", { timeout: 10_000 }, async () => {
     setScenario("flood_hang");
     const startedAt = Date.now();
-    await assertFailure(run(MODELS.pi), "bad_output");
+    await assertFailure(run(MODELS.claude), "bad_output");
     assert.ok(Date.now() - startedAt < 6_000, "not left to the timeout");
     assert.equal(isAlive(modelRun().pid), false);
   });
@@ -512,8 +419,6 @@ describe("cli provider isolation", () => {
     process.env.UNLISTED_VARIABLE = "x";
 
     await run(MODELS.claude);
-    await run(MODELS.pi);
-    await run(MODELS.cursor);
 
     const allowed = new Set([
       "PATH",
@@ -528,7 +433,7 @@ describe("cli provider isolation", () => {
       // Added to every process by macOS itself.
       "__CF_USER_TEXT_ENCODING",
     ]);
-    assert.equal(invocations().length, 4);
+    assert.equal(invocations().length, 2);
     for (const { envKeys } of invocations()) {
       assert.deepEqual(
         envKeys.filter((key) => !allowed.has(key)),
@@ -592,21 +497,21 @@ describe("cli provider temp directory cleanup", () => {
 
   it("removes it after a timeout", { timeout: 10_000 }, async () => {
     setScenario("hang_ignore_term");
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     assertNothingLeft();
   });
 
   it("removes it after an abort", { timeout: 10_000 }, async () => {
     setScenario("hang");
     const controller = new AbortController();
-    const pending = run(MODELS.pi, { signal: controller.signal });
+    const pending = run(MODELS.claude, { signal: controller.signal });
     await untilReady();
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
     assertNothingLeft();
   });
 
-  for (const tool of ["claude", "pi", "cursor"] as const) {
+  for (const tool of ["claude"] as const) {
     it(`removes it after an abort that lands once it exists, before any spawn (${tool})`, async () => {
       const { signal, sawDirectory } = abortedOnceTempDirExists(tempRoot);
       await assert.rejects(run(MODELS[tool], { signal }), { name: "AbortError" });
@@ -627,19 +532,18 @@ describe("cli provider temp directory cleanup", () => {
   });
 
   it("removes it after a spawn error", async () => {
-    process.env.CLI_PI_BIN = path.join(workDir, "missing");
-    await assertFailure(run(MODELS.pi), "not_installed");
+    process.env.CLI_CLAUDE_BIN = path.join(workDir, "missing");
+    await assertFailure(run(MODELS.claude), "not_installed");
     writeFileSync(path.join(workDir, "not-executable"), "plain file");
-    process.env.CLI_PI_BIN = path.join(workDir, "not-executable");
-    const error = await assertFailure(run(MODELS.pi), "failed");
+    process.env.CLI_CLAUDE_BIN = path.join(workDir, "not-executable");
+    const error = await assertFailure(run(MODELS.claude), "failed");
     assert.match(error.message, /could not start \(EACCES\)/);
     assertNothingLeft();
   });
 
   for (const [scenario, model] of [
     ["success", MODELS.claude],
-    ["success", MODELS.pi],
-    ["failed", MODELS.cursor],
+    ["failed", MODELS.claude],
     ["usage_limit", MODELS.claude],
   ] as const) {
     it(`fails with a fixed error when it cannot be removed (${scenario}, ${model})`, async () => {
@@ -679,7 +583,7 @@ describe("cli provider temp directory cleanup", () => {
   it("makes none for a refused configuration", async () => {
     await assertFailure(run("cli/codex/gpt-y"), "config");
     process.env.CLI_USAGE_LIMIT_PATTERNS = "(";
-    await assertFailure(run(MODELS.pi), "config");
+    await assertFailure(run(MODELS.claude), "config");
     assertNothingLeft();
   });
 });
@@ -700,7 +604,7 @@ describe("cli provider guard", () => {
   for (const marker of ["NODE_ENV", "VERCEL_ENV", "RAILWAY_ENVIRONMENT"]) {
     it(`is blocked on a production-like deploy (${marker})`, async () => {
       Object.assign(process.env, { [marker]: "production" });
-      await assertFailure(run(MODELS.pi), "blocked");
+      await assertFailure(run(MODELS.claude), "blocked");
       assert.deepEqual(records(), []);
     });
   }
@@ -740,21 +644,21 @@ describe("cli provider hosted and CI machines", () => {
   it("refuses for any value that is not empty, false and 0 included", async () => {
     for (const value of ["true", "1", "false", "0", " "]) {
       process.env.CI = value;
-      await assertFailure(run(MODELS.pi), "config");
+      await assertFailure(run(MODELS.claude), "config");
     }
     assert.deepEqual(records(), []);
   });
 
   it("runs where a marker is set to the empty string", async () => {
     for (const marker of BUILT_IN_MARKERS) process.env[marker] = "";
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+    assert.equal((await run(MODELS.claude)).content, "claude says hi");
   });
 
   it("refuses for a name added in CLI_EXTRA_HOSTED_ENV_MARKERS", async () => {
     process.env.MY_HOST_MARKER = "1";
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
+    assert.equal((await run(MODELS.claude)).content, "claude says hi");
     process.env.CLI_EXTRA_HOSTED_ENV_MARKERS = " OTHER_MARKER , MY_HOST_MARKER,";
-    const error = await assertFailure(run(MODELS.pi), "config");
+    const error = await assertFailure(run(MODELS.claude), "config");
     assert.equal(error.message, refusal("MY_HOST_MARKER"));
     assert.equal(modelRuns().length, 1, "only the run before the marker was listed");
   });
@@ -763,7 +667,7 @@ describe("cli provider hosted and CI machines", () => {
     for (const value of ["", "-CI", "!CI", "MY_HOST_MARKER"]) {
       process.env.CLI_EXTRA_HOSTED_ENV_MARKERS = value;
       process.env.CI = "true";
-      await assertFailure(run(MODELS.pi), "config");
+      await assertFailure(run(MODELS.claude), "config");
     }
     assert.deepEqual(records(), []);
   });
@@ -775,134 +679,6 @@ describe("cli provider hosted and CI machines", () => {
       (error: unknown) => getCliErrorKind(error) === "config"
     );
     assert.deepEqual(records(), []);
-  });
-});
-
-describe("cli provider pi subscription login", () => {
-  const refusal = (provider: string): string =>
-    `CLI provider (pi): cannot confirm a subscription login for the pi provider ${provider}; sign in with pi's /login on a subscription, and keep apiKey and baseUrl for it out of pi's models.json`;
-
-  /** A new HOME holding only the given Pi files. */
-  function useHome(files: { auth?: unknown; models?: unknown }): void {
-    const other = path.join(workDir, "other-home");
-    mkdirSync(other);
-    writePiHome(other, files);
-    process.env.HOME = other;
-  }
-
-  async function assertRefused(model = MODELS.pi, provider = "openai-codex"): Promise<void> {
-    const error = await assertFailure(run(model), "config");
-    assert.equal(error.message, refusal(provider));
-    assert.deepEqual(records(), [], "nothing was spawned");
-  }
-
-  it("runs pi when its credential file holds an oauth login for the provider", async () => {
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
-    assert.equal(modelRun().home, home);
-  });
-
-  for (const [name, auth] of [
-    ["an api_key entry", { "openai-codex": { type: "api_key", key: "PRIVATE_key" } }],
-    ["no entry for the provider", { anthropic: { type: "oauth", access: "PRIVATE_token" } }],
-    ["an entry without a type", { "openai-codex": { access: "PRIVATE_token" } }],
-    ["a type in another spelling", { "openai-codex": { type: "OAuth" } }],
-    ["a type that is not a string", { "openai-codex": { type: ["oauth"] } }],
-    ["an entry that is not an object", { "openai-codex": "oauth" }],
-    ["a file that is a list", [{ "openai-codex": { type: "oauth" } }]],
-    ["a file that is not JSON", '{ "openai-codex": { "type": "oauth" }, PRIVATE_broken'],
-    ["an empty file", ""],
-  ] as const) {
-    it(`refuses pi with ${name} in its credential file, before anything is spawned`, async () => {
-      useHome({ auth });
-      await assertRefused();
-    });
-  }
-
-  it("refuses pi without a credential file, before anything is spawned", async () => {
-    useHome({});
-    await assertRefused();
-    process.env.HOME = path.join(workDir, "no-such-home");
-    await assertRefused();
-  });
-
-  it("refuses pi when HOME is not set, before anything is spawned", async () => {
-    delete process.env.HOME;
-    await assertRefused();
-  });
-
-  const OAUTH = { "openai-codex": { type: "oauth", access: "PRIVATE_token" } };
-
-  for (const [name, models] of [
-    ["an apiKey", { providers: { "openai-codex": { apiKey: "PRIVATE_key" } } }],
-    ["a baseUrl", { providers: { "openai-codex": { baseUrl: "https://PRIVATE_proxy.example/v1" } } }],
-    ["an apiKey that is null", { providers: { "openai-codex": { apiKey: null } } }],
-    ["an empty baseUrl", { providers: { "openai-codex": { baseUrl: "" } } }],
-  ] as const) {
-    it(`refuses pi when models.json gives the provider ${name}, before anything is spawned`, async () => {
-      useHome({ auth: OAUTH, models });
-      await assertRefused();
-    });
-  }
-
-  for (const [name, models] of [
-    ["is not JSON", '{ "providers": { PRIVATE_broken'],
-    ["is empty", ""],
-    ["is a list", [{ providers: {} }]],
-    ["has providers that is not an object", { providers: "PRIVATE_text" }],
-    ["has an entry for the provider that is not an object", { providers: { "openai-codex": "PRIVATE_text" } }],
-  ] as const) {
-    it(`refuses pi when models.json ${name}, before anything is spawned`, async () => {
-      useHome({ auth: OAUTH, models });
-      await assertRefused();
-    });
-  }
-
-  for (const [name, models] of [
-    ["has no providers", { $schema: "https://example.invalid/models.schema.json" }],
-    ["only gives another provider a key", { providers: { ollama: { baseUrl: "http://localhost:11434/v1", apiKey: "ollama" } } }],
-    ["only overrides the provider's models", { providers: { "openai-codex": { modelOverrides: { "gpt-x": { name: "X" } } } } }],
-  ] as const) {
-    it(`runs pi when models.json ${name}`, async () => {
-      useHome({ auth: OAUTH, models });
-      assert.equal((await run(MODELS.pi)).content, "pi says hi");
-    });
-  }
-
-  it("checks each listed provider by its own entry", async () => {
-    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "openai-codex,anthropic";
-    useHome({
-      auth: { ...OAUTH, anthropic: { type: "api_key", key: "PRIVATE_key" } },
-    });
-    await assertRefused("cli/pi/anthropic/claude-x", "anthropic");
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
-  });
-
-  it("does not take a property every object has for a provider's entry", async () => {
-    process.env.CLI_PI_SUBSCRIPTION_PROVIDERS = "constructor,toString";
-    await assertRefused("cli/pi/constructor/x", "constructor");
-    await assertRefused("cli/pi/toString/x", "toString");
-  });
-
-  it("reads the credential file of the HOME the call runs in", async () => {
-    useHome({ auth: { "openai-codex": { type: "api_key", key: "PRIVATE_key" } } });
-    await assertRefused();
-    process.env.HOME = home;
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
-  });
-
-  it("is refused through chat() as well", async () => {
-    useHome({});
-    await assert.rejects(
-      chat(MESSAGES, SYSTEM, { model: MODELS.pi }),
-      (error: unknown) => getCliErrorKind(error) === "config"
-    );
-    assert.deepEqual(records(), []);
-  });
-
-  it("asks nothing of pi's files for claude or cursor", async () => {
-    useHome({});
-    assert.equal((await run(MODELS.claude)).content, "claude says hi");
-    assert.equal((await run(MODELS.cursor)).content, "cursor says hi");
   });
 });
 
@@ -931,7 +707,7 @@ describe("cli provider process listing binary", () => {
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
     setScenario("hang_with_detached_grandchild");
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     assert.equal(existsSync(marker), true, "the configured binary was not used");
     await assertDead(grandchildPid(), "grandchild");
   });
@@ -949,7 +725,7 @@ describe("cli provider process listing binary", () => {
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
     setScenario("hang_with_detached_grandchild");
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     assert.equal(existsSync(marker), false, "the planted ps was run");
     await assertDead(grandchildPid(), "grandchild");
   });
@@ -1107,12 +883,6 @@ describe("cli provider login check", () => {
     assert.match(error.message, /CLI_CLAUDE_BIN/);
     assert.deepEqual(records(), []);
   });
-
-  it("does not run a login check for pi or cursor", async () => {
-    await run(MODELS.pi);
-    await run(MODELS.cursor);
-    assert.equal(invocations().length, 2);
-  });
 });
 
 describe("cli provider output", () => {
@@ -1131,31 +901,6 @@ describe("cli provider output", () => {
       durationMs: 1234,
     });
   });
-
-  it("reads the last pi assistant message and ignores stderr warnings", async () => {
-    assert.deepEqual(await run(MODELS.pi), {
-      content: "pi says hi",
-      usage: {
-        promptTokens: 8,
-        completionTokens: 2,
-        totalTokens: 10,
-        cachedPromptTokens: 3,
-      },
-      model: MODELS.pi,
-      finishReason: "stop",
-      costUsd: 0.5,
-    });
-  });
-
-  it("reads cursor text, usage and duration without inventing cost or cache counts", async () => {
-    assert.deepEqual(await run(MODELS.cursor), {
-      content: "cursor says hi",
-      usage: { promptTokens: 5, completionTokens: 6, totalTokens: 11 },
-      model: MODELS.cursor,
-      finishReason: "stop",
-      durationMs: 987,
-    });
-  });
 });
 
 describe("cli provider errors", () => {
@@ -1170,11 +915,7 @@ describe("cli provider errors", () => {
 
     it(`classifies a ${tool} structured failure without repeating its text`, async () => {
       setScenario("failed");
-      // Pi's JSON mode exits 0 when the model call failed; the others exit 1.
-      const error = await assertFailure(
-        run(model),
-        tool === "pi" ? "bad_output" : "failed"
-      );
+      const error = await assertFailure(run(model), "failed");
       assert.equal(isCliUsageLimitError(error), false);
     });
 
@@ -1208,41 +949,18 @@ describe("cli provider errors", () => {
     });
   }
 
-  for (const tool of ["claude", "cursor"] as const) {
+  for (const tool of ["claude"] as const) {
     it(`rejects a ${tool} result that is not a string`, async () => {
       setScenario("result_not_string");
       await assertFailure(run(MODELS[tool]), "bad_output");
     });
   }
 
-  for (const [scenario, kind] of [
-    ["stale_then_truncated", "bad_output"],
-    ["malformed_line", "bad_output"],
-    ["no_completion", "bad_output"],
-    ["will_retry", "bad_output"],
-    ["aborted_settled", "bad_output"],
-    ["success_then_error", "bad_output"],
-    ["settled_missing", "bad_output"],
-    ["error_then_stale_turn_end", "bad_output"],
-    ["empty_final_run", "bad_output"],
-    ["retry_then_failed", "bad_output"],
-  ] as const) {
-    it(`never returns an earlier pi message when the stream is ${scenario}`, async () => {
-      setScenario(scenario);
-      await assertFailure(run(MODELS.pi), kind);
-    });
-  }
-
-  it("accepts a pi run that failed, retried and then completed", async () => {
-    setScenario("retry_then_success");
-    assert.equal((await run(MODELS.pi)).content, "pi says hi");
-  });
-
   it("reports our own timeout even when the CLI mentioned a limit before it hung", { timeout: 10_000 }, async () => {
     process.env.CLI_TIMEOUT_MS = "1500";
     process.env.CLI_KILL_GRACE_MS = "200";
     setScenario("hang_after_limit");
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     assert.equal(isAlive(modelRun().pid), false);
   });
 
@@ -1251,7 +969,7 @@ describe("cli provider errors", () => {
     process.env.CLI_KILL_GRACE_MS = "200";
     setLeak(true);
     setScenario("hang");
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     assert.match(modelRun().stdin, /quota/, "the echoed prompt mentions quota");
   });
 
@@ -1307,30 +1025,23 @@ describe("cli provider errors", () => {
     assert.equal(reply.content, "partial");
   });
 
-  it("reports finishReason length when pi stopped at the token limit", async () => {
-    setScenario("length");
-    const reply = await run(MODELS.pi);
-    assert.equal(reply.finishReason, "length");
-    assert.equal(reply.content, "pi says hi");
-  });
-
   it("does not read a usage limit out of an echoed prompt", async () => {
     setScenario("crash_after_echo");
-    await assertFailure(run(MODELS.pi), "failed");
+    await assertFailure(run(MODELS.claude), "failed");
   });
 
   it("does not read a usage limit out of stdout that is not the tool's JSON", async () => {
     setScenario("plain_text_limit");
-    await assertFailure(run(MODELS.cursor), "failed");
+    await assertFailure(run(MODELS.claude), "failed");
   });
 
   it("takes usage-limit patterns from CLI_USAGE_LIMIT_PATTERNS", async () => {
     setScenario("custom_limit");
-    await assertFailure(run(MODELS.pi), "failed");
+    await assertFailure(run(MODELS.claude), "failed");
     // The comma inside {0,20} belongs to the expression, not to the list.
     process.env.CLI_USAGE_LIMIT_PATTERNS =
       "nothing, ration .{0,20} exhausted|ration exhausted";
-    await assertFailure(run(MODELS.pi), "usage_limit");
+    await assertFailure(run(MODELS.claude), "usage_limit");
   });
 
   for (const patterns of ["quota,(UNCLOSED_SECRET", "[", " , "]) {
@@ -1338,7 +1049,7 @@ describe("cli provider errors", () => {
       process.env.CLI_USAGE_LIMIT_PATTERNS = patterns;
       for (const scenario of ["success", "failed"]) {
         setScenario(scenario);
-        const error = await assertFailure(run(MODELS.pi), "config");
+        const error = await assertFailure(run(MODELS.claude), "config");
         assert.equal(
           error.message,
           "CLI provider: CLI_USAGE_LIMIT_PATTERNS must be a comma-separated list of valid regular expressions"
@@ -1357,19 +1068,18 @@ describe("cli provider errors", () => {
   ]) {
     it(`treats "${phrase}" as a usage limit by default`, async () => {
       process.env.CLI_USAGE_LIMIT_PATTERNS = "";
-      setScenario("custom_limit");
-      const bin = path.join(workDir, "phrase.sh");
-      writeFileSync(bin, `#!/bin/sh\necho 'Error: ${phrase}' >&2\nexit 1\n`, {
-        mode: 0o755,
-      });
-      process.env.CLI_PI_BIN = bin;
-      await assertFailure(run(MODELS.pi), "usage_limit");
+      setScenario("stderr_only");
+      setSay(`Error: ${phrase}`);
+      await assertFailure(
+        callCli([{ role: "user", content: "PRIVATE_DRAFT" }], SYSTEM, { model: MODELS.claude }),
+        "usage_limit"
+      );
     });
   }
 
   it("describes a flag error without repeating the CLI's words", async () => {
     setScenario("flag_error");
-    const error = await assertFailure(run(MODELS.pi), "failed");
+    const error = await assertFailure(run(MODELS.claude), "failed");
     assert.match(error.message, /rejected a command-line option/);
     assert.doesNotMatch(error.message, /nope/);
   });
@@ -1378,7 +1088,7 @@ describe("cli provider errors", () => {
     setScenario("stderr_content");
     const error = await assertFailure(
       callCli([{ role: "user", content: "PRIVATE_DRAFT" }], SYSTEM, {
-        model: MODELS.cursor,
+        model: MODELS.claude,
       }),
       "failed"
     );
@@ -1394,9 +1104,6 @@ describe("cli provider errors", () => {
 describe("cli provider classification from diagnostics", () => {
   const LIMIT = "You've hit your 5-hour limit · resets 3:20am (Europe/Lisbon)";
   const TOOLS = Object.entries(MODELS) as Array<[keyof typeof MODELS, string]>;
-  /** Pi's JSON mode exits 0 when the model call failed; the others exit 1. */
-  const plainFailure = (tool: string): CliErrorKind =>
-    tool === "pi" ? "bad_output" : "failed";
   /** A prompt whose last line is, by itself, a complete limit message. */
   const promptEndingIn = (line: string) => [
     { role: "user" as const, content: `PRIVATE_USER first line\n${line}` },
@@ -1406,7 +1113,7 @@ describe("cli provider classification from diagnostics", () => {
     it(`${tool}: a failure whose error field echoes a prompt that mentions quota is not a usage limit`, async () => {
       setLeak(true);
       setScenario("failed");
-      await assertFailure(run(model), plainFailure(tool));
+      await assertFailure(run(model), "failed");
       assert.match(modelRun().stdin, /quota/, "the echoed prompt mentions quota");
     });
 
@@ -1426,14 +1133,14 @@ describe("cli provider classification from diagnostics", () => {
       setScenario("error_field");
       await assertFailure(
         callCli(promptEndingIn(LIMIT), SYSTEM, { model }),
-        plainFailure(tool)
+        "failed"
       );
     });
 
     it(`${tool}: the limit message with other text around it in the error field is not a usage limit`, async () => {
       setScenario("error_field");
       setSay(`Request failed: ${LIMIT} Please try again later.`);
-      await assertFailure(run(model), plainFailure(tool));
+      await assertFailure(run(model), "failed");
     });
 
     it(`${tool}: the real one-line limit message as the whole of stderr is a usage limit`, async () => {
@@ -1485,7 +1192,7 @@ describe("cli provider classification from diagnostics", () => {
     ]) {
       setScenario("error_field");
       setSay(message);
-      await assertFailure(run(MODELS.pi), "usage_limit");
+      await assertFailure(run(MODELS.claude), "usage_limit");
     }
   });
 
@@ -1500,11 +1207,22 @@ describe("cli provider classification from diagnostics", () => {
     ]) {
       setScenario("error_field");
       setSay(message);
-      await assertFailure(run(MODELS.pi), "bad_output");
+      await assertFailure(run(MODELS.claude), "failed");
     }
   });
 
   for (const scenario of ["error_field", "stderr_only"]) {
+    for (const line of ["quota exceeded", "usage limit reached", "login rejected", "HTTP 401"]) {
+      it(`rejects an Error: wrapped prompt echo as evidence of usage or auth (${line}, ${scenario})`, async () => {
+        setScenario(scenario);
+        setSay(`Error: ${line}`);
+        await assertFailure(
+          callCli(promptEndingIn(line), SYSTEM, { model: MODELS.claude }),
+          "failed"
+        );
+      });
+    }
+
     it(`compares an echo with the prompt ignoring case and runs of whitespace (${scenario})`, async () => {
       setScenario(scenario);
       setSay(LIMIT);
@@ -1678,18 +1396,12 @@ describe("cli provider keeps prompt text out of errors and logs", () => {
     ["claude", "api_401"],
     ["claude", "failed"],
     ["claude", "bad_json"],
-    ["pi", "usage_limit"],
-    ["pi", "failed"],
-    ["pi", "crash_after_echo"],
-    ["pi", "bad_json"],
-    ["cursor", "usage_limit"],
-    ["cursor", "failed"],
-    ["cursor", "bad_json"],
-    ["cursor", "plain_text_limit"],
-    ["cursor", "stderr_content"],
-    ["pi", "flag_error"],
-    ["pi", "custom_limit"],
-    ["pi", "hang"],
+    ["claude", "crash_after_echo"],
+    ["claude", "plain_text_limit"],
+    ["claude", "stderr_content"],
+    ["claude", "flag_error"],
+    ["claude", "custom_limit"],
+    ["claude", "hang"],
   ];
 
   beforeEach(() => {
@@ -1733,7 +1445,7 @@ describe("cli provider timeout and abort", () => {
 
   async function assertKilled(scenario: string): Promise<void> {
     setScenario(scenario);
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     const { pid, cwd } = modelRun();
     assert.equal(signals().length, 1, "SIGTERM is sent first");
     assert.equal(isAlive(pid), false);
@@ -1763,7 +1475,7 @@ describe("cli provider timeout and abort", () => {
       process.env.CLI_TIMEOUT_MS = "8000";
       setScenario(scenario);
       const controller = new AbortController();
-      const pending = run(MODELS.pi, { signal: controller.signal });
+      const pending = run(MODELS.claude, { signal: controller.signal });
       await untilReady();
       controller.abort();
       await assert.rejects(pending, { name: "AbortError" });
@@ -1776,7 +1488,7 @@ describe("cli provider timeout and abort", () => {
 
   it("kills a detached helper the CLI started from its SIGTERM handler, on timeout", { timeout: 10_000 }, async () => {
     setScenario("hang_term_starts_detached_grandchild");
-    await assertFailure(run(MODELS.pi), "timeout");
+    await assertFailure(run(MODELS.claude), "timeout");
     assert.equal(signals().length, 1, "SIGTERM is sent first");
     assert.equal(isAlive(modelRun().pid), false);
     // Started after the first listing; only the second one can have found it.
@@ -1788,7 +1500,7 @@ describe("cli provider timeout and abort", () => {
     setScenario("hang_term_starts_detached_grandchild");
     const controller = new AbortController();
     const pending = chat(MESSAGES, SYSTEM, {
-      model: MODELS.pi,
+      model: MODELS.claude,
       signal: controller.signal,
     });
     await untilReady();
@@ -1802,14 +1514,14 @@ describe("cli provider timeout and abort", () => {
     process.env.CLI_TIMEOUT_MS = "8000";
     setScenario("hang");
     const controller = new AbortController();
-    const pending = run(MODELS.pi, { signal: controller.signal });
+    const pending = run(MODELS.claude, { signal: controller.signal });
     await untilReady();
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
     assert.equal(isAlive(modelRun().pid), false);
   });
 
-  for (const tool of ["claude", "pi"] as const) {
+  for (const tool of ["claude"] as const) {
     it(`spawns nothing for ${tool} when aborted before the temp directory is made`, async () => {
       const controller = new AbortController();
       const pending = run(MODELS[tool], { signal: controller.signal });
@@ -1837,7 +1549,7 @@ describe("cli provider timeout and abort", () => {
   it("does not start when the caller has already aborted", async () => {
     const controller = new AbortController();
     controller.abort();
-    await assert.rejects(run(MODELS.pi, { signal: controller.signal }), {
+    await assert.rejects(run(MODELS.claude, { signal: controller.signal }), {
       name: "AbortError",
     });
     assert.deepEqual(records(), []);
@@ -1862,8 +1574,8 @@ describe("chat() with a cli model", () => {
 
   it("is bounded by CLI_TIMEOUT_MS, not LLM_TIMEOUT_MS", async () => {
     process.env.LLM_TIMEOUT_MS = "1";
-    const response = await chat(MESSAGES, SYSTEM, { model: MODELS.pi });
-    assert.equal(response.content, "pi says hi");
+    const response = await chat(MESSAGES, SYSTEM, { model: MODELS.claude });
+    assert.equal(response.content, "claude says hi");
   });
 
   it("surfaces the cli timeout kind", { timeout: 10_000 }, async () => {
@@ -1871,7 +1583,7 @@ describe("chat() with a cli model", () => {
     process.env.CLI_KILL_GRACE_MS = "200";
     setScenario("hang_ignore_term");
     await assertFailure(
-      chat(MESSAGES, SYSTEM, { model: MODELS.pi }),
+      chat(MESSAGES, SYSTEM, { model: MODELS.claude }),
       "timeout"
     );
   });
@@ -1883,7 +1595,7 @@ describe("chat() with a cli model", () => {
     setScenario("hang_ignore_term");
     const controller = new AbortController();
     const pending = chat(MESSAGES, SYSTEM, {
-      model: MODELS.pi,
+      model: MODELS.claude,
       signal: controller.signal,
     });
     await untilReady();
@@ -1938,8 +1650,8 @@ describe("chat() with a cli model", () => {
     process.env.CLI_TIMEOUT_MS = "400";
     setScenario("hang");
     const startedAt = Date.now();
-    const error = await assertFailure(run(MODELS.pi), "timeout");
-    assert.equal(error.message, "CLI provider (pi): timed out after 400ms");
+    const error = await assertFailure(run(MODELS.claude), "timeout");
+    assert.equal(error.message, "CLI provider (claude): timed out after 400ms");
     assert.ok(Date.now() - startedAt >= 400, "it ended before its time");
   });
 });
