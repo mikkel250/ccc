@@ -714,6 +714,37 @@ describe("runCvPipeline: step failures", () => {
     assert.equal(result.status, 503);
   });
 
+  it("builds and lays out nothing once the caller has aborted between two model calls", async () => {
+    const controller = new AbortController();
+    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const runStep = deps.runStep;
+    deps.runStep = async (request) => {
+      const result = await runStep(request);
+      if (request.step === "review") controller.abort();
+      return result;
+    };
+    const result = await runCvPipeline(deps, { ...INPUT, signal: controller.signal });
+    assert.ok(!result.ok);
+    assert.equal(result.status, 503);
+    assert.deepEqual(layouts, []);
+  });
+
+  it("stops cutting to fit the page once the caller has aborted during a layout", async () => {
+    const controller = new AbortController();
+    const bullets: Bullet[] = [["A5", 5], ["B1", 1], ["C4", 4], ["D2", 2], ["E3", 3], ["F3", 3], ["G5", 5]];
+    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson({ bullets })], review: [reviewJson()] });
+    const layout = deps.layout;
+    deps.layout = async (docx) => {
+      const result = await layout(docx);
+      controller.abort();
+      return result;
+    };
+    const result = await runCvPipeline(deps, { ...INPUT, signal: controller.signal });
+    assert.ok(!result.ok);
+    assert.equal(result.status, 503);
+    assert.equal(layouts.length, 1, "no second layout after the abort");
+  });
+
   it("fails with 422 when the documents cannot be built", async () => {
     const { deps } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] }, { buildThrows: true });
     const result = await runCvPipeline(deps, INPUT);

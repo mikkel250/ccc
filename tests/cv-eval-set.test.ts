@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
-import { caseConsoleLine, caseOutputDir, EvalSetupError, isSafePathComponent, parseEvalSet } from "../scripts/cv-eval-set";
+import { argValue, caseConsoleLine, caseOutputDir, EvalSetupError, isSafePathComponent, parseEvalSet, positiveIntegerArg, refuseUnknownExamples, runCases } from "../scripts/cv-eval-set";
 
 const set = (...entries: unknown[]): string => JSON.stringify(entries);
 
@@ -86,5 +86,82 @@ describe("caseConsoleLine", () => {
     const line = caseConsoleLine(row);
     assert.equal(line, "harbor-clerk: needs_review kind=software-engineering cv=2p letter=1p errors=[number_untraced@cv.e0.b1] warnings=2 61s 1200+340 tokens $0.12");
     assert.ok(!line.includes("PRIVATE-EXAMPLE"));
+  });
+});
+
+describe("argValue", () => {
+  it("gives the value after a flag, and nothing for a flag that is not there", () => {
+    assert.equal(argValue("--only", ["node", "script", "--only", "harbor-clerk"]), "harbor-clerk");
+    assert.equal(argValue("--only", ["node", "script", "--name", "trial"]), undefined);
+  });
+
+  it("refuses a flag with no value after it, instead of running as if the flag were absent", () => {
+    refuses(() => argValue("--only", ["node", "script", "--name", "trial", "--only"]), []);
+    refuses(() => argValue("--only", ["node", "script", "--only", "--parallel", "2"]), []);
+  });
+});
+
+describe("positiveIntegerArg", () => {
+  const argv = (value: string): string[] => ["node", "script", "--parallel", value];
+
+  it("reads a whole number of 1 or more, and falls back when the flag is absent", () => {
+    assert.equal(positiveIntegerArg("--parallel", 1, argv("3")), 3);
+    assert.equal(positiveIntegerArg("--parallel", 1, ["node", "script"]), 1);
+  });
+
+  it("refuses anything else instead of reading it as 1", () => {
+    for (const value of ["abc", "0", "-1", "1.5", "2x", " 2", "1e2"]) refuses(() => positiveIntegerArg("--parallel", 1, argv(value)), []);
+  });
+});
+
+describe("refuseUnknownExamples", () => {
+  const withholding = (...excludeExamples: string[]) => parseEvalSet(set({ id: "harbor-clerk", jd: "jds/harbor.txt", excludeExamples }));
+
+  it("passes when every withheld name is a loaded example, whatever the letter case", () => {
+    refuseUnknownExamples(withholding("Alder", "birch"), ["alder", "Birch", "cedar"]);
+    refuseUnknownExamples(withholding(), []);
+  });
+
+  it("refuses a withheld name that matches no loaded example, without repeating it", () => {
+    refuses(() => refuseUnknownExamples(withholding("alder", "PRIVATE-EXAMPLE"), ["alder"]), ["PRIVATE"]);
+    refuses(() => refuseUnknownExamples(withholding("PRIVATE-EXAMPLE"), []), ["PRIVATE"]);
+  });
+});
+
+describe("runCases", () => {
+  const cases = parseEvalSet(set({ id: "a", jd: "a.txt" }, { id: "b", jd: "b.txt" }, { id: "c", jd: "c.txt" }));
+
+  it("runs every case, at most `parallel` at a time", async () => {
+    const started: string[] = [];
+    let running = 0;
+    let most = 0;
+    await runCases(cases, 2, new AbortController().signal, async (evalCase) => {
+      started.push(evalCase.id);
+      most = Math.max(most, (running += 1));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+    });
+    assert.deepEqual(started.sort(), ["a", "b", "c"]);
+    assert.equal(most, 2);
+  });
+
+  it("takes no further case once the run is interrupted", async () => {
+    const controller = new AbortController();
+    const started: string[] = [];
+    await runCases(cases, 1, controller.signal, async (evalCase) => {
+      started.push(evalCase.id);
+      controller.abort();
+    });
+    assert.deepEqual(started, ["a"]);
+  });
+
+  it("keeps going after a case that throws, and reports it", async () => {
+    const crashed: string[] = [];
+    const finished: string[] = [];
+    await runCases(cases, 1, new AbortController().signal, async (evalCase) => {
+      if (evalCase.id === "a") throw new Error("PRIVATE path");
+      finished.push(evalCase.id);
+    }, (evalCase) => crashed.push(evalCase.id));
+    assert.deepEqual([crashed, finished], [["a"], ["b", "c"]]);
   });
 });

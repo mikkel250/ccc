@@ -567,6 +567,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     }
   };
 
+  // The model steps stop on the caller's signal themselves. Building and laying out call no model,
+  // so the signal is read here: a cancelled run renders nothing more.
+  const cancelled = (): boolean => input.signal?.aborted === true;
+  if (cancelled()) return failure("trim", "aborted", steps);
+
   let built;
   let cvLayout: LayoutResult;
   let letterLayout: LayoutResult | undefined;
@@ -574,6 +579,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     built = await deps.build(draft, plan, roleKind);
     cvLayout = await deps.layout(built.cvDocx);
     for (let trims = 0; trims < config.maxTrims && cvLayout.ok && cvLayout.inspection.pages > roleKind.maxCvPages; trims += 1) {
+      if (cancelled()) return failure("trim", "aborted", steps);
       const { pages, lastPageLines } = cvLayout.inspection;
       const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / config.trimLinesPerBullet));
       const shorter = dropWeakest(draft, count, { check, printed, lines: (candidate) => listDraftLines(candidate, pack), roleKind });
@@ -583,6 +589,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       cvLayout = await deps.layout(built.cvDocx);
     }
 
+    if (cancelled()) return failure("trim", "aborted", steps);
     if (built.letterDocx) {
       letterLayout = await deps.layout(built.letterDocx);
       if (letterLayout.ok && letterLayout.inspection.pages > config.maxLetterPages) {

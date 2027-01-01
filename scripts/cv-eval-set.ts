@@ -5,14 +5,21 @@
  * The eval set (default: <CV_PACK_DIR>/eval-set.json) is an array of cases.
  * It is private: it names real companies and points at private JD files.
  */
+import { lstatSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 /**
  * A refusal raised before any case runs. Its message is fixed text plus, at
- * most, the position of an entry in the set: never a value read from the set,
- * the pack or a path, so a script may print it.
+ * most, a flag's name, the position of an entry in the set or a case id (one
+ * safe folder name, which the console shows for every case anyway): never any
+ * other value read from the set, the pack or a path, so a script may print it.
  */
 export class EvalSetupError extends Error {}
+
+/** What a script prints when it stops: a refusal's own text, else a fixed word. Any other error may hold a private path or private text. */
+export function evalFailureLine(error: unknown): string {
+  return error instanceof EvalSetupError ? `EVAL_FAILED: ${error.message}` : "EVAL_FAILED";
+}
 
 const SAFE_PATH_COMPONENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -49,9 +56,94 @@ export interface EvalCase {
   excludeExamples: string[];
 }
 
-export function argValue(flag: string): string | undefined {
-  const at = process.argv.indexOf(flag);
-  return at >= 0 ? process.argv[at + 1] : undefined;
+/** Whether anything is at `path`: a folder, a file or a link, even a link to nothing. */
+export function pathTaken(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The value after `flag`, or nothing when the flag is absent. A flag that is
+ * there without a value (last on the line, or followed by another flag) throws:
+ * read as absent, a bare `--only` would run every case.
+ */
+export function argValue(flag: string, argv: readonly string[] = process.argv): string | undefined {
+  const at = argv.indexOf(flag);
+  if (at < 0) return undefined;
+  const value = argv[at + 1];
+  if (value === undefined || value.startsWith("--")) throw new EvalSetupError(`${flag} needs a value`);
+  return value;
+}
+
+const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
+
+/** The count after `flag`, or `fallback` when the flag is absent. Anything but a whole number of 1 or more throws. */
+export function positiveIntegerArg(flag: string, fallback: number, argv: readonly string[] = process.argv): number {
+  const raw = argValue(flag, argv);
+  if (raw === undefined) return fallback;
+  const count = POSITIVE_INTEGER.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(count)) throw new EvalSetupError(`${flag} must be a whole number, 1 or more`);
+  return count;
+}
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * A signal that aborts when the script is told to stop (Ctrl-C, kill, a closed
+ * terminal). A model run through a local CLI is its own process group, so it
+ * does not get Ctrl-C itself and would keep running after the script died:
+ * the abort is what stops it. A second stop signal ends the script at once.
+ */
+export function abortOnStopSignals(): AbortSignal {
+  const controller = new AbortController();
+  for (const name of STOP_SIGNALS) process.once(name, () => controller.abort());
+  return controller.signal;
+}
+
+/**
+ * Runs the cases, at most `parallel` at a time. Once `signal` aborts, no
+ * further case is taken. A case that throws goes to `onCrash` and the rest
+ * still run; the error is not passed on, since even its name can hold private
+ * text.
+ */
+export async function runCases(
+  cases: readonly EvalCase[],
+  parallel: number,
+  signal: AbortSignal,
+  runCase: (evalCase: EvalCase) => Promise<void>,
+  onCrash: (evalCase: EvalCase) => void = () => {}
+): Promise<void> {
+  const queue = [...cases];
+  await Promise.all(
+    Array.from({ length: Math.min(parallel, queue.length) }, async () => {
+      for (let next = signal.aborted ? undefined : queue.shift(); next; next = signal.aborted ? undefined : queue.shift()) {
+        try {
+          await runCase(next);
+        } catch {
+          onCrash(next);
+        }
+      }
+    })
+  );
+}
+
+/**
+ * Throws when a case withholds an example the pack did not load: a misspelt
+ * name would withhold nothing, and the case would be shown the finished
+ * application it is judged against. Names compare without letter case, as the
+ * pipeline compares them.
+ */
+export function refuseUnknownExamples(cases: readonly EvalCase[], loadedExamples: readonly string[]): void {
+  const loaded = new Set(loadedExamples.map((name) => name.toLowerCase()));
+  for (const evalCase of cases) {
+    if (evalCase.excludeExamples.some((name) => !loaded.has(name.toLowerCase()))) {
+      throw new EvalSetupError(`case ${evalCase.id}: excludeExamples names an example the pack does not have`);
+    }
+  }
 }
 
 function optionalString(entry: object, key: string): string | undefined {

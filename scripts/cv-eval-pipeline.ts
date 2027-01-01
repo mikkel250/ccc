@@ -6,6 +6,11 @@
  * Usage:
  *   npx tsx scripts/cv-eval-pipeline.ts --name <run> [--set <eval-set.json>] [--only <id>[,<id>]] [--parallel <n>]
  *
+ * Ctrl-C (or a kill, or a closed terminal) stops the model call in progress,
+ * starts no further case and still writes the summary of the cases that
+ * finished. A case that withholds an example the pack does not have stops the
+ * run before the first model call.
+ *
  * Models come from the CV_PIPELINE_*_MODELS variables (see .env.example).
  * The console shows ids, status, issue codes, models, time and token counts
  * only. Issue messages, reviewer notes and documents go to files, never to
@@ -17,43 +22,51 @@
  * --name for a new run.
  */
 import { config as loadDotenv } from "dotenv";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { argValue, caseConsoleLine, caseOutputDir, disableTracing, EvalSetupError, isSafePathComponent, parseEvalSet, type EvalCase } from "./cv-eval-set";
-
-/** Whether anything is at `path`: a folder, a file or a link, even a link to nothing. */
-function taken(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
+import {
+  abortOnStopSignals,
+  argValue,
+  caseConsoleLine,
+  caseOutputDir,
+  disableTracing,
+  evalFailureLine,
+  EvalSetupError,
+  isSafePathComponent,
+  parseEvalSet,
+  pathTaken,
+  positiveIntegerArg,
+  refuseUnknownExamples,
+  runCases,
+  type EvalCase,
+} from "./cv-eval-set";
 
 async function main(): Promise<void> {
   loadDotenv({ quiet: true });
   disableTracing();
+  const { getCvPackDir } = await import("../app/api/lib/cv-pipeline/pack");
 
   const name = argValue("--name");
   if (!name || !isSafePathComponent(name)) {
     throw new EvalSetupError("--name <run> is required: start with a letter or digit, then letters, digits, dot, dash or underscore");
   }
-  const packDir = resolve(process.env.CV_PACK_DIR ?? "secrets/cv-pack");
+  const packDir = resolve(getCvPackDir());
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
   const outDir = resolve("tmp/eval", name);
   const only = new Set((argValue("--only") ?? "").split(",").filter(Boolean));
-  const parallel = Math.max(1, Number(argValue("--parallel") ?? "1") || 1);
+  const parallel = positiveIntegerArg("--parallel", 1);
 
   // Settle where every case writes, and refuse the run, before anything is created or any model is called.
   const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => only.size === 0 || only.has(c.id));
   const dirOf = new Map(cases.map((evalCase) => [evalCase.id, caseOutputDir(outDir, evalCase.id)]));
-  if ([...dirOf.values()].some(taken)) throw new EvalSetupError("a case of this run already has an output folder; use a new --name");
+  if ([...dirOf.values()].some(pathTaken)) throw new EvalSetupError("a case of this run already has an output folder; use a new --name");
 
   const { createLivePipelineDeps } = await import("../app/api/lib/cv-pipeline/live");
   const { runCvPipeline } = await import("../app/api/lib/cv-pipeline/pipeline");
 
   const deps = await createLivePipelineDeps({ packDir });
+  refuseUnknownExamples(cases, deps.pack.examples.map((example) => example.name));
+  const stop = abortOnStopSignals();
   mkdirSync(outDir, { recursive: true });
   const models = Object.fromEntries(Object.entries(deps.config.steps).map(([step, s]) => [step, { models: s.models, effort: s.effort ?? null }]));
   const summary: Record<string, unknown>[] = [];
@@ -75,6 +88,7 @@ async function main(): Promise<void> {
       wantLetter: true,
       wantReply: false,
       wantPdf: true,
+      signal: stop,
     });
     const ms = Date.now() - started;
     writeFileSync(join(dir, "steps.json"), JSON.stringify(result.steps, null, 2));
@@ -126,27 +140,22 @@ async function main(): Promise<void> {
     console.log(caseConsoleLine(row));
   };
 
-  const queue = [...cases];
-  await Promise.all(
-    Array.from({ length: Math.min(parallel, queue.length) }, async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        try {
-          await runCase(next);
-        } catch {
-          // Even an exception name can contain private text.
-          console.log(`${next.id}: CRASHED`);
-          summary.push({ id: next.id, ok: false, crashed: true });
-          const dir = dirOf.get(next.id);
-          if (dir !== undefined && made.has(dir)) writeFileSync(join(dir, "crash.txt"), "CRASHED\n");
-        }
-      }
-    })
-  );
-  writeFileSync(join(outDir, "summary.json"), JSON.stringify({ models, cases: summary }, null, 2));
+  await runCases(cases, parallel, stop, runCase, (crashed) => {
+    // Even an exception name can contain private text.
+    console.log(`${crashed.id}: CRASHED`);
+    summary.push({ id: crashed.id, ok: false, crashed: true });
+    const dir = dirOf.get(crashed.id);
+    if (dir !== undefined && made.has(dir)) writeFileSync(join(dir, "crash.txt"), "CRASHED\n");
+  });
+  // An interrupted run keeps what it finished: the summary lists those cases and says it was cut short.
+  writeFileSync(join(outDir, "summary.json"), JSON.stringify({ models, ...(stop.aborted ? { interrupted: true } : {}), cases: summary }, null, 2));
+  if (stop.aborted) {
+    console.log("EVAL_INTERRUPTED");
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error: unknown) => {
-  // Only a refusal's fixed text is shown. Any other error may hold a private path or private text.
-  console.error(error instanceof EvalSetupError ? `EVAL_FAILED: ${error.message}` : "EVAL_FAILED");
+  console.error(evalFailureLine(error));
   process.exit(1);
 });

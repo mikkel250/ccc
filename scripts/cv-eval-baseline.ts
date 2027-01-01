@@ -9,11 +9,19 @@
  * The eval set is private (default: <CV_PACK_DIR>/eval-set.json): an array of
  * { id, jd, baselineMode, ... }. Tracing is switched off for the run so no
  * document text leaves the machine except to the model provider.
+ *
+ * The console shows case ids, status, mode, model, time and token counts
+ * only; an error is shown as a fixed word, since its text can hold a private
+ * path or private text. A run never writes into a case folder that is already
+ * there: use a new --out. A case that crashes does not stop the others.
+ * Ctrl-C (or a kill, or a closed terminal) stops the model call in progress,
+ * starts no further case and still writes the summary of the cases that
+ * finished.
  */
 import { config as loadDotenv } from "dotenv";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { argValue, disableTracing, parseEvalSet } from "./cv-eval-set";
+import { abortOnStopSignals, argValue, caseOutputDir, disableTracing, evalFailureLine, EvalSetupError, parseEvalSet, pathTaken, runCases, type EvalCase } from "./cv-eval-set";
 
 /**
  * Today's schema rejects the operator keys newer master files carry
@@ -35,11 +43,18 @@ function stripKeys(value: unknown): unknown {
 async function main(): Promise<void> {
   loadDotenv({ quiet: true });
   disableTracing();
+  const { getCvPackDir } = await import("../app/api/lib/cv-pipeline/pack");
 
-  const packDir = resolve(process.env.CV_PACK_DIR ?? "secrets/cv-pack");
+  const packDir = resolve(getCvPackDir());
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
   const outDir = resolve(argValue("--out") ?? "tmp/eval/baseline");
   const only = argValue("--only");
+
+  // Settle where every case writes, and refuse the run, before anything is created or any model is called.
+  const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => !only || c.id === only);
+  const dirOf = new Map(cases.map((evalCase) => [evalCase.id, caseOutputDir(outDir, evalCase.id)]));
+  if ([...dirOf.values()].some(pathTaken)) throw new EvalSetupError("a case of this run already has an output folder; use a new --out");
+
   process.env.MASTER_CV_JSON = JSON.stringify(
     stripKeys(JSON.parse(readFileSync(join(packDir, "master_cv.json"), "utf8")))
   );
@@ -51,25 +66,23 @@ async function main(): Promise<void> {
   const { getTailorModel, getTailorReasoningEffort } = await import("../lib/env");
 
   const master = await preloadMasterCv();
-  if (!master.ok) throw new Error(master.error);
+  if (!master.ok) throw new EvalSetupError("the career record could not be loaded for the single-call tailor");
 
-  const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter(
-    (c) => !only || c.id === only
-  );
+  const stop = abortOnStopSignals();
+  mkdirSync(outDir, { recursive: true });
   const summary: Record<string, unknown>[] = [];
-  for (const evalCase of cases) {
-    const dir = join(outDir, evalCase.id);
-    mkdirSync(dir, { recursive: true });
+  const runCase = async (evalCase: EvalCase): Promise<void> => {
+    const dir = caseOutputDir(outDir, evalCase.id);
+    const jobDescription = readFileSync(resolve(evalCase.jd), "utf8");
+    // Not recursive: it throws if the folder appeared since the check above, so two runs never share one.
+    mkdirSync(dir);
     const started = Date.now();
-    const result = await runTailorCore(tailorCvDeps, {
-      jobDescription: readFileSync(resolve(evalCase.jd), "utf8"),
-      curationMode: evalCase.baselineMode,
-    });
+    const result = await runTailorCore(tailorCvDeps, { jobDescription, curationMode: evalCase.baselineMode, signal: stop });
     const ms = Date.now() - started;
     if (!result.ok) {
       console.log(`${evalCase.id}: FAILED ${result.status} (${ms} ms)`);
       summary.push({ id: evalCase.id, ok: false, status: result.status, ms });
-      continue;
+      return;
     }
     const body = result.body;
     writeFileSync(join(dir, "cv.docx"), Buffer.from(body.cv, "base64"));
@@ -98,15 +111,25 @@ async function main(): Promise<void> {
     console.log(
       `${row.id}: ok ${row.mode} ${row.model} ${ms} ms ${row.promptTokens}+${row.completionTokens} tokens`
     );
-  }
-  mkdirSync(outDir, { recursive: true });
+  };
+
+  // One case at a time, as before. A crash costs that case only: the summary still lists every case that ran.
+  await runCases(cases, 1, stop, runCase, (crashed) => {
+    // Even an exception name can contain private text.
+    console.log(`${crashed.id}: CRASHED`);
+    summary.push({ id: crashed.id, ok: false, crashed: true });
+  });
   writeFileSync(
     join(outDir, "summary.json"),
-    JSON.stringify({ configuredModel: getTailorModel(), cases: summary }, null, 2)
+    JSON.stringify({ configuredModel: getTailorModel(), ...(stop.aborted ? { interrupted: true } : {}), cases: summary }, null, 2)
   );
+  if (stop.aborted) {
+    console.log("EVAL_INTERRUPTED");
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "baseline run failed");
+  console.error(evalFailureLine(error));
   process.exit(1);
 });
