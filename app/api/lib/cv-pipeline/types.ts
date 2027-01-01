@@ -155,9 +155,11 @@ export interface RoleKind {
    */
   additionalExperienceHeading?: string;
   /**
-   * Contact links to include, each named by its label or by its site (the
-   * host without `www.` and the final suffix: `LinkedIn` keeps a link to
-   * `linkedin.com/...`). Case-insensitive. Omitted means all, [] means none.
+   * Contact links to include, each named by its exact label or by the site
+   * its target goes to (the host without `www.` and the final suffix:
+   * `LinkedIn` keeps a link to `linkedin.com/...`). A label that is itself an
+   * address is read as one only when the link has no target. Case-insensitive.
+   * Omitted means all, [] means none.
    */
   contactLinkLabels?: string[];
   /** Sections never printed for this kind. */

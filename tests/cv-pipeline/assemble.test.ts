@@ -523,6 +523,21 @@ describe("assembleDocuments: copied fields", () => {
     assert.deepEqual(printed(dropped), []);
   });
 
+  it("drops a contact link whose label names the site and whose target goes somewhere else", () => {
+    const kind = { ...KIND, contactLinkLabels: ["LinkedIn"] };
+    const printed = (link: Pack["contact"]["links"][number]) => {
+      const pack = structuredClone(PACK);
+      pack.contact.links = [link];
+      return assembleDocuments(draft(), PLAN, pack, kind).cv.links;
+    };
+    // The label reads as an address of the configured site, but the hyperlink is what a reader follows.
+    assert.deepEqual(printed({ label: "linkedin.com/in/example", url: "https://notlinkedin.com/x" }), []);
+    assert.deepEqual(printed({ label: "www.linkedin.com/in/example", url: "https://profile.example.test/linkedin.com" }), []);
+    assert.deepEqual(printed({ label: "linkedin.com/in/example", url: "mailto:wren@profile.example.test" }), [], "a target that is no web address is still a target");
+    assert.deepEqual(printed({ label: "linkedin.com/in/example", url: "  " }), [{ label: "linkedin.com/in/example", url: "" }], "no target: the label is the address");
+    assert.deepEqual(printed({ label: "LinkedIn", url: "https://profile.example.test/x" }), [{ label: "LinkedIn", url: "https://profile.example.test/x" }], "the exact label still names the link");
+  });
+
   it("displays uppercase names in ordinary case without retitling mixed-case names", () => {
     for (const [source, expected] of [["ÉVA-JANE O’NEIL", "Éva-Jane O’Neil"], ["Wren McLaren de Silva", "Wren McLaren de Silva"]]) {
       const out = assembleDocuments(draft(), PLAN, { ...PACK, name: source }, KIND);

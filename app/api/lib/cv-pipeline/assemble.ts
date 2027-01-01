@@ -87,10 +87,13 @@ type CopiedFields = Pick<Pack, "name" | "contact" | "roles" | "sideProjects" | "
 /** The checker and both documents must see the same selected and formatted pack fields. */
 export function copiedFields(pack: Pack, plan: Plan, kind: RoleKind): CopiedFields {
   const shows = (section: CvSectionId): boolean => kind.sectionOrder.includes(section) && !kind.omitSections.includes(section);
-  // A configured label names a link by its label or by its site: a pack's label is often the address itself.
+  // A configured label names a link by its exact label or by the site its target goes to. A pack's
+  // label is often the address itself, but it is read as one only when the link has no target: a
+  // label that names one site over a target on another must not pass for the site it names.
   const labels = kind.contactLinkLabels?.map((label) => label.trim().toLowerCase());
+  const namesOf = (link: { label: string; url: string }): string[] => [link.label.trim().toLowerCase(), siteName(link.url.trim() === "" ? link.label : link.url)];
   const links = pack.contact.links
-    .filter((link) => !labels || [link.label.trim().toLowerCase(), siteName(link.url), siteName(link.label)].some((name) => name !== "" && labels.includes(name)))
+    .filter((link) => !labels || namesOf(link).some((name) => name !== "" && labels.includes(name)))
     .map((link) => ({ label: copiedText(link.label), url: webUrl(link.url) }));
   const planned = new Map(plan.roles.map((role) => [role.roleId, role.treatment]));
   const roles = pack.roles
