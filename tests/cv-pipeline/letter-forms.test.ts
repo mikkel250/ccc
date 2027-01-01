@@ -8,6 +8,7 @@ const FORMS: LetterForms = {
   openings: ["Dear", "Hello"],
   addressees: ["Hiring Team", "Hiring Manager", "Team"],
   titles: ["Ms", "Dr"],
+  maxNameWords: 4,
 };
 
 const REQUEST = { company: "Fernhollow Freight", jobDescription: "We need a product engineer. Questions go to Odalys Quillfeather, our lead." };
@@ -107,6 +108,17 @@ describe("closeLetterForms: the greeting", () => {
     assert.equal(greet("Maren Holt", "Maren. Holt is the town."), "Dear Hiring Team,", "the words must stand together as written");
   });
 
+  it("takes a name of as many words as configured, and no longer one", () => {
+    const request = { jobDescription: "Write to Ana Beatriz Costa Lima Duarte, our lead." };
+    const greet = (name: string, maxNameWords: number): string =>
+      closeLetterForms(letter(`Dear ${name},`, "Sincerely,"), request, { ...FORMS, maxNameWords }).letter.greeting;
+    assert.equal(greet("Ana Beatriz Costa Lima", 4), "Dear Ana Beatriz Costa Lima,");
+    assert.equal(greet("Ana Beatriz Costa Lima Duarte", 4), "Dear Hiring Team,");
+    assert.equal(greet("Ana Beatriz Costa Lima Duarte", 5), "Dear Ana Beatriz Costa Lima Duarte,");
+    assert.equal(greet("Ana Beatriz", 1), "Dear Hiring Team,");
+    assert.equal(greet("Ana", 1), "Dear Ana,");
+  });
+
   it("does not take a company that was not given for one", () => {
     const result = closeLetterForms(letter("Dear Fernhollow Freight team,", "Sincerely,"), { jobDescription: "A posting." }, FORMS);
     assert.equal(result.letter.greeting, "Dear Hiring Team,");
@@ -119,7 +131,7 @@ describe("closeLetterForms: the greeting", () => {
 });
 
 describe("getLetterForms", () => {
-  const KEYS = ["CV_LETTER_CLOSINGS", "CV_LETTER_GREETING_OPENINGS", "CV_LETTER_GENERIC_ADDRESSEES", "CV_LETTER_TITLES"];
+  const KEYS = ["CV_LETTER_CLOSINGS", "CV_LETTER_GREETING_OPENINGS", "CV_LETTER_GENERIC_ADDRESSEES", "CV_LETTER_TITLES", "CV_LETTER_MAX_NAME_WORDS"];
   afterEach(() => {
     for (const key of KEYS) delete process.env[key];
   });
@@ -136,7 +148,17 @@ describe("getLetterForms", () => {
     process.env.CV_LETTER_GREETING_OPENINGS = "Hello";
     process.env.CV_LETTER_GENERIC_ADDRESSEES = "Recruiting Team|Team";
     process.env.CV_LETTER_TITLES = "Prof";
-    assert.deepEqual(getLetterForms(), { closings: ["With thanks,", "Regards,"], openings: ["Hello"], addressees: ["Recruiting Team", "Team"], titles: ["Prof"] });
+    assert.deepEqual(getLetterForms(), { closings: ["With thanks,", "Regards,"], openings: ["Hello"], addressees: ["Recruiting Team", "Team"], titles: ["Prof"], maxNameWords: 4 });
+  });
+
+  it("reads the most words a person's name may have, 4 unless set, and refuses a value that is not a whole number in range", () => {
+    assert.equal(getLetterForms().maxNameWords, 4);
+    process.env.CV_LETTER_MAX_NAME_WORDS = "6";
+    assert.equal(getLetterForms().maxNameWords, 6);
+    for (const bad of ["0", "11", "2.5", "many"]) {
+      process.env.CV_LETTER_MAX_NAME_WORDS = bad;
+      assert.throws(() => getLetterForms(), /CV_LETTER_MAX_NAME_WORDS/, bad);
+    }
   });
 
   it("refuses a closing, opening or addressee list that is set but empty, naming the variable", () => {

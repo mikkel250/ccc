@@ -4,7 +4,7 @@
  * they are held to a closed form: anything else is replaced by the default,
  * and a claim about the candidate cannot be printed there.
  */
-import { getEnvString } from "../../../../lib/env";
+import { getEnvBoundedInt, getEnvString } from "../../../../lib/env";
 import { toPrintableText } from "./printable";
 import type { DraftLetter } from "./types";
 
@@ -17,6 +17,8 @@ export interface LetterForms {
   addressees: string[];
   /** Titles that may stand before a name, written without a full stop. May be empty. */
   titles: string[];
+  /** Most words a person's name in a greeting may have, the title not counted. */
+  maxNameWords: number;
 }
 
 const LIST_SEPARATOR = "|";
@@ -24,6 +26,8 @@ const DEFAULT_CLOSINGS = "Sincerely,|Kind regards,|Best regards,|Warm regards,|R
 const DEFAULT_OPENINGS = "Dear|Hello|Hi";
 const DEFAULT_ADDRESSEES = "Hiring Team|Hiring Manager|Team|Recruiting Team|Talent Team";
 const DEFAULT_TITLES = "Mr|Mrs|Ms|Mx|Dr|Prof";
+const DEFAULT_MAX_NAME_WORDS = 4;
+const MAX_NAME_WORDS_LIMIT = 10;
 
 /** One line of text: runs of whitespace become a single space. */
 function tidy(text: string): string {
@@ -48,6 +52,7 @@ export function getLetterForms(): LetterForms {
     openings: entries("CV_LETTER_GREETING_OPENINGS", DEFAULT_OPENINGS, true),
     addressees: entries("CV_LETTER_GENERIC_ADDRESSEES", DEFAULT_ADDRESSEES, true),
     titles: entries("CV_LETTER_TITLES", DEFAULT_TITLES, false),
+    maxNameWords: getEnvBoundedInt("CV_LETTER_MAX_NAME_WORDS", DEFAULT_MAX_NAME_WORDS, 1, MAX_NAME_WORDS_LIMIT),
   };
 }
 
@@ -62,7 +67,6 @@ const sameWords = (a: string, b: string): boolean => tidy(a).toLowerCase() === t
 const GREETING_END = /[,:]$/u;
 /** One word of a person's name: a capital, then letters, marks, apostrophes or hyphens. */
 const NAME_WORD = /^\p{Lu}[\p{L}\p{M}'’-]*$/u;
-const MAX_NAME_WORDS = 4;
 
 /** A letter or digit at the end, or at the start, of a piece of text: what would make a name part of a longer word. */
 const ENDS_IN_WORD = /[\p{L}\p{N}]$/u;
@@ -102,7 +106,7 @@ function isAllowedAddressee(addressee: string, request: LetterRequest, forms: Le
   const words = addressee.split(" ");
   const first = words[0].replace(/\.$/u, "");
   const name = forms.titles.some((title) => sameWords(title, first)) ? words.slice(1) : words;
-  return name.length > 0 && name.length <= MAX_NAME_WORDS && name.every((word) => NAME_WORD.test(word)) && occursIn(request.jobDescription, name.join(" "));
+  return name.length > 0 && name.length <= forms.maxNameWords && name.every((word) => NAME_WORD.test(word)) && occursIn(request.jobDescription, name.join(" "));
 }
 
 function isAllowedGreeting(greeting: string, request: LetterRequest, forms: LetterForms): boolean {
@@ -121,8 +125,9 @@ export type LetterFormField = "greeting" | "closing";
  *   or punctuation, printed as configured; otherwise the first configured one.
  * - Greeting: a configured opening word, then a configured addressee, the
  *   request's company (alone or followed by a configured addressee), or a
- *   person's name that stands in the job description, with an optional
- *   configured title; it may end with a comma or colon. Otherwise the first
+ *   person's name of at most the configured number of words that stands in
+ *   the job description, with an optional configured title; it may end with a
+ *   comma or colon. Otherwise the first
  *   opening and the first addressee.
  */
 export function closeLetterForms(letter: DraftLetter, request: LetterRequest, forms: LetterForms): { letter: DraftLetter; replaced: LetterFormField[] } {

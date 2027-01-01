@@ -173,7 +173,7 @@ const CONFIG: PipelineConfig = {
   craftExample: "birch",
   blockingReviewKinds: ["overclaim", "avoid_list", "mismatch"],
   maxLetterPages: 1,
-  letterForms: { closings: ["Sincerely,", "Regards,"], openings: ["Dear"], addressees: ["Hiring Team", "Team"], titles: [] },
+  letterForms: { closings: ["Sincerely,", "Regards,"], openings: ["Dear"], addressees: ["Hiring Team", "Team"], titles: [], maxNameWords: 4 },
 };
 
 function bulletTexts(draft: Draft): string[] {
