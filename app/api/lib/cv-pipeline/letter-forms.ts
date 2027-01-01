@@ -64,10 +64,26 @@ const GREETING_END = /[,:]$/u;
 const NAME_WORD = /^\p{Lu}[\p{L}\p{M}'’-]*$/u;
 const MAX_NAME_WORDS = 4;
 
-/** True when `name` stands in `text` as whole words, in the same case. */
+/** A letter or digit at the end, or at the start, of a piece of text: what would make a name part of a longer word. */
+const ENDS_IN_WORD = /[\p{L}\p{N}]$/u;
+const STARTS_IN_WORD = /^[\p{L}\p{N}]/u;
+/** UTF-16 units that hold any one character, so a slice this long shows the whole character next to a name. */
+const ONE_CHARACTER = 2;
+
+/**
+ * True when `name` stands in `text` as whole words, in the same case: at some
+ * place where it occurs, neither the character before it nor the one after it
+ * is a letter or a digit. Plain search, so nothing in the name is a pattern.
+ */
 function occursIn(text: string, name: string): boolean {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(text);
+  if (name === "") return false;
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const end = at + name.length;
+    const before = text.slice(Math.max(0, at - ONE_CHARACTER), at);
+    const after = text.slice(end, end + ONE_CHARACTER);
+    if (!ENDS_IN_WORD.test(before) && !STARTS_IN_WORD.test(after)) return true;
+  }
+  return false;
 }
 
 export interface LetterRequest {

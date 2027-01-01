@@ -845,8 +845,7 @@ describe("runCvPipeline: the letter's greeting and closing", () => {
   /** A written draft whose letter opens and closes with these words. */
   const framed = (json: string, greeting: string, closing: string): string => {
     const draft = JSON.parse(json);
-    Object.assign(draft.letter, { greeting, closing });
-    return JSON.stringify(draft);
+    return JSON.stringify({ ...draft, letter: { ...draft.letter, greeting, closing } });
   };
   const CLAIM = "I managed a department";
 

@@ -76,6 +76,37 @@ describe("closeLetterForms: the greeting", () => {
     }
   });
 
+  it("does not take a name that stands in the posting only inside a longer word", () => {
+    const greet = (name: string, jobDescription: string): string =>
+      closeLetterForms(letter(`Dear ${name},`, "Sincerely,"), { jobDescription }, FORMS).letter.greeting;
+    const inside = [
+      "Questions go to Marenka.", // at the start of a longer word
+      "Ask for Tamaren today.", // at the end
+      "The Tamarenka team is hiring.", // in the middle
+      "Desk Maren7 is free.", // a digit counts as part of the word
+      "Seat 7Maren is free.",
+      "Write to Maren\u00e9 Holt.", // so does a letter outside ASCII
+      "Write to \u00c9maren Holt.",
+      "Our maren is a sea view.", // same letters, other case
+    ];
+    for (const jobDescription of inside) assert.equal(greet("Maren", jobDescription), "Dear Hiring Team,", jobDescription);
+
+    const whole = [
+      "Maren",
+      "Maren leads the team.",
+      "Write to Maren",
+      "Write to (Maren), please.",
+      "Write to Maren's team.",
+      "Write to Maren-Holt.",
+      "The Marenka team is hiring. Write to Maren.", // inside a longer word first, on its own later
+      "MarenMaren and Maren", // overlapping near misses before the whole word
+    ];
+    for (const jobDescription of whole) assert.equal(greet("Maren", jobDescription), "Dear Maren,", jobDescription);
+    assert.equal(greet("Maren Holt", "Write to Maren Holt, our lead."), "Dear Maren Holt,");
+    assert.equal(greet("Maren Holt", "Write to Maren Holtz, our lead."), "Dear Hiring Team,");
+    assert.equal(greet("Maren Holt", "Maren. Holt is the town."), "Dear Hiring Team,", "the words must stand together as written");
+  });
+
   it("does not take a company that was not given for one", () => {
     const result = closeLetterForms(letter("Dear Fernhollow Freight team,", "Sincerely,"), { jobDescription: "A posting." }, FORMS);
     assert.equal(result.letter.greeting, "Dear Hiring Team,");
