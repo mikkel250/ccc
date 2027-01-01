@@ -145,6 +145,9 @@ describe("tailor-auth", () => {
   it("ensureSecureStartup exits non-zero in a production subprocess without TAILOR_API_KEY", () => {
     const result = spawnEnsureSecureStartup({ NODE_ENV: "production" });
     const output = `${result.stderr}\n${result.stdout}`;
+    // A probe that printed the message and then hung would be killed at the timeout with no status: that is not an exit.
+    assert.equal(result.error, undefined, output);
+    assert.equal(result.signal, null, output);
     assert.notEqual(result.status, 0, output);
     assert.match(output, /TAILOR_API_KEY/);
     assert.doesNotMatch(output, /secret-key|Bearer/i);
