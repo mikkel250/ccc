@@ -291,6 +291,7 @@ describe("checkDraft: changed metrics", () => {
   catches("number_untraced", "bullet", "Saved an estimated $120K a quarter.", ["e1.b2"]);
   catches("number_untraced", "bullet", "Saved an estimated $120K/mo by retiring a vendor contract.", ["e1.b2"]);
   catches("number_untraced", "bullet", "Saved an estimated $120K in vendor costs every week.", ["e1.b2"]);
+  catches("number_untraced", "bullet", "Estimated monthly savings: $120K.", ["e1.b2"]);
   catches("number_untraced", "bullet", "Monthly savings of an estimated $120K.", ["e1.b2"]);
   catches("number_untraced", "bullet", "Cut monthly spend by an estimated $120K.", ["e1.b2"]);
   passes("bullet", "Saved an estimated $120K by retiring a vendor contract.", ["e1.b2"]);
@@ -524,6 +525,30 @@ describe("checkDraft: where support may come from", () => {
     assert.deepEqual(codes("The 500 depots of eParcel run on Terraform.", "eParcel"), []);
   });
 
+  it("requires the requested tool signs in a headline or letter", () => {
+    for (const [role, other] of [["C++ Engineer", "C# Engineer"], ["C# Developer", "C++ Developer"], ["C Engineer", "C++ Engineer"]]) {
+      const draft = cleanDraft();
+      draft.cv.headline = other;
+      assert.ok(check(draft, { role }).some((i) => i.where === "cv.headline" && i.code === "term_untraced"), other);
+      assert.ok(codesAt("letter", `I am applying for the ${other} role.`, [], { role }).includes("term_untraced"));
+      draft.cv.headline = role;
+      assert.deepEqual(check(draft, { role }), []);
+    }
+  });
+
+  it("does not exempt a number word used as a quantity or a larger amount containing a name", () => {
+    const request = { company: "Nine" };
+    for (const amount of ["nine million", "Nine million", "nine"]) {
+      const text = `I managed ${amount} accounts.`;
+      assert.deepEqual(codesAt("letter", text, [], request), ["missing_fact_ids", "number_untraced"], text);
+      assert.deepEqual(codesAt("reply", text, ["e1.b0"], request), ["number_untraced"], text);
+    }
+    assert.deepEqual(codesAt("letter", "I am applying to Nine.", [], request), []);
+    const draft = cleanDraft();
+    draft.letter!.closing = "Nine million thanks,";
+    assert.ok(check(draft, request).some((i) => i.where === "letter.closing" && i.code === "number_untraced"));
+  });
+
   it("exempts the company and role of the request only where the full name stands", () => {
     const role = "Terraform Engineer";
     assert.deepEqual(codesAt("letter", "I used Terraform.", ["e1.b0"], { role }), ["term_untraced"]);
@@ -685,6 +710,21 @@ describe("checkDraft: absolutes", () => {
   passes("project", "Moved carrier records without interruption.", ["e0.s1.b1"]);
   passes("project", "Moved carrier records with zero service interruptions.", ["e0.s1.b1"]);
   catches("absolute_unsupported", "project", "Moved carrier records with no data loss.", ["e0.s1.b1"]);
+  for (const claim of ["with no outages or data loss", "without any service interruptions and customer complaints", "with zero outages or production incidents", "with no outages, interruptions or data loss"]) {
+    catches("absolute_unsupported", "project", `Moved carrier records ${claim}.`, ["e0.s1.b1"]);
+  }
+  it("traces even the last coordinated noun after multiple modified nouns", () => {
+    const missingLoss = packWithFacts({ "e0.s1.b1": "Moved records with no service interruptions or production incidents." });
+    const text = "Moved carrier records with no service interruptions, production incidents or data loss.";
+    assert.deepEqual(codesAt("project", text, ["e0.s1.b1"], {}, missingLoss), ["absolute_unsupported"]);
+  });
+  it("checks coordinated downtime and loss independently in either order", () => {
+    const loss = packWithFacts({ "e0.s1.b1": "Moved records with no data loss." });
+    const both = packWithFacts({ "e0.s1.b1": "Moved records with no outages or data loss." });
+    const text = "Moved carrier records with no data loss or service interruptions.";
+    assert.deepEqual(codesAt("project", text, ["e0.s1.b1"], {}, loss), ["absolute_unsupported"]);
+    assert.deepEqual(codesAt("project", text, ["e0.s1.b1"], {}, both), []);
+  });
   it("reads no and zero before the same noun as one claim", () => {
     const none = packWithFacts({ "e1.b0": "Ran the booking service with no errors or complaints." });
     assert.deepEqual(codesAt("bullet", "Ran the booking service with zero errors.", ["e1.b0"], {}, none), []);
@@ -764,6 +804,18 @@ describe("checkDraft: banned content in every printable string", () => {
       assert.deepEqual(issues.map((i) => [i.code, i.severity, i.where]), [["client_name", "error", where]]);
     });
   }
+
+  it("blocks an exact dotted-I client in a copied title as well as its squashed forms", () => {
+    const master: unknown = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/cv-pack/master_cv.json"), "utf8"));
+    const { banned } = packFromSources({
+      master, docs: [], guides: { voice: "", story: "" }, examples: [], manifest: { clientNames: ["İzfern Labs"] },
+    });
+    for (const name of ["İzfern Labs", "İzfernLabs", "izfern labs"]) {
+      const changed = packWith((p) => { p.banned = banned; p.roles[1].title += ` for ${name}`; });
+      assert.deepEqual(check(cleanDraft(), {}, {}, changed).map((i) => [i.code, i.severity, i.where]),
+        [["client_name", "error", "cv.e1.title"]], name);
+    }
+  });
 
   it("flags a banned claim in a pack field as an error and a banned phrase as a warning", () => {
     const claim = packWith((p) => { p.certifications[0].text = "Acting Head of Engineering certificate"; });
@@ -921,6 +973,15 @@ describe("checkDraft: ids and placeholders in printed text", () => {
     assert.deepEqual(at("letter.greeting", (d) => { d.letter!.greeting = "Dear [team],"; }), ["structure"]);
     const odd = packWith((p) => { p.roles[1].title = "Software Engineer, Bramblewick Health [check]"; });
     assert.deepEqual(at("cv.e1.title", () => {}, odd), ["structure"]);
+  });
+
+  it("finds known ids at punctuation boundaries in copied titles, not prefixes of longer tokens", () => {
+    for (const range of ["e1.b0–e1.b2", "e1.b0-e9.b9", "e9.b9-E1.B2", "e1.b0.e1.b2"]) {
+      const odd = packWith((p) => { p.roles[1].title = `Engineer, ${range}`; });
+      assert.deepEqual(at("cv.e1.title", () => {}, odd), ["structure"], range);
+    }
+    const plain = packWith((p) => { p.roles[1].title = "Engineer, xe1.b0 e1.b00 e1.b2x"; });
+    assert.deepEqual(at("cv.e1.title", () => {}, plain), []);
   });
 
   it("refuses a fact id of the pack in any field", () => {

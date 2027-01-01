@@ -16,8 +16,8 @@
  * matched on its letters and digits as whole words in any case
  * (`skeletonPattern`). A quoted single word also bans its plain inflections
  * (-s, -es, -ed, -ing, -ly). Exceptions, so a line can also recommend wording:
- * - The sentence starts with Say, Use, Write, Prefer or Call it. A quote that
- *   sentence warns against (`Say "x", not "y"`) is still banned.
+ * - The sentence or semicolon-delimited clause starts with Say, Use, Write,
+ *   Prefer or Call it. Warnings (`Say "x", not "y"`) still ban the quote.
  * - The quote is followed by "is/are (always/also) safe, fine, ok, okay,
  *   correct, accurate or acceptable".
  * - The manifest lists the phrase under `notBanned` (whole phrase, any case).
@@ -43,7 +43,7 @@ import type { BannedRule, Fact, FactScope, Pack, PackExample, PackRole, PackSubr
 const DEFAULT_AVOID_HEADING_PATTERN =
   "(?:don't|do not|never)\\s+(?:say|copy|claim|use|mention)|claims?\\s+to\\s+avoid|(?:things|words|phrases|what)\\s+to\\s+avoid|^avoid\\b";
 /** A line that is itself an instruction, wherever it stands. */
-const AVOID_LINE = /^(?:don't|do not|never)\s+(?:say|copy|claim|mention)\b/i;
+const AVOID_LINE = /(?:^|;\s*)(?:don't|do not|never)\s+(?:say|copy|claim|mention)\b/i;
 /** Longest text treated as an unmarked heading such as `**Claims to avoid**`. */
 const MAX_UNMARKED_HEADING_WORDS = 8;
 const DEFAULT_MIN_SQUASHED_NAME_CHARS = 6;
@@ -349,7 +349,8 @@ function readDocLines(markdown: string, avoidHeading: RegExp): DocLine[] {
       return;
     }
     if (boldOnly && avoidLevel === unmarkedLevel) avoidLevel = undefined;
-    result.push({ number, text, section: section(), avoid: avoidLevel !== undefined || AVOID_LINE.test(plain) });
+    const avoid = avoidLevel !== undefined || AVOID_LINE.test(plain.replace(/"[^"]*"/g, '""'));
+    result.push({ number, text, section: section(), avoid });
   });
   return result;
 }
@@ -375,7 +376,7 @@ function clientNamePattern(name: string): string {
 /** A sentence that gives the wording to use. `Use of "x"` and `Say nothing about "x"` do not. */
 const RECOMMENDS = /^["'*_\s-]*(?:say|use|write|prefer|call it)\b(?!\s+(?:of|no|nothing|neither|never)\b)/i;
 /** Inside such a sentence, the wording it warns against: `Say "x", not "y"`. */
-const WARNS_BEFORE_QUOTE = /\b(?:not|never|avoid|instead of|rather than|than|over)\s+$/i;
+const WARNS_BEFORE_QUOTE = /\b(?:(?:not|don't|never)(?:\s+(?:say|copy|claim|use|mention|write))?|avoid|instead of|rather than|than|over)\s+$/i;
 const PREFERS_TO = /^\W*prefer\b.*\bto\s+$/i;
 const LISTED_WITH_PREVIOUS = /^[\s,]*(?:or|and|nor)?\s*$/i;
 const CALLED_SAFE = /^\s*(?:is|are)\s+(?:(?:always|also)\s+)?(?:safe|fine|ok|okay|correct|accurate|acceptable)\b/i;
@@ -393,9 +394,10 @@ function quotesToBan(line: string): string[] {
   return quotes
     .filter(({ start, end }, i) => {
       const sentence = sentences.findLast((span) => span.start <= start)?.start ?? 0;
+      const clause = Math.max(sentence, masked.lastIndexOf(";", start) + 1);
       const previous = quotes[i - 1];
-      const listed = previous !== undefined && previous.start >= sentence && LISTED_WITH_PREVIOUS.test(text.slice(previous.end, start));
-      const lead = text.slice(sentence, start);
+      const listed = previous !== undefined && previous.start >= clause && LISTED_WITH_PREVIOUS.test(text.slice(previous.end, start));
+      const lead = text.slice(clause, start);
       warned = (listed && warned) || WARNS_BEFORE_QUOTE.test(lead) || PREFERS_TO.test(lead);
       return !CALLED_SAFE.test(text.slice(end)) && (warned || !RECOMMENDS.test(lead));
     })

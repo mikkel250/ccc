@@ -158,14 +158,16 @@ export function skeletonPattern(phrase: string, keepSigns = false): string {
   return `${WORD_START}${words.join(`${SEPARATOR}+`)}${WORD_END}`;
 }
 
-/** The letters and digits of a name, lower-cased and run together: `Acme Labs` gives `acmelabs`. */
+/** The normalised letters and digits of a name run together, preserving their original case. */
 export function squashedName(name: string): string {
-  return normaliseText(name).toLowerCase().replace(new RegExp(SEPARATOR, "gu"), "");
+  return normaliseText(name).replace(new RegExp(SEPARATOR, "gu"), "");
 }
 
 /** Pattern source for a name whatever separates its letters, or nothing: `AcmeLabs`, `ac-me labs`. Whole words only. */
 export function squashedPattern(name: string): string {
-  return `${WORD_START}${[...squashedName(name)].join(`${SEPARATOR}*`)}${WORD_END}`;
+  // /iu does not fold dotted capital I to i. Keep both the exact and the lower-case spelling.
+  const letters = [...squashedName(name)].map((letter) => letter === "İ" ? "[İi]" : letter);
+  return `${WORD_START}${letters.join(`${SEPARATOR}*`)}${WORD_END}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +216,7 @@ export interface NumberSignal {
   period?: string;
   /** End of the words that give the period, when they follow the number. */
   periodEnd?: number;
-  /** Periods named a few words before an amount that has none of its own (`Annual saving: $120K`). Good as a source, never a claim. */
+  /** Periods named a few words before an amount that has none of its own (`Annual targets included savings of $120K`). Good as a source, never a claim. */
   nearPeriods: string[];
 }
 
@@ -331,9 +333,9 @@ const PERIOD_AFTER = new RegExp(
     `(?!\\s+(?:later|ago|earlier|early)\\b)|[\\s-]+(?<word>${PERIOD_WORD_LIST})\\b)`,
   "iuy"
 );
-/** `monthly savings of about $120K`; before an amount of money also `cut monthly spend by $120K`. */
+/** `monthly savings: $120K`, `monthly savings of about $120K`; before an amount of money also `cut monthly spend by $120K`. */
 const PERIOD_BEFORE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(${PERIOD_WORD_LIST})\\s+(?:\\p{L}+\\s+){1,2}(of|by)\\s+(?:[\\p{L}.]+\\s+){0,3}~?$`, "iu"
+  `(?<![\\p{L}\\p{N}])(${PERIOD_WORD_LIST})(?:(?:\\s+\\p{L}+){1,2}\\s+(of|by)\\s+|(?:\\s+\\p{L}+){0,2}\\s*:\\s*)(?:[\\p{L}.]+\\s+){0,3}~?$`, "iu"
 );
 const PERIOD_NEAR = new RegExp(`(?<![\\p{L}\\p{N}])(?:${PERIOD_WORD_LIST})(?![\\p{L}\\p{N}])`, "giu");
 /** Characters before an amount searched for its period. */
@@ -459,7 +461,7 @@ function signal(text: string, start: number, end: number, unitEnd: number, readi
   const after = hasPeriod ? periodAfter(text, unitEnd, counted.end) : undefined;
   const before = text.slice(Math.max(0, start - PERIOD_LOOK_BACK_CHARS), start).split(/[.!?;](?=\s)|\n/).pop() ?? "";
   const lead = hasPeriod && !after ? PERIOD_BEFORE.exec(before) : null;
-  const leads = lead !== null && (lead[2].toLowerCase() === "of" || MONEY_UNITS.has(reading.unit));
+  const leads = lead !== null && (lead[2]?.toLowerCase() !== "by" || MONEY_UNITS.has(reading.unit));
   const hyphenated = text[unitEnd] === "-";
   return {
     raw: text.slice(start, end).trim(),

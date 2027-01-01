@@ -208,6 +208,17 @@ describe("packFromSources", () => {
       for (const word of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]) assert.equal(banned(`plain ${word}`), false, word);
     });
 
+    it("ends a recommendation at a semicolon and keeps explicit prohibitions", () => {
+      const banned = quotes([
+        '- Use "pilot"; do not say "fully deployed".',
+        '- Use "prototype"; never claim "full rollout".',
+        '- Say "limited trial", but do not claim "complete launch".',
+        '- Avoid "finished"; use "in progress".',
+      ]);
+      for (const text of ["fully deployed", "full rollout", "complete launch", "finished"]) assert.ok(banned(text), text);
+      for (const text of ["pilot", "prototype", "limited trial", "in progress"]) assert.equal(banned(text), false, text);
+    });
+
     it("still bans a quote the sentence does not recommend", () => {
       const banned = quotes([
         '- Do not use "odd alpha". "odd beta" is not safe. "odd gamma" is never fine.',
@@ -283,6 +294,14 @@ describe("packFromSources", () => {
 
   it("rejects a fact file tied to a project that was superseded away", () => {
     assert.throws(() => packFromSources(manifestFor({ scope: "project:e0.s0", supersedes: ["e0.s0"] })), ServiceError);
+  });
+
+  it("keeps a standalone semicolon-separated prohibition out of citable facts", () => {
+    const text = 'Use "trial"; never claim "full deployment".';
+    const pack = packFromSources(sources({ docs: [doc(text)] }));
+    assert.deepEqual(pack.guides.avoid, [text]);
+    assert.ok(pack.banned.some((rule) => new RegExp(rule.pattern, "iu").test("full deployment")));
+    assert.ok(!Object.values(pack.facts).some((fact) => fact.text === text));
   });
 
   it("does not turn a stray 'never say' line or an unmarked avoid heading into facts", () => {

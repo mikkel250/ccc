@@ -58,6 +58,7 @@ import {
   compilePattern,
   countsSameNoun,
   disallowedCharacters,
+  escapeRegExp,
   extractJobTerms,
   extractNumbers,
   extractTerms,
@@ -392,9 +393,10 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   /** Where a whole name stands in a normalised text, as words, in any case. */
   function nameSpans(text: string, names: string[]): Span[] {
     return names.flatMap((name) =>
-      [...text.matchAll(compilePattern(skeletonPattern(name), "g"))].map((match) => ({
-        start: match.index!, end: match.index! + match[0].length,
-      }))
+      [...text.matchAll(compilePattern(`${skeletonPattern(name, true)}(?![+#])`, "g"))]
+        // Separators may vary, but an unsigned C must not absorb C++ or C#.
+        .filter((match) => match[0].replace(/[^+#]/g, "") === name.replace(/[^+#]/g, ""))
+        .map((match) => ({ start: match.index!, end: match.index! + match[0].length }))
     );
   }
   /** The text with those names written as ordinary letters, so nothing in them is read as a term. Keeps every position. */
@@ -473,18 +475,26 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return number.period === undefined ? number.raw : `${number.raw} per ${number.period}`;
   };
   const isInside = (number: NumberSignal, spans: Span[]) =>
-    spans.some((span) => number.start < span.end && number.end > span.start);
+    spans.some((span) => number.start >= span.start && number.end <= span.end);
+
+  /** A full name can contain a number, but `Nine` does not excuse `nine` or `Nine million`. */
+  function numberInName(text: string, number: NumberSignal, names: Span[]): boolean {
+    return names.some(({ start, end }) =>
+      number.start >= start && (number.periodEnd ?? number.unitEnd) <= end &&
+      /[\p{Lu}\p{N}]/u.test(text.slice(start, end))
+    );
+  }
 
   function checkNumbers(place: Place, text: string, facts: Fact[], settled: Span[], outsideAllowed: OutsideAllowed): void {
     const numbers = extractNumbers(text);
     // `zero downtime` is already checked as an absolute; a number in the company's name belongs to the name.
-    const skip = [...settled, ...nameSpans(text, place.requestNames)];
+    const names = nameSpans(text, place.requestNames);
     const factsCountOrdinals = facts.some((fact) =>
       signalsOf(fact).numbers.some((n) => n.readings[0].unit === "ordinal" && !n.wordOrdinal)
     );
     numbers.forEach((number, index) => {
       if (number.wordOrdinal && !factsCountOrdinals) return;
-      if (isInside(number, skip)) return;
+      if (isInside(number, settled) || numberInName(text, number, names)) return;
       const has = (fact: Fact) => signalsOf(fact).numbers.some((n) => numbersMatch(number, n));
       const sources = facts.filter(has);
       if (sources.length === 0) {
@@ -699,7 +709,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     const outside = supportFrom([...own, ...outsideTexts]);
     const names = nameSpans(text, place.requestNames);
     const restated = (number: NumberSignal) =>
-      isInside(number, names) || outsideAllowed(number.start) && outsideNumbers.some((n) => numbersMatch(number, n));
+      numberInName(text, number, names) || outsideAllowed(number.start) && outsideNumbers.some((n) => numbersMatch(number, n));
     return (
       extractNumbers(text).some((number) => !number.wordOrdinal && !restated(number)) ||
       untracedTerms(withoutNames(text, place.requestNames), supportFrom(own), {}, outsideAllowed, outside).length > 0
@@ -836,8 +846,9 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     if (ownValues.some((value) => plainForm(value) === plainForm(text))) return;
     const scanned = withoutNames(text, names);
     const flagged = checkAbsolutes(where, scanned, []);
-    for (const number of extractNumbers(scanned)) {
-      if (number.wordOrdinal || isInside(number, flagged)) continue;
+    const spans = nameSpans(text, names);
+    for (const number of extractNumbers(text)) {
+      if (number.wordOrdinal || isInside(number, flagged) || numberInName(text, number, spans)) continue;
       report(
         number.isYear ? "year_untraced" : "number_untraced",
         where,
@@ -945,12 +956,15 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
   // --- Rules for every string that can be printed ------------------------------
 
-  const factIds = new Set(Object.keys(pack.facts).map((id) => id.toLowerCase()));
+  // Dots and hyphens can be part of an id (including a document slug) or separate two ids.
+  const factIds = Object.keys(pack.facts).map(escapeRegExp);
+  const printedId = factIds.length === 0 ? undefined :
+    compilePattern(`(?<![\\p{L}\\p{N}])(?:${factIds.join("|")})(?![\\p{L}\\p{N}])`);
   /** A fact id or a bracketed placeholder left in the text, as it is written there. */
   function leftover(text: string): string | undefined {
     const bracket = /[[\]{}]/.exec(text)?.[0];
     if (bracket !== undefined) return bracket;
-    return [...text.matchAll(/[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/gu)].map((m) => m[0]).find((token) => factIds.has(token.toLowerCase()));
+    return printedId?.exec(text)?.[0];
   }
 
   function checkPrintable(): void {
