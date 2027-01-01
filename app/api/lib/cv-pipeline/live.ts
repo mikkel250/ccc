@@ -109,6 +109,8 @@ export function createStepChat(chatFn: ChatFn = chat): StepChat {
       source: options.source,
       // A provider's error text can echo the prompt, which holds the private pack.
       redactFailureText: true,
+      // A second block of text can take the first one back: the strict parsers must see the whole answer.
+      allTextBlocks: true,
       ...(options.effort ? { reasoningEffort: options.effort } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     });

@@ -99,6 +99,16 @@ export interface ChatOptions {
    * Default: the provider's message is logged.
    */
   redactFailureText?: boolean;
+  /**
+   * For callers whose parser must see the whole answer. When true, `content`
+   * is every block of text the provider returned, joined in order with
+   * nothing between: every Anthropic text block, the text parts of every
+   * Google candidate, and for the OpenAI-style providers every choice, whose
+   * content may be a string or a list of text parts. A model's thinking is
+   * not an answer and is left out. Default: the first block or choice only,
+   * so a second block that takes the first one back is never seen.
+   */
+  allTextBlocks?: boolean;
   /** Test-only: inject OpenAI client */
   openaiClient?: OpenAI;
   /** Test-only: inject OpenRouter client */
@@ -243,6 +253,8 @@ async function callOpenAICompatible(options: {
   maxTokens: number;
   extraCreateParams?: Record<string, unknown>;
   signal?: AbortSignal;
+  /** See `ChatOptions.allTextBlocks`. */
+  allTextBlocks?: boolean;
 }): Promise<ChatResponse> {
   const {
     client,
@@ -254,6 +266,7 @@ async function callOpenAICompatible(options: {
     maxTokens,
     extraCreateParams,
     signal,
+    allTextBlocks = false,
   } = options;
   const formattedMessages = formatMessages(messages);
   const fullMessages: ChatMessage[] = [
@@ -276,7 +289,7 @@ async function callOpenAICompatible(options: {
   // `choices` — e.g. flex/model errors embedded as `{ error: ... }`. Guard so
   // we throw a clear provider error instead of TypeError on `choices[0]`.
   const choice = openAICompatibleChoice(response);
-  const content = choice?.message?.content;
+  const content = allTextBlocks ? openAICompatibleAllText(response) : choice?.message?.content;
   if (
     !choice?.message ||
     typeof content !== "string" ||
@@ -343,6 +356,26 @@ function openAICompatibleChoice(
   };
 }
 
+/**
+ * The text of every choice in the answer, in order, joined with nothing
+ * between. A choice's content is a string or a list of parts; of a list, the
+ * `text` of each part that has one (a refusal part has none).
+ */
+function openAICompatibleAllText(response: unknown): string {
+  if (!isPlainObject(response) || !Array.isArray(response.choices)) return "";
+  return response.choices
+    .map((choice: unknown): string => {
+      const message: unknown = isPlainObject(choice) ? choice.message : undefined;
+      const content: unknown = isPlainObject(message) ? message.content : undefined;
+      if (typeof content === "string") return content;
+      if (!Array.isArray(content)) return "";
+      return content
+        .map((part: unknown): string => (isPlainObject(part) && typeof part.text === "string" ? part.text : ""))
+        .join("");
+    })
+    .join("");
+}
+
 function openAICompatibleUsage(
   response: unknown
 ):
@@ -394,6 +427,7 @@ async function callOpenAI(
     temperature,
     maxTokens,
     signal: options.signal,
+    allTextBlocks: options.allTextBlocks === true,
   });
 }
 
@@ -492,6 +526,7 @@ export async function callOpenRouter(
     extraCreateParams:
       Object.keys(extraCreateParams).length > 0 ? extraCreateParams : undefined,
     signal: options.signal,
+    allTextBlocks: options.allTextBlocks === true,
   });
 }
 
@@ -525,6 +560,7 @@ export async function callDeepSeek(
     maxTokens,
     extraCreateParams: buildDeepSeekThinkingParams(reasoningEffort),
     signal: options.signal,
+    allTextBlocks: options.allTextBlocks === true,
   });
 }
 
@@ -657,10 +693,12 @@ export async function callAnthropic(
     options.signal ? { signal: options.signal } : undefined,
   );
 
-  const textContent = response.content.find(block => block.type === 'text');
-  if (!textContent || textContent.type !== 'text') {
+  const textBlocks = response.content.flatMap((block) => (block.type === 'text' ? [block.text] : []));
+  if (textBlocks.length === 0) {
     throw new Error('No text response from Claude!');
   }
+  // By default the first text block; with `allTextBlocks`, all of them in order.
+  const content = options.allTextBlocks === true ? textBlocks.join('') : textBlocks[0];
 
   // input_tokens excludes cache reads and writes; promptTokens counts them all.
   const { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens } =
@@ -669,7 +707,7 @@ export async function callAnthropic(
     input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
 
   return {
-    content: textContent.text,
+    content,
     usage: {
       promptTokens,
       completionTokens: output_tokens,
@@ -810,7 +848,7 @@ async function callGoogle(
     },
   });
 
-  const content = response.text;
+  const content = options.allTextBlocks === true ? googleAllText(response) : response.text;
   if (!content) {
     console.log('Google empty content response:', describeGoogleEmptyContentResponse(response, options.redactFailureText === true));
     throw new Error('No text content in response from Google');
@@ -828,6 +866,28 @@ async function callGoogle(
     model: model,
     finishReason: googleFinishReason(response),
   };
+}
+
+/**
+ * The text parts of every candidate, in order, joined with nothing between.
+ * The SDK's `text` reads the first candidate only. A part marked `thought` is
+ * the model's thinking, not its answer, and is left out, as the SDK does.
+ */
+function googleAllText(response: unknown): string {
+  const field = (from: unknown, name: string): unknown =>
+    from !== null && typeof from === 'object' ? Reflect.get(from, name) : undefined;
+  const candidates: unknown = field(response, 'candidates');
+  if (!Array.isArray(candidates)) return '';
+  return candidates
+    .flatMap((candidate: unknown): unknown[] => {
+      const parts: unknown = field(field(candidate, 'content'), 'parts');
+      return Array.isArray(parts) ? parts : [];
+    })
+    .map((part: unknown): string => {
+      const text: unknown = field(part, 'text');
+      return typeof text === 'string' && field(part, 'thought') !== true ? text : '';
+    })
+    .join('');
 }
 
 /**

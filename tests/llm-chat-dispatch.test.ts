@@ -6,6 +6,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { GoogleGenAI } from "@google/genai";
 import {
   chat,
+  type ChatOptions,
   callOpenRouter,
   describeChatFailure,
   detectProvider,
@@ -15,6 +16,7 @@ import {
 import { langfuseTracer } from "../app/api/lib/tracers/langfuse";
 import { langsmithTracer } from "../app/api/lib/tracers/langsmith";
 import type { TracePayload } from "../app/api/lib/tracers/tracer";
+import { parseVerify } from "../app/api/lib/cv-pipeline/parse";
 
 function mockOpenAiChatResponse(content: string, model: string) {
   return {
@@ -1237,5 +1239,178 @@ describe("isLlmServiceError", () => {
 
   it("no longer matches removed All providers failed message", () => {
     assert.equal(isLlmServiceError("All LLM providers failed"), false);
+  });
+});
+
+describe("chat — allTextBlocks", () => {
+  const KEYS = ["OPENAI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"] as const;
+  const saved = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    for (const key of KEYS) {
+      saved.set(key, process.env[key]);
+      process.env[key] = "test-key";
+    }
+  });
+
+  afterEach(() => {
+    for (const key of KEYS) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  /** A verifier's whole verdict, then a second block that takes it back. */
+  const FIRST = '{"lines":[{"where":"cv.summary","supported":true}]}';
+  const SECOND = '{"lines":[{"where":"cv.summary","supported":false,"quote":"led","reason":"The fact says he helped."}]}';
+  const ASK: [{ role: "user"; content: string }[], string] = [[{ role: "user", content: "Hi" }], "System"];
+
+  async function quietly<T>(run: () => Promise<T>): Promise<T> {
+    const original = { log: console.log, warn: console.warn, error: console.error };
+    console.log = console.warn = console.error = () => {};
+    try {
+      return await run();
+    } finally {
+      Object.assign(console, original);
+    }
+  }
+
+  /** Each provider answering with more than one block of text; `first` is what a caller got before. */
+  const providers: { name: string; options: ChatOptions; first: string | null }[] = [
+    {
+      name: "Anthropic, two text blocks",
+      first: FIRST,
+      options: {
+        model: "anthropic/claude-haiku-4-5-20251001",
+        anthropicClient: {
+          messages: {
+            create: async () => ({
+              model: "claude-haiku-4-5-20251001",
+              content: [{ type: "text", text: FIRST }, { type: "text", text: SECOND }],
+              usage: { input_tokens: 1, output_tokens: 1 },
+              stop_reason: "end_turn",
+            }),
+          },
+        } as unknown as Anthropic,
+      },
+    },
+    {
+      name: "Anthropic, a thinking block between the two",
+      first: FIRST,
+      options: {
+        model: "anthropic/claude-haiku-4-5-20251001",
+        anthropicClient: {
+          messages: {
+            create: async () => ({
+              model: "claude-haiku-4-5-20251001",
+              content: [{ type: "text", text: FIRST }, { type: "thinking", thinking: "NOT-AN-ANSWER" }, { type: "text", text: SECOND }],
+              usage: { input_tokens: 1, output_tokens: 1 },
+              stop_reason: "end_turn",
+            }),
+          },
+        } as unknown as Anthropic,
+      },
+    },
+    {
+      name: "Google, a second candidate",
+      first: FIRST,
+      options: {
+        model: "google/gemini-2.5-flash",
+        googleClient: {
+          models: {
+            generateContent: async () => ({
+              // What the SDK's `text` gives: the first candidate only.
+              text: FIRST,
+              candidates: [
+                { index: 0, finishReason: "STOP", content: { parts: [{ text: "NOT-AN-ANSWER", thought: true }, { text: FIRST }] } },
+                { index: 1, finishReason: "STOP", content: { parts: [{ text: SECOND }] } },
+              ],
+            }),
+          },
+        } as unknown as GoogleGenAI,
+      },
+    },
+    {
+      name: "OpenRouter, a second choice",
+      first: FIRST,
+      options: {
+        model: "openrouter/openai/gpt-4o",
+        openRouterClient: {
+          chat: { completions: { create: async () => ({ model: "m", choices: [{ message: { content: FIRST }, finish_reason: "stop" }, { message: { content: SECOND }, finish_reason: "stop" }] }) } },
+        } as unknown as OpenAI,
+      },
+    },
+    {
+      name: "OpenAI, content as a list of parts",
+      first: null,
+      options: {
+        model: "openai/gpt-4o",
+        openaiClient: {
+          chat: {
+            completions: {
+              create: async () => ({ model: "m", choices: [{ message: { content: [{ type: "text", text: FIRST }, { type: "refusal", refusal: "NOT-AN-ANSWER" }, { type: "text", text: SECOND }] }, finish_reason: "stop" }] }),
+            },
+          },
+        } as unknown as OpenAI,
+      },
+    },
+    {
+      name: "DeepSeek, a list of parts in a second choice",
+      first: FIRST,
+      options: {
+        model: "deepseek/deepseek-v4-pro",
+        deepseekClient: {
+          chat: {
+            completions: {
+              create: async () => ({ model: "m", choices: [{ message: { content: FIRST }, finish_reason: "stop" }, { message: { content: [{ type: "text", text: SECOND }] }, finish_reason: "stop" }] }),
+            },
+          },
+        } as unknown as OpenAI,
+      },
+    },
+  ];
+
+  for (const { name, options, first } of providers) {
+    it(`gives every block of text the model returned, in order: ${name}`, async () => {
+      const response = await quietly(() => chat(...ASK, { ...options, allTextBlocks: true }));
+      assert.equal(response.content, FIRST + SECOND);
+      // Read on its own the first block is a clean verdict; the whole answer is not one the strict parser takes.
+      assert.ok(parseVerify(FIRST, ["cv.summary"]).ok);
+      assert.ok(!parseVerify(response.content, ["cv.summary"]).ok);
+    });
+
+    it(`keeps today's answer for a caller that does not set it: ${name}`, async () => {
+      if (first === null) {
+        await assert.rejects(quietly(() => chat(...ASK, options)), /No response from OpenAI/);
+        return;
+      }
+      assert.equal((await quietly(() => chat(...ASK, options))).content, first);
+    });
+  }
+
+  it("gives a one-block answer unchanged, and still fails when no block holds text", async () => {
+    const one = providers[3].options;
+    const single: ChatOptions = {
+      ...one,
+      openRouterClient: { chat: { completions: { create: async () => ({ model: "m", choices: [{ message: { content: FIRST }, finish_reason: "stop" }] }) } } } as unknown as OpenAI,
+    };
+    assert.equal((await quietly(() => chat(...ASK, { ...single, allTextBlocks: true }))).content, FIRST);
+    const empties: ChatOptions[] = [
+      { ...one, openRouterClient: { chat: { completions: { create: async () => ({ model: "m", choices: [{ message: { content: [] }, finish_reason: "stop" }] }) } } } as unknown as OpenAI },
+      { ...one, openRouterClient: { chat: { completions: { create: async () => ({ model: "m", choices: [{ message: { content: [{ type: "refusal", refusal: "no" }] } }] }) } } } as unknown as OpenAI },
+      { ...one, openRouterClient: { chat: { completions: { create: async () => ({ model: "m", choices: [] }) } } } as unknown as OpenAI },
+      {
+        model: "anthropic/claude-haiku-4-5-20251001",
+        anthropicClient: { messages: { create: async () => ({ content: [{ type: "thinking", thinking: "x" }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: "end_turn" }) } } as unknown as Anthropic,
+      },
+      {
+        model: "google/gemini-2.5-flash",
+        googleClient: { models: { generateContent: async () => ({ text: undefined, candidates: [{ content: { parts: [{ text: "x", thought: true }] } }] }) } } as unknown as GoogleGenAI,
+      },
+    ];
+    for (const [position, options] of empties.entries()) {
+      await assert.rejects(quietly(() => chat(...ASK, { ...options, allTextBlocks: true })), Error, `empty answer ${position}`);
+    }
   });
 });

@@ -142,6 +142,26 @@ describe("claude output", () => {
   }
 });
 
+describe("claude output: more than one result", () => {
+  const parse = (stdout: string): CliOutcome => CLI_TOOLS.claude.parse(stdout);
+  const result = (text: unknown): string => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text });
+
+  // The reply is the one `result` string of the one object the CLI prints. Anything that could
+  // carry a second answer is not a reply at all, so a caller never gets only the first of two.
+  const several: [string, string][] = [
+    ["two result objects on two lines", `${result("FIRST")}\n${result("SECOND")}`],
+    ["two result objects end to end", `${result("FIRST")}${result("SECOND")}`],
+    ["a list of result objects", `[${result("FIRST")},${result("SECOND")}]`],
+    ["a result that is a list of text blocks", result([{ type: "text", text: "FIRST" }, { type: "text", text: "SECOND" }])],
+    ["text after the result object", `${result("FIRST")}\nSECOND`],
+  ];
+  for (const [name, stdout] of several) {
+    it(`gives no reply for ${name}`, () => {
+      assert.notEqual(parse(stdout).status, "success");
+    });
+  }
+});
+
 describe("claude login status", () => {
   const { login } = CLI_TOOLS.claude;
   const status = (fields: Json, exitCode: number | null = 0) =>
