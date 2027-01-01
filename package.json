@@ -34,7 +34,7 @@
     "@langfuse/otel": "^5.3.0",
     "@langfuse/tracing": "^5.3.0",
     "@opentelemetry/sdk-node": "^0.223.3",
-    "@types/node": "^22.15.0",
+    "@types/node": "^26.6.12",
     "@upstash/ratelimit": "^2.2.4",
     "@upstash/redis": "^1.38.0",
     "ajv": "^8.20.0",
