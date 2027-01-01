@@ -7,6 +7,7 @@ import { checkDraft, printableStrings, skillsFromFacts, type CheckContext } from
 import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { loadPack, packFromSources } from "../../app/api/lib/cv-pipeline/pack";
+import { getParseLimits } from "../../app/api/lib/cv-pipeline/parse";
 import type { Draft, DraftLine, Issue, IssueCode, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
 import { cleanFixtureDraft, fixturePlan, FIXTURE_JOB } from "../helpers/cv-fixture-draft";
 
@@ -1244,6 +1245,57 @@ describe("checkDraft: ids and structure", () => {
 
 // Facts are fixed, wording is free: honest rewordings of the fixture facts (combined, shortened,
 // reordered, number spellings swapped, job terms for skills the person has) must raise nothing.
+describe("checkDraft: work on the largest draft the parser lets through", () => {
+  /** Runs `run` and counts how many times a `some` callback was called inside it, whatever list it was on. */
+  function countSomeCalls<T>(run: () => T): { result: T; calls: number } {
+    const original = Array.prototype.some;
+    let calls = 0;
+    Array.prototype.some = function some(this: unknown[], test: (value: unknown, index: number, list: unknown[]) => unknown, thisArg?: unknown): boolean {
+      return original.call(this, (value: unknown, index: number, list: unknown[]) => {
+        calls += 1;
+        return test.call(thisArg, value, index, list);
+      });
+    };
+    try {
+      return { result: run(), calls };
+    } finally {
+      Array.prototype.some = original;
+    }
+  }
+
+  /** The clean draft with one role's bullets replaced by `lines` bullets that each cite the same `perLine` made-up facts. */
+  function madeUpCitations(lines: number, perLine: number): Draft {
+    const draft = cleanDraft();
+    const factIds = Array.from({ length: perLine }, (_, i) => `x${i}`);
+    draft.cv.roles[1].bullets = Array.from({ length: lines }, () => ({ text: "Kept the service running.", factIds }));
+    return draft;
+  }
+
+  it("reports one issue per made-up citation, so the citation limit bounds the issues", () => {
+    const { maxDraftCitations, maxCitationsPerLine } = getParseLimits();
+    const lines = Math.floor(maxDraftCitations / maxCitationsPerLine);
+    const unknown = check(madeUpCitations(lines, maxCitationsPerLine)).filter((issue) => issue.code === "unknown_fact_id");
+    assert.equal(unknown.length, lines * maxCitationsPerLine);
+    assert.ok(unknown.length <= maxDraftCitations);
+  });
+
+  it("does not compare each new issue with every issue before it: twice the citations is about twice the comparisons", () => {
+    const small = countSomeCalls(() => check(madeUpCitations(20, 40))).calls;
+    const large = countSomeCalls(() => check(madeUpCitations(40, 40))).calls;
+    // Comparing every issue with the ones before it would make this four times, and 320,000 calls more.
+    assert.ok(large < small * 2.5, `${small} calls for 800 citations, ${large} for 1,600`);
+  });
+
+  it("still reports a repeated issue once", () => {
+    const issues = check(madeUpCitations(1, 3));
+    const keys = issues.map((issue) => JSON.stringify([issue.code, issue.where, issue.message]));
+    assert.equal(new Set(keys).size, keys.length);
+    const draft = cleanDraft();
+    draft.cv.roles[1].bullets![0] = { text: "Kept the service running.", factIds: ["x0", "x0", "x0"] };
+    assert.equal(check(draft).filter((issue) => issue.code === "unknown_fact_id").length, 1);
+  });
+});
+
 describe("checkDraft: honest rewordings are not flagged", () => {
   const found = (draft: Draft) => check(draft).map((issue) => `${issue.code} at ${issue.where}: ${issue.message}`);
   const rewordings: [LineName, string, string[]][] = [

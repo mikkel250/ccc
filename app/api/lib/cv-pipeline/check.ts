@@ -333,10 +333,13 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const { config } = ctx;
   const { limits } = config;
   const issues: Issue[] = [];
+  /** One key per (code, where, message): a draft can raise thousands of issues, and a repeat is found without reading the earlier ones. */
+  const reported = new Set<string>();
   const report = (code: IssueCode, where: string, message: string, severity: IssueSeverity = "error") => {
-    if (!issues.some((i) => i.code === code && i.where === where && i.message === message)) {
-      issues.push({ code, severity, where, message });
-    }
+    const key = JSON.stringify([code, where, message]);
+    if (reported.has(key)) return;
+    reported.add(key);
+    issues.push({ code, severity, where, message });
   };
 
   // --- Limits: a text too long for the configured patterns is reported, never cut short ---

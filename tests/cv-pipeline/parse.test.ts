@@ -171,15 +171,31 @@ describe("parsePlan", () => {
 });
 
 describe("answer bounds", () => {
-  const LIMITS: ParseLimits = { maxAnswerChars: 4000, maxListItems: 20, maxFieldChars: 60, maxCitationsPerLine: 2 };
+  const LIMITS: ParseLimits = { maxAnswerChars: 4000, maxListItems: 20, maxFieldChars: 60, maxCitationsPerLine: 2, maxDraftLines: 600, maxDraftCitations: 3000 };
   const want = { wantLetter: true, wantReply: false };
 
   it("reads the limits from the environment, with defaults", () => {
-    const keys = ["CV_PIPELINE_MAX_ANSWER_CHARS", "CV_PIPELINE_MAX_LIST_ITEMS", "CV_PIPELINE_MAX_FIELD_CHARS", "CV_PIPELINE_MAX_CITATIONS_PER_LINE"];
+    const keys = [
+      "CV_PIPELINE_MAX_ANSWER_CHARS",
+      "CV_PIPELINE_MAX_LIST_ITEMS",
+      "CV_PIPELINE_MAX_FIELD_CHARS",
+      "CV_PIPELINE_MAX_CITATIONS_PER_LINE",
+      "CV_PIPELINE_MAX_DRAFT_LINES",
+      "CV_PIPELINE_MAX_DRAFT_CITATIONS",
+    ];
     for (const key of keys) delete process.env[key];
-    assert.deepEqual(getParseLimits(), { maxAnswerChars: 400000, maxListItems: 1000, maxFieldChars: 6000, maxCitationsPerLine: 40 });
+    assert.deepEqual(getParseLimits(), { maxAnswerChars: 400000, maxListItems: 1000, maxFieldChars: 6000, maxCitationsPerLine: 40, maxDraftLines: 600, maxDraftCitations: 3000 });
     process.env.CV_PIPELINE_MAX_CITATIONS_PER_LINE = "12";
     assert.equal(getParseLimits().maxCitationsPerLine, 12);
+    process.env.CV_PIPELINE_MAX_DRAFT_LINES = "50";
+    process.env.CV_PIPELINE_MAX_DRAFT_CITATIONS = "70";
+    assert.equal(getParseLimits().maxDraftLines, 50);
+    assert.equal(getParseLimits().maxDraftCitations, 70);
+    for (const [key, value] of [["CV_PIPELINE_MAX_DRAFT_LINES", "0"], ["CV_PIPELINE_MAX_DRAFT_CITATIONS", "many"]]) {
+      process.env[key] = value;
+      assert.throws(() => getParseLimits(), new RegExp(key));
+      delete process.env[key];
+    }
     process.env.CV_PIPELINE_MAX_ANSWER_CHARS = "lots";
     assert.throws(() => getParseLimits(), /CV_PIPELINE_MAX_ANSWER_CHARS/);
     for (const key of keys) delete process.env[key];
@@ -246,6 +262,93 @@ function draftJson(overrides: Record<string, unknown> = {}, cv: Record<string, u
     ...overrides,
   });
 }
+
+describe("answer bounds: the whole draft", () => {
+  const want = { wantLetter: true, wantReply: false };
+  const ROOMY = { maxAnswerChars: 8_000_000, maxListItems: 1000, maxFieldChars: 6000, maxCitationsPerLine: 40 };
+  const bullets = (count: number, factIds: string[] = ["e0.b0"]) => Array.from({ length: count }, (_, i) => ({ text: `MARKER line ${i}`, factIds }));
+  const role = (count: number, factIds?: string[]) => ({ roleId: "e0", bullets: bullets(count, factIds) });
+  /** A draft whose only lines are the summary, one letter paragraph and what `cv` and `letter` add: 2 lines, 2 citations. */
+  const bare = (cv: Record<string, unknown>, paragraphs = bullets(1)) =>
+    draftJson({ letter: { greeting: "Dear team,", paragraphs, closing: "Sincerely," } }, { roles: [role(0)], skills: [], ...cv });
+
+  // Twenty lines more than the 2 a bare draft holds, put in each place a draft can hold lines.
+  const TWENTY: [string, string][] = [
+    ["the bullets of one role", bare({ roles: [role(20)] })],
+    ["one bullet in each of twenty roles", bare({ roles: Array.from({ length: 20 }, () => role(1)) })],
+    ["role blurbs", bare({ roles: Array.from({ length: 20 }, () => ({ roleId: "e0", blurb: bullets(1)[0] })) })],
+    ["project headings, tech lines and bullets", bare({ roles: [{ roleId: "e0", projects: Array.from({ length: 5 }, () => ({ subroleId: "e0.s0", heading: bullets(1)[0], tech: bullets(1)[0], bullets: bullets(2) })) }] })],
+    ["side project bullets", bare({ sideProjects: Array.from({ length: 4 }, () => ({ projectId: "p0", bullets: bullets(5) })) })],
+    ["letter paragraphs", bare({}, bullets(21))],
+    ["skill items", bare({ skills: Array.from({ length: 4 }, (_, g) => ({ category: `Group ${g}`, items: Array.from({ length: 5 }, (_, i) => `Skill ${g}-${i}`) })) })],
+    ["a few in every place", bare({
+      roles: [{ roleId: "e0", blurb: bullets(1)[0], bullets: bullets(4), projects: [{ subroleId: "e0.s0", heading: bullets(1)[0], bullets: bullets(3) }] }],
+      sideProjects: [{ projectId: "p0", bullets: bullets(4) }],
+      skills: [{ category: "Languages", items: ["TypeScript", "SQL", "Go"] }],
+    }, bullets(5))],
+  ];
+
+  for (const [name, answer] of TWENTY) {
+    it(`counts every line of a draft towards one total: ${name}`, () => {
+      const atLimit = parseDraft(answer, want, { ...ROOMY, maxDraftLines: 22, maxDraftCitations: 3000 });
+      assert.ok(atLimit.ok, atLimit.ok ? "" : atLimit.error);
+      const over = parseDraft(answer, want, { ...ROOMY, maxDraftLines: 21, maxDraftCitations: 3000 });
+      assert.ok(!over.ok, "22 lines against a limit of 21");
+      assert.match(over.error, /at most 21 lines/);
+      assert.ok(!over.error.includes("MARKER"));
+    });
+  }
+
+  it("counts the reply as a line too", () => {
+    const answer = draftJson({ reply: { text: "Thanks for writing.", factIds: ["e0.b0"] } }, { roles: [role(0)], skills: [] });
+    assert.ok(parseDraft(answer, { wantLetter: true, wantReply: true }, { ...ROOMY, maxDraftLines: 3, maxDraftCitations: 3 }).ok);
+    assert.ok(!parseDraft(answer, { wantLetter: true, wantReply: true }, { ...ROOMY, maxDraftLines: 2, maxDraftCitations: 3 }).ok);
+    assert.ok(!parseDraft(answer, { wantLetter: true, wantReply: true }, { ...ROOMY, maxDraftLines: 3, maxDraftCitations: 2 }).ok);
+  });
+
+  it("counts the facts every line cites towards one total, each line within its own limit", () => {
+    const three = ["e0.b0", "e0.b1", "e1.b0"];
+    // 2 citations in the bare draft, and 3 more on each of 6 lines.
+    const spread: [string, string][] = [
+      ["one role", bare({ roles: [role(6, three)] })],
+      ["six roles", bare({ roles: Array.from({ length: 6 }, () => role(1, three)) })],
+      ["side projects and the letter", bare({ sideProjects: [{ projectId: "p0", bullets: bullets(3, three) }] }, [...bullets(1), ...bullets(3, three)])],
+    ];
+    for (const [name, answer] of spread) {
+      const atLimit = parseDraft(answer, want, { ...ROOMY, maxCitationsPerLine: 3, maxDraftLines: 600, maxDraftCitations: 20 });
+      assert.ok(atLimit.ok, `${name}: ${atLimit.ok ? "" : atLimit.error}`);
+      const over = parseDraft(answer, want, { ...ROOMY, maxCitationsPerLine: 3, maxDraftLines: 600, maxDraftCitations: 19 });
+      assert.ok(!over.ok, `${name}: 20 citations against a limit of 19`);
+      assert.match(over.error, /cite at most 19 facts/);
+    }
+  });
+
+  it("counts a fact a line cites twice once, as the check reads it", () => {
+    const answer = bare({ roles: [role(1, ["e0.b0", "e0.b0", "e0.b0", "e0.b1"])] });
+    assert.ok(parseDraft(answer, want, { ...ROOMY, maxDraftLines: 600, maxDraftCitations: 4 }).ok);
+    assert.ok(!parseDraft(answer, want, { ...ROOMY, maxDraftLines: 600, maxDraftCitations: 3 }).ok);
+  });
+
+  it("refuses, at the default limits, a thousand bullets that each cite the same forty made-up facts", () => {
+    const made = Array.from({ length: 40 }, (_, i) => `x${i}`);
+    for (const answer of [bare({ roles: [role(1000, made)] }), bare({ roles: Array.from({ length: 100 }, () => role(10, made)) })]) {
+      assert.ok(answer.length < getParseLimits().maxAnswerChars, "the answer fits every other limit");
+      const result = parseDraft(answer, want);
+      assert.ok(!result.ok);
+      assert.match(result.error, /in all/);
+    }
+  });
+
+  it("leaves room at the default limits for a CV several times the size of a real one", () => {
+    const answer = bare({
+      roles: Array.from({ length: 10 }, () => ({ roleId: "e0", blurb: bullets(1)[0], bullets: bullets(15, ["e0.b0", "e0.b1", "e1.b0", "p0.b0"]) })),
+      sideProjects: Array.from({ length: 5 }, () => ({ projectId: "p0", bullets: bullets(6) })),
+      skills: Array.from({ length: 10 }, (_, g) => ({ category: `Group ${g}`, items: Array.from({ length: 20 }, (_, i) => `Skill ${g}-${i}`) })),
+    }, bullets(8));
+    const result = parseDraft(answer, want);
+    assert.ok(result.ok, result.ok ? "" : result.error);
+  });
+});
 
 describe("parseDraft", () => {
   const want = { wantLetter: true, wantReply: false };

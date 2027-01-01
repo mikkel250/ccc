@@ -106,6 +106,10 @@ export interface ParseLimits {
   maxFieldChars: number;
   /** Fact ids one written line may cite. */
   maxCitationsPerLine: number;
+  /** Written lines in one draft, wherever they sit, with each skill item counted as a line. */
+  maxDraftLines: number;
+  /** Fact ids all the lines of one draft may cite, added up. */
+  maxDraftCitations: number;
 }
 
 /** A value that is not a whole number in range throws. */
@@ -115,6 +119,8 @@ export function getParseLimits(): ParseLimits {
     maxListItems: getEnvBoundedInt("CV_PIPELINE_MAX_LIST_ITEMS", 1000, 10, 100_000),
     maxFieldChars: getEnvBoundedInt("CV_PIPELINE_MAX_FIELD_CHARS", 6000, 100, 1_000_000),
     maxCitationsPerLine: getEnvBoundedInt("CV_PIPELINE_MAX_CITATIONS_PER_LINE", 40, 1, 1000),
+    maxDraftLines: getEnvBoundedInt("CV_PIPELINE_MAX_DRAFT_LINES", 600, 10, 100_000),
+    maxDraftCitations: getEnvBoundedInt("CV_PIPELINE_MAX_DRAFT_CITATIONS", 3000, 10, 1_000_000),
   };
 }
 
@@ -363,10 +369,33 @@ const MIN_PRIORITY = 1;
 /** The writer is told this priority means "must stay": the layout step never cuts such a bullet. */
 export const MAX_PRIORITY = 5;
 
-function line(value: unknown, where: string, maxCitations: number): DraftLine {
+/**
+ * What one draft may hold, counted as it is read. Each list is bounded by
+ * itself, but many lists can each be long, so the check's work depends on the
+ * totals: every line read, in whatever list, counts here, and a draft over a
+ * total is refused before the check sees it.
+ */
+interface DraftBudget {
+  readonly limits: ParseLimits;
+  lines: number;
+  citations: number;
+}
+
+/** Counts `lines` more lines (or skill items) and the `citations` facts they cite. */
+function count(budget: DraftBudget, lines: number, citations: number): void {
+  const { maxDraftLines, maxDraftCitations } = budget.limits;
+  budget.lines += lines;
+  budget.citations += citations;
+  if (budget.lines > maxDraftLines) throw new ShapeError(`The draft must hold at most ${maxDraftLines} lines and skill items in all`);
+  if (budget.citations > maxDraftCitations) throw new ShapeError(`The lines of the draft must cite at most ${maxDraftCitations} facts in all`);
+}
+
+function line(value: unknown, where: string, budget: DraftBudget): DraftLine {
   const fields = object(value, where);
   const factIds = ids(fields.get("factIds"), where);
+  const maxCitations = budget.limits.maxCitationsPerLine;
   if (factIds.length > maxCitations) fail(where, `a line citing at most ${maxCitations} facts`);
+  count(budget, 1, factIds.length);
   const raw = fields.get("priority");
   const priority =
     typeof raw === "number" && Number.isFinite(raw)
@@ -380,32 +409,32 @@ function line(value: unknown, where: string, maxCitations: number): DraftLine {
 }
 
 /** An optional line: absent, null or empty text all mean "not written". */
-function optionalLine(value: unknown, where: string, maxCitations: number): DraftLine | undefined {
+function optionalLine(value: unknown, where: string, budget: DraftBudget): DraftLine | undefined {
   if (value === undefined || value === null) return undefined;
   const fields = object(value, where);
-  return looseText(fields.get("text")) === "" ? undefined : line(value, where, maxCitations);
+  return looseText(fields.get("text")) === "" ? undefined : line(value, where, budget);
 }
 
-function lines(value: unknown, where: string, maxCitations: number): DraftLine[] {
-  return optionalList(value, where).map((entry, i) => line(entry, `${where}[${i}]`, maxCitations));
+function lines(value: unknown, where: string, budget: DraftBudget): DraftLine[] {
+  return optionalList(value, where).map((entry, i) => line(entry, `${where}[${i}]`, budget));
 }
 
-function readProject(value: unknown, where: string, maxCitations: number): DraftProject {
+function readProject(value: unknown, where: string, budget: DraftBudget): DraftProject {
   const fields = object(value, where);
-  const tech = optionalLine(fields.get("tech"), `${where}.tech`, maxCitations);
+  const tech = optionalLine(fields.get("tech"), `${where}.tech`, budget);
   return {
     subroleId: id(fields.get("subroleId"), `${where}.subroleId`),
-    heading: line(fields.get("heading"), `${where}.heading`, maxCitations),
+    heading: line(fields.get("heading"), `${where}.heading`, budget),
     ...(tech ? { tech } : {}),
-    bullets: lines(fields.get("bullets"), `${where}.bullets`, maxCitations),
+    bullets: lines(fields.get("bullets"), `${where}.bullets`, budget),
   };
 }
 
-function readRole(value: unknown, where: string, maxCitations: number): DraftRole {
+function readRole(value: unknown, where: string, budget: DraftBudget): DraftRole {
   const fields = object(value, where);
-  const blurb = optionalLine(fields.get("blurb"), `${where}.blurb`, maxCitations);
-  const bullets = lines(fields.get("bullets"), `${where}.bullets`, maxCitations);
-  const projects = optionalList(fields.get("projects"), `${where}.projects`).map((entry, i) => readProject(entry, `${where}.projects[${i}]`, maxCitations));
+  const blurb = optionalLine(fields.get("blurb"), `${where}.blurb`, budget);
+  const bullets = lines(fields.get("bullets"), `${where}.bullets`, budget);
+  const projects = optionalList(fields.get("projects"), `${where}.projects`).map((entry, i) => readProject(entry, `${where}.projects[${i}]`, budget));
   return {
     roleId: id(fields.get("roleId"), `${where}.roleId`),
     ...(blurb ? { blurb } : {}),
@@ -414,29 +443,31 @@ function readRole(value: unknown, where: string, maxCitations: number): DraftRol
   };
 }
 
-function readCv(value: unknown, maxCitations: number): DraftCv {
+function readCv(value: unknown, budget: DraftBudget): DraftCv {
   const fields = object(value, "cv");
-  const roles = list(fields.get("roles"), "cv.roles").map((entry, i) => readRole(entry, `cv.roles[${i}]`, maxCitations));
+  const roles = list(fields.get("roles"), "cv.roles").map((entry, i) => readRole(entry, `cv.roles[${i}]`, budget));
   if (roles.length === 0) fail("cv.roles", "a list with at least one role");
 
   const sideProjects: DraftSideProject[] = optionalList(fields.get("sideProjects"), "cv.sideProjects").map((entry, i) => {
     const project = object(entry, `cv.sideProjects[${i}]`);
     return {
       projectId: id(project.get("projectId"), `cv.sideProjects[${i}].projectId`),
-      bullets: lines(project.get("bullets"), `cv.sideProjects[${i}].bullets`, maxCitations),
+      bullets: lines(project.get("bullets"), `cv.sideProjects[${i}].bullets`, budget),
     };
   });
 
   const skills: DraftSkillGroup[] = optionalList(fields.get("skills"), "cv.skills")
     .map((entry, i) => {
       const group = object(entry, `cv.skills[${i}]`);
-      return { category: text(group.get("category"), `cv.skills[${i}]`), items: strings(group.get("items"), `cv.skills[${i}]`) };
+      const items = strings(group.get("items"), `cv.skills[${i}]`);
+      count(budget, items.length, 0);
+      return { category: text(group.get("category"), `cv.skills[${i}]`), items };
     })
     .filter((group) => group.items.length > 0);
 
   return {
     headline: text(fields.get("headline"), "cv.headline"),
-    summary: line(fields.get("summary"), "cv.summary", maxCitations),
+    summary: line(fields.get("summary"), "cv.summary", budget),
     roles,
     sideProjects,
     skills,
@@ -445,9 +476,9 @@ function readCv(value: unknown, maxCitations: number): DraftCv {
   };
 }
 
-function readLetter(value: unknown, maxCitations: number): DraftLetter {
+function readLetter(value: unknown, budget: DraftBudget): DraftLetter {
   const fields = object(value, "letter");
-  const paragraphs = lines(fields.get("paragraphs"), "letter.paragraphs", maxCitations);
+  const paragraphs = lines(fields.get("paragraphs"), "letter.paragraphs", budget);
   if (paragraphs.length === 0) fail("letter.paragraphs", "a list with at least one paragraph");
   return {
     greeting: text(fields.get("greeting"), "letter.greeting"),
@@ -462,19 +493,19 @@ export interface DraftWants {
 }
 
 export function parseDraft(answer: string, wants: DraftWants, limits: ParseLimits = getParseLimits()): ParseResult<Draft> {
-  const maxCitations = limits.maxCitationsPerLine;
   return run(answer, limits, (value) => {
+    const budget: DraftBudget = { limits, lines: 0, citations: 0 };
     const fields = object(value, "The draft");
     if (fields.get("cv") === undefined) fail("cv", "present");
-    const cv = readCv(fields.get("cv"), maxCitations);
+    const cv = readCv(fields.get("cv"), budget);
     const draft: Draft = { cv };
     if (wants.wantLetter) {
       if (fields.get("letter") === undefined || fields.get("letter") === null) fail("letter", "present");
-      draft.letter = readLetter(fields.get("letter"), maxCitations);
+      draft.letter = readLetter(fields.get("letter"), budget);
     }
     if (wants.wantReply) {
       if (fields.get("reply") === undefined || fields.get("reply") === null) fail("reply", "present");
-      draft.reply = line(fields.get("reply"), "reply", maxCitations);
+      draft.reply = line(fields.get("reply"), "reply", budget);
     }
     return draft;
   });
