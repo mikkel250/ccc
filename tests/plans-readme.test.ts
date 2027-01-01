@@ -177,7 +177,7 @@ describe("docs/plans/README.md — cross-file contracts", () => {
     }
   });
 
-  it("lanes the operator-focus line in Active", () => {
+  it("keeps Active operator focus out of the Drain queue", () => {
     const content = fs.readFileSync(README_PATH, "utf-8");
     const operator = content.split("\n").find((line) => line.includes("submit bar"));
     assert.ok(operator, "Active must name the in-field submit bar");

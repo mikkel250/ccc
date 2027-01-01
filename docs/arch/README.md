@@ -6,16 +6,16 @@ Architecture decisions, code conventions, module boundaries, and infrastructure 
 - [Model selection](./MODEL_SELECTION.md) — provider routing, model defaults, evaluation pipeline and results
 - [Pipeline enhancements](./PIPELINE_ENHANCEMENTS.md) — two-pass pipeline, structured output, critic node; [inbox scan runtime](./PIPELINE_ENHANCEMENTS.md#inbox-scan-runtime) vs [deferred LLM batch APIs](./PIPELINE_ENHANCEMENTS.md#native-llm-batch-apis-deferred)
 - [Learning system](./LEARNING_SYSTEM.md) — feedback capture, hallucination memory, few-shot routing, persona evolution, drift detection
+- [Production ops](./production-ops.md) — required env, probes, key rotation, Railway deploy and rollback
 - [File layout](./FILE_LAYOUT.md) — canonical project tree, source of truth for module locations
-- [Production ops](./production-ops.md): env, key rotation, probes, deploy and rollback
 
 ---
 
 ## Stack context (for agents)
 
-This project is the **CV Tailoring API plus inbox worker (in progress)** — a Next.js 16 backend deployed on Railway. `POST /api/tailor-cv` accepts a job description and returns a tailored CV as a base64-encoded `.docx` (plus curated JSON). The default `strict` path returns recruiter reply email text. Bearer auth (`TAILOR_API_KEY`); master CV is JSON via `MASTER_CV_JSON` / `MASTER_CV_PATH`; the LLM returns schema-validated curated JSON; the server mechanically builds `.docx`. No product UI. Gmail auth/list/body-extract/processed-id store, thread drafts, and `npm run inbox:scan` are in this process (product contract: `docs/plans/2026-09-05-002-feat-inbox-worker-plan.md`). Railway cron for that scan is a second service (`railway.inbox-scan.toml`, 05:00 UTC) running the same `npm run inbox:scan` job. A learning system with local SQLite storage is planned post-MVP.
+This project is the **CV Tailoring API plus inbox worker** — a Next.js 16 backend that runs locally. Railway is the intended host but is not connected. `POST /api/tailor-cv` accepts a job description and returns a tailored CV as a base64-encoded `.docx` (plus curated JSON). The default `strict` path returns recruiter reply email text. Bearer auth (`TAILOR_API_KEY`); master CV is JSON via `MASTER_CV_JSON` / `MASTER_CV_PATH`; the LLM returns schema-validated curated JSON; the server mechanically builds `.docx`. No product UI. Gmail auth/list/body-extract/processed-id store, thread drafts, and `npm run inbox:scan` are in this process (product contract: `docs/plans/2026-09-05-002-feat-inbox-worker-plan.md`). If hosted on Railway, cron for that scan is a second service (`railway.inbox-scan.toml`, 05:00 UTC) running the same `npm run inbox:scan` job. A learning system with local SQLite storage is planned post-MVP.
 
-The project was cloned from `portfolio-react-ts` and stripped of all portfolio pages, components, and styles. Only the API layer and knowledge base were retained.
+The project was cloned from `portfolio-react-ts` and stripped of all portfolio pages, components, and styles. Only the API layer was retained; master CV is private JSON (`MASTER_CV_JSON` / `MASTER_CV_PATH`), not the legacy `knowledge-base/` Markdown tree.
 
 ## Stack
 
@@ -23,7 +23,7 @@ The project was cloned from `portfolio-react-ts` and stripped of all portfolio p
 |-------|--------|-------|
 | Language | TypeScript 5 | Strict mode |
 | Framework | Next.js 16 App Router | API routes only (`app/api/`). No pages, no components, no layout beyond API root. |
-| Runtime | Node.js 22 LTS (≥22.0.0) | Railway (Nixpacks reads `.nvmrc`); no Edge Functions |
+| Runtime | Node.js 22 LTS (≥22.0.0) | CI reads `.nvmrc`; Nixpacks needs `NIXPACKS_NODE_VERSION=22` ([production ops](./production-ops.md)); no Edge Functions |
 | LLM | OpenAI, Anthropic, Google, DeepSeek, OpenRouter (multi-provider dispatch) | Model strings use `provider/model`. Routing is `parseNamespacedProvider` + `KNOWN_PROVIDERS` (`lib/providers.ts`). `dispatchProvider` may `switch` on provider for SDK call shape — that is integration, not routing. OpenRouter `service_tier: flex` is attached only in `callOpenRouter`, and only for `openai/*` and `google/*` model IDs (OpenRouter flex **restricts** routing to flex endpoints; it is not silently ignored). Direct `openai/` and `google/` prefixes do not get flex. Anthropic is always the direct API. Separate `TAILOR_MODEL` for CV generation. Tailor is a single curator pass. Native batch APIs deferred. `cli/claude/<model>` runs Claude Code on the owner's machine (local only, needs `CLI_PROVIDERS_ENABLED=true`, refused on hosted and CI machines). The multi-step CV pipeline in `app/api/lib/cv-pipeline/` is not yet on a public route; only `scripts/cv-eval-pipeline.ts` runs it. |
 | Auth | Bearer shared-secret (`TAILOR_API_KEY`) | Required for `POST /api/tailor-cv` |
 | Database | None on the tailor path (stateless). SQLite planned post-MVP for the learning system; PostgreSQL + pgvector later. | Do not treat SQLite as current storage. |

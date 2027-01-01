@@ -148,8 +148,9 @@ describe("tailor-auth", () => {
     // A probe that printed the message and then hung would be killed at the timeout with no status: that is not an exit.
     assert.equal(result.error, undefined, output);
     assert.equal(result.signal, null, output);
-    assert.notEqual(result.status, 0, output);
+    assert.equal(result.status, 1, output);
     assert.match(output, /TAILOR_API_KEY/);
+    assert.doesNotMatch(output, /STARTUP_CONTINUED/);
     assert.doesNotMatch(output, /secret-key|Bearer/i);
   });
 
@@ -158,7 +159,9 @@ describe("tailor-auth", () => {
       NODE_ENV: "production",
       TAILOR_API_KEY: "secret-key",
     });
-    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+    const output = `${result.stderr}\n${result.stdout}`;
+    assert.equal(result.status, 0, output);
+    assert.match(output, /STARTUP_CONTINUED/);
   });
 
   describe("getStartupSecurityError", () => {

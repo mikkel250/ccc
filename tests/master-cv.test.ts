@@ -1,11 +1,14 @@
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   readFileSync,
   writeFileSync,
   chmodSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
+  constants,
   promises as fsPromises,
 } from "node:fs";
 import { join } from "node:path";
@@ -84,6 +87,67 @@ describe("loadMasterCv", () => {
     assert.equal(result.ok, false);
   });
 
+  it("fails closed for invalid MASTER_CV_JSON", () => {
+    process.env.MASTER_CV_JSON = "{not-json";
+    const result = loadMasterCv();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /invalid/i);
+    }
+  });
+
+  it("fails closed when MASTER_CV_PATH points at a directory", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-dir-"));
+    process.env.MASTER_CV_PATH = tempDir;
+    const result = loadMasterCv();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /unavailable/i);
+    }
+  });
+
+  it("fails closed when MASTER_CV_PATH is a symlink (O_NOFOLLOW)", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-symlink-"));
+    const target = join(tempDir, "target.json");
+    const link = join(tempDir, "link.json");
+    writeFileSync(target, JSON.stringify(validCv), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    symlinkSync(target, link);
+    process.env.MASTER_CV_PATH = link;
+    const result = loadMasterCv();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /unavailable/i);
+    }
+  });
+
+  it("fails closed on a FIFO without waiting for a writer (sync and preload)", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-fifo-"));
+    const path = join(tempDir, "master.json");
+    execFileSync("mkfifo", ["-m", "600", path]);
+
+    // A blocking open cannot be interrupted in-process, so each loader runs in a child with a timeout.
+    for (const loader of ["loadMasterCv", "preloadMasterCv"]) {
+      const probe = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "tests/fixtures/load-master-cv-probe.ts", loader],
+        {
+          encoding: "utf8",
+          timeout: 15_000,
+          env: { ...process.env, MASTER_CV_JSON: "", MASTER_CV_PATH: path },
+        }
+      );
+      const output = `${loader}: ${probe.stdout}${probe.stderr}`;
+      assert.equal(probe.error, undefined, output);
+      assert.equal(probe.status, 0, output);
+      assert.deepEqual(
+        JSON.parse(probe.stdout),
+        { ok: false, error: "Master CV configuration is unavailable" },
+        output
+      );
+    }
+  });
+
   it("prefers MASTER_CV_JSON over MASTER_CV_PATH", () => {
     process.env.MASTER_CV_JSON = JSON.stringify(validCv);
     process.env.MASTER_CV_PATH = "/nonexistent/master.json";
@@ -120,6 +184,24 @@ describe("loadMasterCv", () => {
     assert.deepEqual(data, validCv);
   });
 
+  it("preloadMasterCv rejects symlink paths without following them", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-preload-symlink-"));
+    const target = join(tempDir, "target.json");
+    const link = join(tempDir, "link.json");
+    writeFileSync(target, JSON.stringify(validCv), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    symlinkSync(target, link);
+    process.env.MASTER_CV_PATH = link;
+    delete process.env.MASTER_CV_JSON;
+
+    const pre = await preloadMasterCv();
+    assert.equal(pre.ok, false);
+    if (!pre.ok) {
+      assert.match(pre.error, /unavailable/i);
+    }
+    assert.throws(() => requireMasterCv(), ServiceError);
+  });
+
   it("preloadMasterCv path branch rejects world-readable file", async () => {
     tempDir = mkdtempSync(join(tmpdir(), "master-cv-preload-world-"));
     const path = join(tempDir, "master.json");
@@ -148,7 +230,7 @@ describe("loadMasterCv", () => {
     process.env.MASTER_CV_PATH = path;
     delete process.env.MASTER_CV_JSON;
 
-    let opens = 0;
+    const openFlags: Parameters<typeof fsPromises.open>[1][] = [];
     let releaseOpen: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       releaseOpen = resolve;
@@ -158,7 +240,7 @@ describe("loadMasterCv", () => {
       fsPromises,
       "open",
       async (...args: Parameters<typeof fsPromises.open>) => {
-        opens += 1;
+        openFlags.push(args[1]);
         await gate;
         return realOpen(...args);
       }
@@ -168,7 +250,7 @@ describe("loadMasterCv", () => {
       const first = preloadMasterCv();
       const second = preloadMasterCv();
       await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(opens, 1);
+      assert.deepEqual(openFlags, [constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK]);
       releaseOpen();
       const [a, b] = await Promise.all([first, second]);
       assert.equal(a.ok, true);
@@ -194,5 +276,21 @@ describe("loadMasterCv", () => {
     Reflect.set(globalThis, cacheKey, replacement);
 
     assert.equal(requireMasterCv(), replacement.data);
+  });
+});
+
+describe("__resetMasterCvCacheForTest", () => {
+  it("throws outside the test environment", () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      assert.throws(
+        () => __resetMasterCvCacheForTest(),
+        /only available in the test environment/i
+      );
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+    }
   });
 });
