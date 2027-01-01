@@ -500,6 +500,23 @@ function countsSomething(text: string, start: number, end: number): boolean {
   return isPlural(/(?<![\p{L}\p{N}])in\s+$/iu.test(before) ? next : words[words.length - 1]);
 }
 
+/**
+ * For questions asked left to right: how far the signals that start before
+ * `position` reach, by `endOf` (-1 when none does). A position is inside an
+ * earlier signal when that reach lies beyond it. Each signal is looked at once
+ * over all the questions, so a scan stays linear in the text however many
+ * numbers it holds. Positions must not go down from one call to the next.
+ */
+function reachOf(signals: NumberSignal[], endOf: (signal: NumberSignal) => number): (position: number) => number {
+  const byStart = [...signals].sort((a, b) => a.start - b.start);
+  let next = 0;
+  let reach = -1;
+  return (position) => {
+    for (; next < byStart.length && byStart[next].start < position; next++) reach = Math.max(reach, endOf(byStart[next]));
+    return reach;
+  };
+}
+
 /** `1/3`, `3/4`. Other slashed pairs (`24/7`) stay two numbers. */
 function scanSlashFractions(text: string): NumberSignal[] {
   return [...text.matchAll(/(?<![\p{L}\p{N}/.])([1-3])\/([234])(?![\p{L}\p{N}/])/gu)]
@@ -519,9 +536,11 @@ const DIGITS =
 
 function scanDigits(text: string, taken: NumberSignal[]): NumberSignal[] {
   const found: NumberSignal[] = [];
+  const takenReach = reachOf(taken, (t) => t.end);
   for (const match of text.matchAll(DIGITS)) {
     const start = match.index!;
-    if (taken.some((t) => start < t.end && start + match[0].length > t.start)) continue;
+    // Overlaps a number already read: one that starts before this match ends and ends after it starts.
+    if (takenReach(start + match[0].length) > start) continue;
     let end = start + match[0].length;
     const digits = match[2];
     let value = Number(digits.replace(/,/g, ""));
@@ -608,18 +627,37 @@ function isIdiomaticOne(words: Word[], i: number): boolean {
   );
 }
 
+/** Where the text before `position` ends once the white space at its end is left off. */
+function endOfTextBefore(text: string, position: number): number {
+  let end = position;
+  while (end > 0 && /\s/.test(text[end - 1])) end -= 1;
+  return end;
+}
+
 function scanWords(text: string, taken: NumberSignal[]): NumberSignal[] {
   const words: Word[] = [...text.matchAll(/[a-z]+/gi)].map((m) => ({
     text: m[0].toLowerCase(), start: m.index!, end: m.index! + m[0].length,
   }));
   const found: NumberSignal[] = [];
+  // What the words need to know about the numbers read so far, kept as single values and sets
+  // so that no word looks through the earlier numbers.
+  const takenReach = reachOf(taken, (t) => t.unitEnd);
+  const takenEnds = new Set(taken.flatMap((t) => [t.end, t.unitEnd]));
+  const periodEnds = new Set(taken.flatMap((t) => (t.periodEnd === undefined ? [] : [t.periodEnd])));
+  /** The furthest unit boundary of the numbers found here. They all start before the word being read. */
+  let foundReach = -1;
+  const keep = (read: NumberSignal): void => {
+    found.push(read);
+    foundReach = Math.max(foundReach, read.unitEnd);
+    if (read.periodEnd !== undefined) periodEnds.add(read.periodEnd);
+  };
   const add = (from: number, to: number, reading: NumberReading, extra?: Partial<NumberSignal>) =>
-    found.push(signal(text, words[from].start, words[to].end, words[to].end, reading, extra));
+    keep(signal(text, words[from].start, words[to].end, words[to].end, reading, extra));
 
   for (let i = 0; i < words.length; i++) {
     const { text: word, start } = words[i];
     // Already read: as digits, or as the unit of a number in words (the `second` of `one second` is no ordinal).
-    if ([...taken, ...found].some((t) => start >= t.start && start < t.unitEnd)) continue;
+    if (takenReach(start + 1) > start || foundReach > start) continue;
     // Part of a name such as `One2Many`.
     if (/[\p{N}_]/u.test(text[start - 1] ?? "") || /[\p{N}_]/u.test(text[words[i].end] ?? "")) continue;
     const next = words[i + 1]?.text ?? "";
@@ -635,11 +673,9 @@ function scanWords(text: string, taken: NumberSignal[]): NumberSignal[] {
     const fraction = lookup(FRACTION_WORDS, next);
     const isParty = /^part(?:y|ies)$/.test(words[i + 2]?.text ?? "");
     // `$20K a quarter`: straight after an amount, `a quarter` is the period it covers, not a fraction.
-    const before = text.slice(0, start).trimEnd().length;
     const isPeriod =
       word === "a" && next === "quarter" &&
-      (taken.some((t) => t.end === before || t.unitEnd === before) ||
-        [...taken, ...found].some((t) => t.periodEnd === words[i + 1].end));
+      (takenEnds.has(endOfTextBefore(text, start)) || periodEnds.has(words[i + 1].end));
     if (fraction !== undefined && !isParty && !isPeriod && /^(?:a|one|two|three)$/.test(word)) {
       const count = word === "a" ? 1 : SMALL_NUMBERS[word];
       if (count * fraction < 1) {
@@ -678,7 +714,7 @@ function scanWords(text: string, taken: NumberSignal[]): NumberSignal[] {
     if (!number) continue;
     const vagueCount = /^(?:few|several|couple|many)$/.test(words[i - 1]?.text ?? "");
     const after = readUnit(text, words[number.next - 1].end);
-    found.push(
+    keep(
       signal(text, start, after.end, after.unitEnd, {
         value: number.value,
         unit: vagueCount ? "vague" : after.unit ?? "plain",

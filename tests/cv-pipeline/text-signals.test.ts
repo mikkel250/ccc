@@ -225,6 +225,78 @@ describe("number extraction and matching", () => {
   });
 });
 
+describe("number extraction: work on a long text", () => {
+  const LIST_CALLBACKS = ["some", "every", "find", "findIndex", "filter"] as const;
+
+  /** How many times a callback of a list search ran inside `run`: a count of comparisons, not a time. */
+  function countComparisons(run: () => void): number {
+    const originals = LIST_CALLBACKS.map((name) => [name, Array.prototype[name]] as const);
+    let calls = 0;
+    for (const [name, original] of originals) {
+      Object.defineProperty(Array.prototype, name, {
+        configurable: true,
+        writable: true,
+        value(this: unknown[], test: (value: unknown, index: number, list: unknown[]) => unknown, thisArg?: unknown): unknown {
+          return Reflect.apply(original, this, [
+            (value: unknown, index: number, list: unknown[]) => {
+              calls += 1;
+              return test.call(thisArg, value, index, list);
+            },
+          ]);
+        },
+      });
+    }
+    try {
+      run();
+    } finally {
+      for (const [name, original] of originals) {
+        Object.defineProperty(Array.prototype, name, { configurable: true, writable: true, value: original });
+      }
+    }
+    return calls;
+  }
+
+  // Each of these made every word or number look at every number found before it.
+  const REPEATED = ["one ", "first ", "a quarter ", "$5 a quarter ", "1/3 ", "1/3 of one ", "3 to 5 ", "in 2019 users ", "twenty second ", "half a dozen "];
+
+  for (const unit of REPEATED) {
+    it(`does twice the comparisons, not four times, for twice the text: ${JSON.stringify(unit)} repeated`, () => {
+      const small = countComparisons(() => extractNumbers(unit.repeat(1000)));
+      const large = countComparisons(() => extractNumbers(unit.repeat(2000)));
+      assert.ok(large <= small * 2.2 + 100, `${small} comparisons for 1,000 copies, ${large} for 2,000`);
+    });
+  }
+
+  // A sentence reads the same wherever it stands, so a repeated text holds the numbers of one copy, moved along.
+  const SENTENCES = [
+    "It took one second. ",
+    "It cost $20K a quarter. ",
+    "About 1/3 of one team left. ",
+    "From 3 to 5 teams, then twenty second place. ",
+    "In 2019 users grew by half a dozen. ",
+    "First, a quarter of 2,000 clinics. ",
+    "A team of twenty-five served 85 clinics in two hundred and fifty days. ",
+  ];
+
+  for (const sentence of SENTENCES) {
+    it(`reads each copy of a repeated sentence as it reads one: ${sentence.trim()}`, () => {
+      const one = extractNumbers(sentence);
+      assert.ok(one.length > 0);
+      const copies = 40;
+      const shifted = (by: number) =>
+        one.map((signal) => ({
+          ...signal,
+          start: signal.start + by,
+          end: signal.end + by,
+          unitEnd: signal.unitEnd + by,
+          ...(signal.periodEnd === undefined ? {} : { periodEnd: signal.periodEnd + by }),
+        }));
+      const expected = Array.from({ length: copies }, (_, copy) => shifted(copy * sentence.length)).flat();
+      assert.deepEqual(extractNumbers(sentence.repeat(copies)), expected);
+    });
+  }
+});
+
 describe("hedgeClassesFor", () => {
   const classes: HedgeClass[] = [
     { id: "approximate", label: "about", before: ["about", "~"], after: ["or so"] },
