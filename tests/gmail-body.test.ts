@@ -510,7 +510,7 @@ describe("extractGmailJobDescription", () => {
     }
   });
 
-  it("falls back to html-to-text when plain is missing", () => {
+  it("falls back to converted HTML when plain is missing", () => {
     const result = extractGmailJobDescription({
       payload: {
         mimeType: "text/html",

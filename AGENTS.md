@@ -1,111 +1,133 @@
 # AGENTS.md
 
-Canonical instructions for AI coding agents working in this repository.
+Canonical instructions for AI coding agents working in this repository. Pi loads this file together with `~/.pi/agent/AGENTS.md`. Where they differ, this file wins.
 
 ## Project
 
 - Name: CCC (Career Command Center)
-- Purpose: Personal in-field job-search tool. `POST /api/tailor-cv` curates a JD-specific CV. The product adds recruiter reply text on the strict path (M8.1) and an inbox worker in this process that scans a Gmail label and creates a reply draft with the CV attached. No product UI in v1; a separate frontend is deferred.
-- Primary stack: Node.js 22, TypeScript 5, Next.js 15 (App Router, API + inbox worker, no product UI), npm; SQLite planned post-MVP (stateless tailor today), Upstash Redis for rate limiting and processed Gmail message ids.
+- Purpose: Personal in-field job-search tool. `POST /api/tailor-cv` curates a JD-specific CV. The product adds recruiter reply text on the strict path (M8.1) and an inbox worker in this process that scans a Gmail label and creates a reply draft with the CV attached. No product UI in this repo; the paste-a-JD page and job board live in the companion repo `mikkel250/ccc-frontend` (`~/coding/ccc-frontend`).
+- Primary stack: Node.js 22, TypeScript 5, Next.js 16 (App Router, API + inbox worker, no product UI), npm; SQLite planned post-MVP (stateless tailor today), Upstash Redis for rate limiting and processed Gmail message ids.
+- Both repos are public.
+
+## Operating mode: autonomous
+
+The owner hands over a goal and is away until the final report. One session takes it from plan to merged pull requests without check-ins.
+
+- **Work until the goal is met.** Plan it, build it, verify it and report once at the end. Don't end a turn on a progress note, to announce the next step, or to wait for "proceed".
+- **Decide and continue.** When several reasonable options exist, pick the simplest one that meets the goal, record it in the Decisions table of [`docs/plans/PROGRESS.md`](docs/plans/PROGRESS.md), and keep going. This covers architecture, data model, product and content choices too. If the owner might disagree, also list it for the final report. For questions about a third-party library, API or public spec, read its current official docs or search the web.
+- **Fix failures.** A failed check tells you what to fix. Diagnose it, fix it and rerun. After two failed approaches to the same problem, get one bounded read-only opinion from the review model (see Models) and continue with it.
+- **Blocked on one part? Finish everything else first.** Put what the owner must do or decide under "Open questions for the owner" in `PROGRESS.md` and in the final report. Stop only when nothing is left that doesn't depend on a hard stop.
+- **Own the whole goal, and nothing else.** Don't refactor unrelated areas, and don't get pulled into dependency upgrades or old open PRs the goal doesn't need. List those for the owner.
+- **Keep `PROGRESS.md` current** (done, in progress, next, decisions, open questions, review log, API spend) and commit it with the work. It is how a restarted or compacted session picks up.
+- **Starting or restarting.** Read `PROGRESS.md` and the plan it links, then check `git status`, `git worktree list`, `git branch -a` and the open PRs before doing anything. Continue from what exists: merge or finish work left in worktrees and unit branches, and don't redo finished work. If `PROGRESS.md` and the repo disagree, the repo is right; correct the file.
+- **These older rules don't apply to an owner-assigned goal:** the halt when `docs/plans/README.md` shows no active milestone, the stale-plan question, "stop and escalate" on ambiguity, and the same rules in `ccc-frontend/AGENTS.md`. The plan the owner's goal produced is the active work, whatever the board says. Update the board to point at it.
+
+## Hard stops
+
+Only these are off-limits or need the owner. Finish everything else, then report them once.
+
+1. **Repository settings and hosting.** The session merges its own PRs (see Git and pull requests), but never pushes to `main` directly, never merges with `--admin` or any other bypass, and never changes repository settings, rulesets or branch protection. Don't set up hosting, deploy anywhere or expose the local app to the internet; that is the owner's decision and a new cost.
+2. **Outbound actions.** Never send email or submit a job application. Don't run the inbox worker against the owner's real mailbox unless the goal asks for it.
+3. **Spending.** API spending for a goal stays within the cap the owner set for it (current goal: $25 in total, tracked in `PROGRESS.md`). At the cap, continue on subscriptions or invented responses. No paid plans, overage, new providers, new API keys or paid dependencies. No `*-fast` models or other premium speed modes.
+4. **Subscription logins.** They are for the owner's own machine: never on a hosted service, in CI or behind anything another person can reach. Use the Codex accounts as configured and never switch accounts to get around a usage limit. Check that a CLI is on its subscription login before a batch; a stray API key in the environment can switch it to paid usage.
+5. **Private data.** See Privacy below. Nothing private reaches git, a PR, a log, a trace or a prompt sent to a new provider.
+6. **The owner's things.** The Dropbox career folder is read-only. Don't delete the owner's branches, stashes or files you didn't create, and don't touch credentials beyond using the logins already set up.
+7. **Tests and checks.** Never weaken, skip or delete a test, lint rule or check to get green. Fix the cause.
+
+## Privacy
+
+- `secrets/` (the CV pack, master CV and examples), `.env`, every generated CV or letter, and every client name stay out of git, PR text, issues, logs, traces, test fixtures, plan files and `PROGRESS.md`.
+- Tests and committed fixtures use invented people and invented job descriptions.
+- Generated documents and eval output go under `tmp/` (gitignored).
+- **Before every push,** read the outgoing diff (`git diff origin/<branch>..HEAD`, or the whole branch on first push) for pack content, real employer or client names and generated text. If any is there, rewrite the commits before pushing.
+- Briefs to subagents may point at private paths, but don't paste private text into a brief that isn't needed for the task. Reviewers of code diffs don't need the pack.
+
+## Git and pull requests
+
+`main` is PR-only at the remote. Locally:
+
+- Never write files or run a git write operation (`commit`, `push`, `merge`, `rebase`) while checked out on `main`. Run `git branch --show-current` before any git write. If it prints `main`, create a feature branch first without asking.
+- Work on short-lived branches from up-to-date `main`. Commit in small steps and push often (`git push -u origin HEAD`). Prefer one PR per coherent change that works on its own, so reviews stay small and `main` keeps moving. Use an integration branch (now `feature/cv-pipeline`) only for work that makes sense only together, and merge it as soon as it is ready instead of holding it for the end of the goal.
+- Parallel units are built in worktrees on their own branches, one writer per worktree. The session merges a unit into its parent branch itself once its tests pass and its review is done (see Reviews). Remove a worktree and its branch when its unit is merged.
+- **Merge your own PRs** (owner, December 31, 2026), in both repos, once they're ready. Then update from `main` and carry on with the goal. A merge is not a reason to end the turn or report. A PR is ready when:
+  - lint, tests and build pass locally on the final head, and every GitHub check on that head has finished without a failure;
+  - every `scan (...)` job on the final head has passed;
+  - its review is done per Reviews (docs-only PRs skip review): every valid P0 to P2 finding fixed or declined with a recorded reason, the recheck passed if one was needed, and every CodeRabbit thread on the final head answered;
+  - the privacy check on the whole PR diff is clean;
+  - the PR body says what changed and how it was verified.
+- **How to merge.** `main` has no rule requiring an up-to-date branch, so check it yourself: `git fetch origin`, then `git merge-base --is-ancestor origin/main <reviewed head SHA>`. If that fails, merge `origin/main` into the branch, rerun the checks, and rerun the review only if resolving a conflict changed behavior. Then `gh pr merge <N> --merge --match-head-commit <reviewed head SHA>`. Afterwards confirm CI passes on `main`; if the merge broke it, open a revert PR and merge it the same way.
+- **Nothing is deployed** (owner, December 31, 2026). Railway is not connected and its plan is cancelled; the app runs on the owner's machine, so a merge to `main` changes nothing live. Keep the `railway*.toml` files and the hosted code paths working and tested for later, but don't treat hosted runs as a constraint on local defaults.
+- **PRs the session didn't open** (the older Cursor automation and Dependabot PRs): merge one only if the goal needs it and it meets the same readiness bar. List the rest for the owner. Don't delete branches another session or the owner may be using.
+- Preserve uncommitted work you didn't make. Commit it separately with an accurate message, or leave it alone.
+
+## Models and routing
+
+Owner's choice for this repo (December 31, 2026): **Fable runs the session and does the development work,** mostly through subagents. The limits on Fable in the global file don't apply here.
+
+- **Session:** Fable (`pi-claude-cli/claude-fable-5-2`) at Medium, raised to High for hard diagnosis, design and subtle code. Never Max. Fable plans and designs the work itself; it doesn't hand planning to another model.
+- **Who writes code:** subagents by default, so the session's context stays small for decisions, integration and checks. Well-specified, separable units go to a `worker` through `adaptive:engineering`. Code where the design is still open or a subtle bug would be costly (prompts, orchestration, security boundaries, fact checks) goes to a fresh `worker` on Fable (`pi-claude-cli/claude-fable-5-2:high`). Write in the session only when that is simpler than a brief: small edits, glue, merge fixes, or a change that depends on context a subagent would have to rebuild. Searching and log reading go to `adaptive:scout`. Each brief states the outcome, acceptance criteria, scope, the contracts it must not change, the checks to run and what to return. The session reads every unit's diff and runs the tests itself before merging it.
+- **Review model:** Astra, the `review` model in the session prompt. Fable never reviews its own work as the required review, and Fable or Opus don't count as a different family. If Astra is rate-limited on the configured account, don't switch accounts: use a fresh-context Opus reviewer at `xhigh`, mark the Astra pass as pending in `PROGRESS.md`, and run it after the reset.
+- **Host work stays on the Claude and Codex subscriptions.** No Cursor, OpenRouter or API-key models for development, review or subagents. (The product's own model chains are separate: they come from env config and the plan.)
+- **Quota.** Check `claude -p '/usage'` before launching several workers or an eval batch. The product's `cli/claude` eval runs draw on the same subscription as the session, so size batches to the decision they inform. Near the five-hour limit, launch nothing new, keep `PROGRESS.md` current and let running work finish; the session resumes after the reset. Never move work to a paid route.
+- **The finished tool must not depend on Fable.** Product defaults use models the owner can run every day.
+
+## Reviews
+
+- **Each unit, before it merges into the integration branch:** one fresh `reviewer` agent on the review model, given the requirements, the unit's exact diff and the test results, not the author's reasoning. Units on a security boundary (CLI and provider adapters, auth, queues, redaction and logging of private text, the fact checks) also get one `adversarial-reviewer` pass on the same model.
+- **Each PR to `main` that changes code, scripts or configuration:** `~/.pi/agent/bin/review-pr <PR> --author-family claude --skip grok --background` from the checkout, and keep working. Add `--full` when it touches a security boundary or the fact checks, or brings in an integration branch; add `--adversarial` to any other PR where a failure would have material consequences (private data exposed, unwanted email or spending, data loss). The Astra pass must complete before such a PR merges; if it is pending on quota, work on something else until the reset. CodeRabbit reviews PRs on this repo; if it hasn't, comment `@coderabbitai review`.
+- **Triage.** Verify each finding against the code. Fix every valid P0 to P2 in the same branch (CodeRabbit critical→P0, major→P1, minor→P2, trivial→P3); fix a P3 if it takes a few lines, otherwise list it in the PR. Decline only for a concrete reason and record it. After P0 or P1 fixes, run one recheck on the fix diff only. If a recheck finds new gaps in the same contract, rethink the design instead of patching again. A reviewer that failed is noted, not retried in a loop.
+- **Log** each review in `PROGRESS.md`: what was reviewed, by which model, findings by severity, how many fixed.
+- **Product output is reviewed separately** from code: generated documents are judged by a different model family that doesn't know which version is which, and the owner makes the final call. Treat your own read of them as evidence, not proof.
+
+## Security scans
+
+`npm run security` runs what the `scan (...)` jobs run. Details, pinned tools and the list of exceptions are in [`docs/test/security-scans.md`](docs/test/security-scans.md).
+
+- **Fix what a scanner finds.** Add an ignore or allowlist entry only for a false positive you have verified, as narrow as the tool allows, with the reason and date written next to it and a row in that doc.
+- **Never remove a scanner, lower a coverage floor or raise a severity threshold to pass.**
+- **A real secret found in git history** is not printed, allowlisted or rewritten away. Report its rule id, file, commit and kind of credential to the owner for rotation.
+- **Scanner output is public in CI.** Don't paste a matched secret or code line into a commit, PR, issue or doc.
+
+## Verification and final report
+
+- Verify with real checks before claiming something works: `npm run lint`, `npm test`, `npm run build`, and an end-to-end run of the changed path. Say which of proposed, implemented, tested and deployed applies.
+- Final report, one page, written with the `ce-noslop` skill: what works, how to run it, results with failures included, cost and time, decisions the owner might disagree with, what isn't done, and each PR merged, and exactly what the owner needs to do next (local setup, variables to set, things to check).
+
+## Communication
+
+- Be concise. Prefer bullets over paragraphs.
+- Don't narrate what you're about to do or recap what you just did. Lead with findings and artifacts.
+- While a goal is running, write to the owner only when something finishes, breaks or needs them.
 
 ## Working Rules
 
 - Read existing code and docs before changing behavior.
-- Keep changes scoped to the user's request.
-- Preserve user edits and unrelated dirty worktree changes.
-- Prefer existing local patterns over introducing new abstractions.
-- Update docs when behavior, architecture, or test strategy changes.
-- Run the validation command in `## Commands` after docs changes when the CLI is available, and follow its traceability guidance for behavior specs.
-- Follow the project code conventions in `docs/arch/README.md` (stack table and module boundaries).
+- Preserve existing conventions and prefer local patterns over new abstractions.
+- Update docs when behavior, architecture, or test strategy changes (`STRATEGY.md`, `docs/api/`, `docs/arch/`, `docs/test/`, `.env.example`).
+- Follow the Coding Practices below.
 - Follow TDD for new behavior and bug fixes (see Testing Philosophy).
-- For complex multi-step tasks (intake, decomposition, review), reason through fully before producing any artifact. Do not narrate the reasoning process in output — lead with conclusions and artifacts.
 
-# Git Branch Safety
+## Context Discipline
 
-You operate under a locked-down branch policy. The `main` branch is protected at the remote level (PR-only). Your local behavior must align.
+Plans live in `docs/plans/` as date-prefixed kebab-case files (`YYYY-MM-DD-NNN-<type>-<name>-plan.md`). Stable architecture lives in `docs/arch/README.md`. Learnings live in `docs/solutions/`. Don't generate or guess today's date; run `date +%Y-%m-%d`.
 
-## Hard Constraints (Do Not Violate)
+| When | Read (in order) | Purpose |
+|------|-----------------|---------|
+| Session start or restart | `docs/plans/PROGRESS.md`, then the plan it links | Where the current goal stands |
+| Choosing other work | `docs/plans/README.md` (board), `STRATEGY.md` | Build order, product thesis |
+| Before coding or changing architecture | `docs/arch/README.md` | Stack, decisions, invariants |
+| When debugging past decisions or incidents | `docs/solutions/` | Prior learnings and gotchas |
+| When researching before planning | `docs/brainstorms/` | Prior exploration and design decisions |
 
-- **Never** write files, edit code, or run any git write operation (`commit`, `push`, `merge`, `rebase`) while checked out on `main`.
-- **Never** proceed without verifying the active branch when a task involves file writes or git commands.
-- If you are on `main` and the task requires code changes, **stop and create a feature branch first**. Do not ask — just do it.
+- Read only what you need; don't load the whole tree.
+- The code and committed artifacts override conversation history. Put facts that must survive in the plan, `PROGRESS.md` or the repo, not in chat.
+- When a goal changes something `STRATEGY.md` rules out, the owner's goal wins; update `STRATEGY.md` and the board in the same branch.
+- `todos/` is a closed receipt book: trust YAML `status:`, never select work by globbing filenames. Review leftovers live in `docs/residual-review-findings/`.
+- When verified work corrects a wrong belief about how something behaves, record it with `ce-compound` (`mode:non-interactive`) under `docs/solutions/`.
 
-## Required Workflow
+### Drain (board iterator, operator-started only)
 
-```
-git branch --show-current → on main?
-  → YES: git checkout -b feature/<descriptive-slug>
-  → NO:  proceed on current branch
-```
-
-All implementation, testing, and review work happens on feature branches exclusively.
-
-## Git Operations Checklist
-
-Before running `git commit`, `git push`, `git merge`, or `git rebase`:
-1. Run `git branch --show-current`
-2. If output is `main` → abort the operation. Create a feature branch first.
-
-## Push and PR
-
-- Push only feature branches (`git push -u origin HEAD`).
-- After pushing, tell the user: "Branch pushed. Open or refresh the PR and wait for CodeRabbit before merging."
-- **Never** push `main` directly.
-
-## Wrong / Right
-
-**Wrong:** Writing implementation files directly on `main` and then committing.
-**Right:** `git checkout -b feature/my-task` → write files → commit → push → "Open a PR when ready."
-
-**Wrong:** Assume the branch is correct without checking.
-**Right:** Run `git branch --show-current` before any git operation or code modification.
-
-# Communication
-
-- Be extremely concise
-- Prefer bullets over paragraphs
-- Never explain what you're about to do
-- Never summarize what you just did
-- Maximum 3 prose sentences unless explicitly necessary
-
-**Wrong:** "I'll now read the plan file to understand the task scope..."
-**Right:** Read the file. Lead with what you found.
-
-**Wrong:** "I've completed the implementation. Here's a summary of what I did..."
-**Right:** Emit the artifact or the run command. Stop.
-
-# Scope
-
-- Implement ONLY the assigned task
-- Do not silently redefine architecture
-- Do not silently refactor unrelated areas
-- Keep changes tightly bounded to the task
-- Preserve existing conventions unless asked to change them
-
-# Uncertainty
-
-**Internal ambiguity** — stop and escalate. If you encounter any of the following, do not guess and do not continue:
-- architectural ambiguity
-- conflicting constraints
-- security or auth uncertainty
-- billing or payment logic
-- data model ambiguity
-
-Document findings in the active plan file under `docs/plans/` or create a solution entry in `docs/solutions/` and halt. Never write placeholder entries (e.g. "None", "N/A", "No blockers") — if there is nothing to report, leave the section empty.
-
-**External ambiguity** — search before stopping. If uncertainty concerns the behavior of a third-party library, external API, or public spec (e.g., "what does this endpoint return on a 429?"), use web search first. Stop and escalate only if the question remains unresolved after searching.
-
-# Context Discipline
-
-**Plan files live in `docs/plans/`** as date-prefixed kebab-case markdown files (`YYYY-MM-DD-<type>-<name>-plan.md`), generated by `/ce-plan`. Stable architecture lives in `docs/arch/README.md`. Institutional learnings live in `docs/solutions/`. Do not search the repo root for legacy `.cursor/artifacts/` basenames; if a required file is missing, create it under the correct `docs/` path.
-
-**Before any non-trivial work (planning, implementation, or review):** read, in order, only what you need — do not load the whole tree by default.
-
-**Stale plan check:** plan filenames include the creation date. If the most recent plan in `docs/plans/` is more than 14 days old, treat that as a staleness *signal* and ask the user — but when `docs/plans/README.md` exists, its **Active milestone** (and linked plan) is authoritative for what to work on, even if a newer-dated plan file exists. If Active says no in-progress plan, halt — do not invent work from `todos/` globs or from historical `implementation-ready` stamps — **except** when the operator has started **Drain** (below), which may pick README `lfg` rows. Nested `/lfg` or `/ce-work` with an explicit plan path or drain target must not take this Active-empty halt. Blank `/ce-work` still must not glob museum `implementation-ready` stamps when that milestone is done on the README. Do not generate or guess today's date — run `date +%Y-%m-%d` if you need to verify it.
-
-**Work queues:** Trust `docs/plans/README.md` for what to build next (lanes + Active). Trust YAML `status:` in `todos/` (see `todos/README.md`) — never select work by globbing `*-pending-*`. Closed todos with unchecked acceptance boxes are not a queue. STRATEGY “Not working on” is a deny-list: do not `/ce-work` a plan whose topic is judges-in-the-loop or flexible-as-commercial-path. Living review leftovers live in `docs/residual-review-findings/` (YAML `execution: code` vs report-only).
-
-**Drain** (operator-started `/lfg` iterator; not a daemon; not a new skill or slash command):
+Not part of an autonomous goal. It runs only when the owner starts it, and its halts apply only inside it.
 
 1. **Kickoff.** Run Drain only when the operator starts it. `/lfg` remains the per-item pipeline; Drain iterates README `lfg` rows. Do not rename todo files or rewrite historical plan bodies.
 2. **Composite pick.** Re-read `docs/plans/README.md` and open PRs. Next job is the first `lfg` row in board order that does not already have an open **drain PR**: (1) Active named leftovers top-to-bottom, (2) milestones table non-done top-to-bottom, (3) backlog bullets. Skip `operator`, `parked`, `awaiting-merge`. Ignore any `/lfg` next-work handoff. `/lfg` DONE returns control to Drain; it is not session halt. Never glob the newest `implementation-ready` plan file.
@@ -113,21 +135,8 @@ Document findings in the active plan file under `docs/plans/` or create a soluti
 4. **Target.** Invoke **full** `/lfg` with the explicit target taken from that row. Drain does not pre-run `/ce-plan`. A `needs plan` `lfg` row is pickable only if it already names a bounded problem, a `STRATEGY.md` or this-README pointer, and a success bar (Unblocks). Otherwise leave it `operator` or `parked`. Internal-ambiguity halt still applies (architecture, auth, billing, data model): stop that row, leave it `lfg`, do not skip to a later row. Operator unsticks by re-laning. That halt is AGENTS / `/ce-work`, not inner `/ce-plan` Q&A.
 5. **Babysit-clean, not DONE.** After `/lfg` returns, inspect babysit `{status, residuals}` (or reconstruct with `gh`). CodeRabbit-clean means CI clean, mergeability certain, merge state CLEAN, and no actionable babysit backlog. Never treat `/lfg` DONE as clean. Prefer the same agent follows `/lfg` then resumes Drain. If the bounded babysit retry cannot reach clean: leave the row `lfg`, halt, do not start the next row. Late CodeRabbit comments after DONE are operator merge-time, not Drain.
 6. **Own-row `awaiting-merge`.** On **that item's PR branch**, never on `main`: set only that row to `awaiting-merge`, commit that README edit, push, then run `ce-babysit-pr` (pipeline) once more before starting the next row.
-7. **Next row.** Follow Git Branch Safety: never write on `main`. Check out the default branch, then a **new** feature branch for the next `/lfg`. Do not append to the previous item's PR.
+7. **Next row.** Never write on `main`. Check out the default branch, then a **new** feature branch for the next `/lfg`. Do not append to the previous item's PR.
 8. **Halt success.** When composite pick finds no `lfg` row, stop and report remaining `operator`, `parked`, and `awaiting-merge` rows. An empty `lfg` set is success — do not invent work.
-
-| When | Read (in order) | Purpose |
-|------|-----------------|---------|
-| Session / task start | `docs/plans/README.md` (active milestone), then its linked plan(s) | Objective, constraints, acceptance criteria |
-| Before coding or changing architecture | `docs/arch/README.md` | Stack, decisions, invariants |
-| When debugging past decisions or incidents | `docs/solutions/` | Prior learnings and gotchas |
-| When researching before planning | `docs/brainstorms/` | Prior exploration and design decisions |
-
-**Handoffs:** prefer `@docs/plans/...`, `@docs/arch/...`, or `@docs/solutions/...` plus **scoped** git context (`git diff`, specific commits, named paths) over long chat transcripts. Do not rely on prior messages for facts that belong in artifacts or the repo.
-
-- **Stack and repo-wide conventions** live only in `docs/arch/` (start with `docs/arch/README.md`); do not duplicate them in rules.
-- Prefer artifact references over long chat history.
-- Codebase reality overrides conversation history. If artifacts contradict stale discussion, follow the artifacts.
 
 ## Commands
 
@@ -146,6 +155,11 @@ npm run lint
 
 # Build
 npm run build
+
+# Security scans (once: brew install gitleaks trivy semgrep zizmor shellcheck)
+npm run security              # all five scanners
+npm run security -- semgrep   # one: shellcheck | gitleaks | trivy | semgrep | zizmor
+npm run security:selftest     # prove each scanner and coverage floor fails when it should
 ```
 
 ## Coding Practices
@@ -221,8 +235,6 @@ npm run build
 - `docs/residual-review-findings/`: deferred review items from CE reviews that were not applied in the same change.
 - `docs/archive/`: local historical notes, payload captures, and pre-CE plan folders under `plan/` / `report/`. Ignored by git by default.
 
-
-
 ## Agent-Specific Entrypoints
 
 - `CLAUDE.md` imports this file with `@AGENTS.md`.
@@ -230,104 +242,11 @@ npm run build
 
 Keep long-lived instructions here so agent-specific files do not drift.
 
-# Compound-Engineering Workflows
+## Compound Engineering skills
 
-This project uses the compound-engineering skill suite for planning, implementation, review, and knowledge compounding. **Pi** and **Cursor** share the same `/ce-*` command names: Cursor via the compound-engineering plugin; Pi via [`pi-compound-engineering`](https://pi.dev/packages/pi-compound-engineering) (plus peers `pi-subagents`, `pi-ask-user`). Do not install `compound-engineering-pi` alongside it — that package’s legacy `/workflows-*` surface is retired for this repo.
+The `/ce-*` skills (`ce-plan`, `ce-work`, `ce-code-review`, `ce-debug`, `ce-compound`, `ce-noslop`) are available in Pi and Cursor under the same names. Use one where it helps. Where a skill says to stop and ask, to wait for approval, or to pick its own model, this file wins: decide and continue, and use the models under Models and routing.
 
-| Purpose | Command (Pi and Cursor) |
-|---------|-------------------------|
-| Explore ideas before planning | `/ce-brainstorm` |
-| Create a structured plan in `docs/plans/` | `/ce-plan` |
-| Add research depth to an existing plan | `/deepen-plan` (local skill; both harnesses) |
-| Execute work from the active plan | `/ce-work` |
-| Multi-agent code review → `todos/` | `/ce-code-review` |
-| Document learnings → `docs/solutions/` | `/ce-compound` |
-
-**Pi-only overlays** (personal prompts; keep after switching packages): `/ce-work-tiered`, `/ce-plan-classify`, `/ce-review-validate`, and related review-tier helpers. Prefer shared `/ce-code-review` unless those overlays are intentionally in use. In Pi, `/ce-status` reports the synced CE version and peer detection.
-
-Skills available for targeted tasks: `code-simplicity-reviewer`, `security-sentinel`, `performance-oracle`, `architecture-strategist`, `pattern-recognition-specialist`, `bug-reproduction-validator`, `design-implementation-reviewer`, and more. In Pi: `pi skills` / startup `[Skills]` list. In Cursor: compound-engineering plugin slash commands / skills.
-
-When using these workflows and skills, the whole of this rules file applies (Communication, Scope, Uncertainty, Context Discipline, Review Philosophy). **Do not restate** those policies in chat unless the user asks.
-
-# Workflow
-
-The core loop is: **Plan → Work → Review → Compound**.
-
-```bash
-# Pi (same /ce-* names as Cursor)
-pi -p "/ce-brainstorm <feature description>"
-pi -p "/ce-plan <feature description>"
-pi -p "/ce-work"
-pi -p "/ce-code-review"
-pi -p "/ce-compound"
-```
-
-```text
-# Cursor (slash commands in chat)
-/ce-brainstorm <feature description>
-/ce-plan <feature description>
-/ce-work
-/ce-code-review
-/ce-compound
-```
-
-Before committing, run lint and tests:
-```bash
-npm run lint
-npm test
-```
-
-# Subagents
-
-When calling subagents from within Pi, prefer `pi-subagents` (required peer for parallel CE skills). In Cursor, use the Task tool / Explore agents with an explicit model override when selecting Composer: **`composer-2.5` only — never `composer-2.5-fast`** (or any other `*-fast` Composer slug), including scouts, grounding, and “cheap extraction” work. Omit `model` to inherit only when the parent session is verified Auto, standard `composer-2.5`, or Grok; if the parent is any `*-fast` Composer slug, pass `composer-2.5` explicitly so inheritance cannot bypass the ban. Otherwise pass `composer-2.5` / the tier table below; do not treat CE “cheapest capable” as permission to use Fast Composer.
-
-## Model Tier Assignments
-
-Based on a July 2026 controlled experiment (15 models, identical review prompts, cost-validated). The $0.30–$1.00 tier matched the $6–$8 frontier tier on review quality — at 1/7th the cost.
-
-### Low tier — scout, research, file/codebase recon (NOT for writing code)
-
-When in Pi, route all routine coding to Cursor CLI (`agent --model auto`) instead.
-
-### Mid tier — implementation, review, debugging (default)
-
-| Role | Model |
-|------|-------|
-| **Breadth (review/debugging)** | `deepseek/deepseek-v4-pro` |
-| **Precision (review/debugging)** | `openrouter/moonshotai/kimi-latest:max` |
-| **Second opinion (review/debugging)** | `cursor-grok-4.5-high` or `openrouter/z-ai/glm-5.1:max` |
-| **Volume/edge cases (review/debugging)** | `openrouter/minimax/minimax-m3:max` |
-
-**Cursor tier mapping (aligned to CE nomenclature: Low→Haiku, Mid→Sonnet, High→Opus):**
-
-| CE Tier | Thinking needed? | Cursor Model | When |
-|---|---|---|---|
-| Low (Haiku) | No | `agent --model auto` | Simple implementation, one-line fixes, formatting, boilerplate |
-| Mid (Sonnet) | No | `agent --model composer-2.5` | Multi-file, new logic, standard refactoring — straightforward coding, no heavy reasoning |
-| Mid (Sonnet) | Yes | `agent --model cursor-grok-4.5-high` | Mid-tier tasks that require reasoning: debugging, test writing, design decisions |
-| High (Opus) | — | `agent --model cursor-grok-4.5-high` | Architecture, tricky logic, deep refactors, cross-cutting concerns |
-
-Composer 2.5 is a pure coding model with no thinking option — use it for mid-tier work that is straightforward to implement. Grok 4.5 High has thinking and handles everything that requires reasoning, from mid-tier debugging up through high-tier architecture.
-
-**Never use Fast Composer** (`composer-2.5-fast` or any `composer-*-fast` Task/CLI slug) for subagents, Explore, scouts, or parent-session coding in this repo. Prefer standard `composer-2.5`; use `auto` or Grok per the table above when Composer is the wrong tier.
-
-Use `--force` to skip confirmation prompts. Cursor is unlimited via subscription — use it for all coding. OpenRouter models are only used when the user explicitly names a non-Cursor model.
-
-### High tier — explicit approval required
-
-🚫 Never auto-select. Ask first:
-`anthropic/claude-sonnet-latest` (~$6), `openai/gpt-5.4` (~$8), `anthropic/claude-opus-latest` (~$12), `openrouter/moonshotai/kimi-latest:max`
-
-Reserve for auth/crypto/payments/data-migration diffs where false negatives are catastrophic.
-
-### Review combo
-Default: Kimi:max (precision) + DeepSeek v4-pro (breadth) + Grok:max (preferred, use Cursor CLI `agent --model cursor-grok-4.5-high`) or GLM:max (tiebreaker). Distribute reviewers across different models — model diversity catches more bugs than model loyalty.
-
-**Implementation-review loop:** Grok 4.5 writes (use Cursor CLI `agent --model cursor-grok-4.5-high`) → Kimi K3 reviews → Grok fixes (use Cursor CLI `agent --model cursor-grok-4.5-high`). Output-heavy work stays on Cursor (free), input-heavy review uses Kimi ($0.93). Different model families for genuine blind-spot coverage.
-
-Full cost-quality data: `docs/solutions/mid-tier-review-models-match-frontier-at-7x-cost.md`
-
-# Review Philosophy
+## Review Philosophy
 
 - Optimize for correctness over cleverness
 - Flag uncertainty explicitly
@@ -340,21 +259,21 @@ Full cost-quality data: `docs/solutions/mid-tier-review-models-match-frontier-at
 - **Medium:** Issue is likely but an alternative explanation exists, or the traced path has gaps.
 - **Low:** Issue is possible but requires assumptions about runtime behavior or external state not visible in the diff.
 
-
 ## Learned User Preferences
 
 - When fixing review findings: verify each against current code; fix only still-valid issues; skip the rest with a brief reason; keep changes minimal and validate.
-- Prefer asking when product/content ambiguity remains rather than guessing.
+- On an autonomous goal, decide product and content ambiguity yourself, record the decision and list it for the owner to confirm. Ask only when the owner is present in the session.
 - Prefer a large, complete master skills/experience inventory that can be cut for a JD over a sparse master that needs manual re-adds.
 - Do not couple product behavior or prompts tightly to one industry; engineers may be first users, but design stays industry-agnostic.
-- CV content quality matters more than page-length limits; avoid treating page count as a hard requirement.
-- Prefer operator (later: user) review of CV quality over on-path LLM judges, critique-revise loops, or heavy mechanical allowlists; gather product feedback from users rather than scoring inside the tailor loop unless manual failures justify extra gates.
+- CV content quality comes first. Page limits (CV two pages, letter one) are met by cutting the weakest words, never by shrinking type, margins or spacing.
+- A reviewer model that names specific problems for one revision is wanted (owner, December 31, 2026). A score that gates output is not. The owner's read of the documents is the final call.
+- Facts are fixed, wording is free: rephrase, combine and reorder, but never add a number, tool, scope or outcome, and never drop a qualifier.
 - When asked to ship fixes to an already-open PR, verify the active branch first (`git branch --show-current`); never write files, commit, or push when on `main`; once branch safety is confirmed, commit and push to the correct PR branch and do not babysit the PR unless asked.
 - Set reasoning/thinking effort explicitly for tailoring and smoke runs (especially via OpenRouter) instead of relying on provider defaults.
 - Flexible/pivot curation should foreground transferable skills without fabricating experience; tenure claims must not sum overlapping spans or rebrand off-domain years.
 - Keep production and tailoring prompts portable across providers; do not tune them to a single model (inference still being evaluated across DeepSeek, Gemini, GPT, etc.).
 - For flexible curation success criteria, prefer a holistic human read that the resume is "strong enough" over hard numeric pass/fail thresholds on individual scores.
-- Calibrate model choice per task; for `/ce-code-review` when tiering is requested, use Grok 4.5 high for complex/thinking tasks, Composer 2.5 for mid non-thinking work, and Auto for routine ones. Never select Fast Composer (`composer-2.5-fast` / `composer-*-fast`) for Task, Explore, scouts, or other subagents — always standard `composer-2.5` when Composer is chosen.
+- Never select a `*-fast` model variant for any session, subagent or product run.
 
 ## Learned Workspace Facts
 
@@ -363,7 +282,7 @@ Pointer-first bootstrap (canonical detail lives in linked docs; do not restate s
 - Master CV: one complete JSON career record (not parallel industry masters); local SoT is gitignored under `secrets/` — runtime uses `MASTER_CV_JSON` / `MASTER_CV_PATH` (see `.env.example`, `@docs/arch/APP_WALKTHROUGH.md`).
 - Curation modes: `strict` (default, linear/in-field Struan) vs `flexible` (transferable-skills pivot path) — `@docs/api/API.md`; product strategy in `STRATEGY.md`.
 - `npm run smoke` (manual live-API + artifacts; not part of `npm test` / CI); asserts artifacts, not judge scores; master CV is resolved server-side — `@docs/test/TESTING.md`, `@docs/arch/MODEL_SELECTION.md`, `@docs/arch/APP_WALKTHROUGH.md`
-- Tailor is single-pass JSON curation (no on-path critique-revise / LLM-as-judge); operators review smoke artifacts — `@docs/test/TESTING.md`, `@docs/arch/APP_WALKTHROUGH.md`
+- Tailor v1 is single-pass JSON curation; operators review smoke artifacts — `@docs/test/TESTING.md`, `@docs/arch/APP_WALKTHROUGH.md`. The v2 pipeline (plan, write, code check, review, one revision, render) is specified in `@docs/plans/2026-12-31-001-feat-cv-pipeline-plan.md` and selected with `TAILOR_PIPELINE`.
 - MVP auth (`TAILOR_API_KEY` Bearer) and artifacts (curated JSON + `.docx`); flexible responses may include `coverLetter` markdown — `@docs/api/API.md`
 - Observability (Langfuse on-path / LangSmith fire-and-forget; redaction + flush bounds): `@docs/solutions/architecture-patterns/dual-tracer-redact-and-flush-timeout.md`
 - Cost calibration: DeepSeek via direct API; OpenAI/Google via OpenRouter flex; for tailoring quality prefer best-fit over cost alone — `@docs/arch/MODEL_SELECTION.md`
@@ -371,7 +290,7 @@ Pointer-first bootstrap (canonical detail lives in linked docs; do not restate s
 - Curator output must satisfy `master-cv.schema.json` (`summary: string[]`, `skills[].items` as a comma-separated string); schema failures surface as HTTP 422.
 - Local `tmp/` smoke outputs and `.pi-subagents/` artifacts are gitignored — do not commit them.
 - `knowledge-base/test-jds/` filenames are fixtures only — do not enforce kebab-case filename lint; smoke derives slugs from basename without requiring kebab-case.
-- Prefer `docs/plans/README.md` as the CE milestone north-star (over a root `ROADMAP.md`); when present, session start follows its active milestone, not newest-by-date plan alone.
+- `docs/plans/README.md` is the milestone board (not a root `ROADMAP.md`). During an owner-assigned goal, `docs/plans/PROGRESS.md` and its plan say what to work on.
 
 <!-- BEGIN COMPOUND PI TOOL MAP -->
 ## Compound Engineering (Pi compatibility)
@@ -386,3 +305,13 @@ Install with:
   pi install npm:pi-subagents
   pi install npm:pi-ask-user
 <!-- END COMPOUND PI TOOL MAP -->
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

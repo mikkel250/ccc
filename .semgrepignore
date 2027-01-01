@@ -1,0 +1,4 @@
+# Read by scripts/security/scan.sh. This file replaces Semgrep's default
+# ignores, which skip test directories, so tests/ is scanned. Nothing is
+# excluded: the scan reads a copy of the tracked files only, so node_modules/
+# and other ignored paths are never in it.

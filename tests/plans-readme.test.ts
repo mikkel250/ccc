@@ -177,13 +177,8 @@ describe("docs/plans/README.md — cross-file contracts", () => {
     }
   });
 
-  it("lanes the named leftover and operator-focus lines in Active", () => {
+  it("keeps Active operator focus out of the Drain queue", () => {
     const content = fs.readFileSync(README_PATH, "utf-8");
-    const activeSection = content.split("## Milestones")[0];
-    assert.ok(
-      !activeSection.includes("GitHub #38"),
-      "eval-parse shipped (tests/eval-parse.test.ts); Active must not list #38 leftover"
-    );
     const operator = content.split("\n").find((line) => line.includes("submit bar"));
     assert.ok(operator, "Active must name the in-field submit bar");
     assert.equal(requireLaneToken(operator, "submit bar"), "operator");

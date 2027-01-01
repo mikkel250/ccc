@@ -14,7 +14,7 @@ Shipped on `main`: JSON curator API, auth/rate-limit, smoke library, flexible co
 
 Operator focus (STRATEGY, not `/ce-work`): in-field `strict` submit bar. Lane: operator
 
-Drain order (composite pick): M7, then remaining inbox rows. Inbox product contract: [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md).
+Drain has no eligible `lfg` rows. It skips work in `awaiting-merge`, `operator`, and `parked` lanes. Inbox product contract: [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md).
 
 ## Milestones (build order)
 
