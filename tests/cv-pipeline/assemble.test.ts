@@ -282,6 +282,49 @@ describe("printedDraft", () => {
   });
 });
 
+describe("projects inside a role print in the plan's order", () => {
+  const pack = structuredClone(PACK);
+  pack.roles[0].subroles = ["e0.s0", "e0.s1", "e0.s2", "e0.s3"].map((id) => ({ id, heading: `Project ${id}`, factIds: [`${id}.b0`] }));
+  const project = (id: string) => ({ subroleId: id, heading: line(`Heading ${id}`, [`${id}.b0`]), bullets: [line(`Bullet ${id}`, [`${id}.b0`])] });
+  const written = (ids: string[]): Draft => draft({ roles: [{ roleId: "e0", bullets: [line("Role bullet")], projects: ids.map(project) }] });
+  const planned = (subroleIds?: string[]): Plan => ({ ...PLAN, roles: [{ roleId: "e0", treatment: "full", ...(subroleIds ? { subroleIds } : {}) }] });
+  const headings = (source: Draft, plan: Plan): string[] => {
+    const { cv } = assembleDocuments(source, plan, pack, KIND);
+    return cv.sections.flatMap((section) => (section.kind === "experience" ? section.roles.flatMap((role) => role.projects.map((entry) => entry.heading)) : []));
+  };
+
+  it("puts the plan's best project first, whatever order the writer returned them in", () => {
+    const source = written(["e0.s0", "e0.s1", "e0.s2"]);
+    const plan = planned(["e0.s2", "e0.s0", "e0.s1"]);
+    assert.deepEqual(headings(source, plan), ["Heading e0.s2", "Heading e0.s0", "Heading e0.s1"]);
+    assert.deepEqual(assembleDocuments(source, plan, pack, KIND).curatedJson.experience[0].subroles?.map((entry) => entry.heading), ["Heading e0.s2", "Heading e0.s0", "Heading e0.s1"]);
+    assert.deepEqual(source.cv.roles[0].projects?.map((entry) => entry.subroleId), ["e0.s0", "e0.s1", "e0.s2"], "the draft itself is not reordered");
+  });
+
+  it("keeps projects the plan does not list in the writer's order, after the planned ones", () => {
+    assert.deepEqual(headings(written(["e0.s3", "e0.s0", "e0.s1", "e0.s2"]), planned(["e0.s2", "e0.s0"])), ["Heading e0.s2", "Heading e0.s0", "Heading e0.s3", "Heading e0.s1"]);
+    assert.deepEqual(headings(written(["e0.s1", "e0.s0"]), planned()), ["Heading e0.s1", "Heading e0.s0"], "no planned order: the writer's");
+  });
+
+  it("gives the reviewer and the verifier the lines in the printed order, each under the label of its own project", () => {
+    const source = written(["e0.s0", "e0.s1", "e0.s2"]);
+    const plan = planned(["e0.s2", "e0.s0", "e0.s1"]);
+    const printed = printedDraft(source, plan, pack, KIND);
+    assert.deepEqual(printed.cv.roles[0].projects?.map((entry) => entry.subroleId), ["e0.s2", "e0.s0", "e0.s1"]);
+    const lines = listClaimLines(printed, pack).filter((entry) => /^cv\.e0\.s\d\./.test(entry.where));
+    assert.deepEqual(lines.map((entry) => [entry.where, entry.text]), [
+      ["cv.e0.s2.heading", "Heading e0.s2"],
+      ["cv.e0.s2.b0", "Bullet e0.s2"],
+      ["cv.e0.s0.heading", "Heading e0.s0"],
+      ["cv.e0.s0.b0", "Bullet e0.s0"],
+      ["cv.e0.s1.heading", "Heading e0.s1"],
+      ["cv.e0.s1.b0", "Bullet e0.s1"],
+    ]);
+    assert.equal(printed.cv.roles[0].projects?.[0].bullets, source.cv.roles[0].projects?.[2].bullets, "the bullet lists are still the draft's own");
+    assert.deepEqual(assembleDocuments(printed, plan, pack, KIND), assembleDocuments(source, plan, pack, KIND));
+  });
+});
+
 describe("assembleDocuments: where each printed string comes from", () => {
   /** Every string in a value, with the path to it. Section `kind` tags are not printed. */
   function strings(value: unknown, path = ""): [string, string][] {

@@ -289,6 +289,10 @@ describe("buildPlanPrompt", () => {
     assert.ok(prompt.user.includes(fence("RESEARCH", "RESEARCH-MARKER", NONCE)));
   });
 
+  it("says what best first means for a role's projects, and that they print in that order", () => {
+    assert.match(prompt.system, /`subroleIds`[^\n]*best first[^\n]*strongest evidence for this job's main needs[^\n]*print in this order/);
+  });
+
   it("gives the planner every fact, the positioning notes and every role kind", () => {
     for (const entry of FACTS) assert.ok(prompt.system.includes(`[${entry.id}]`), entry.id);
     assert.ok(prompt.system.includes("STORY-MARKER"));

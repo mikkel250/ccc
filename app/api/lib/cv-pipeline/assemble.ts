@@ -150,7 +150,10 @@ interface PrintSelection {
  * The one place that decides which drafted roles and projects print, and in
  * what order. Roles follow the master CV's order, once each, unless the plan
  * leaves them out; a role, project or side project the pack does not have is
- * never printed. Bullet lists are the draft's own arrays.
+ * never printed. Inside a role, projects follow the plan's `subroleIds`
+ * ("best first"), not the order the writer returned them in; one the plan
+ * does not list comes after, in the writer's order. Bullet lists are the
+ * draft's own arrays.
  */
 function selectPrinted(draft: Draft, plan: Plan, fields: CopiedFields, roleKind: RoleKind): PrintSelection {
   const split = roleKind.additionalExperienceHeading !== undefined;
@@ -160,7 +163,11 @@ function selectPrinted(draft: Draft, plan: Plan, fields: CopiedFields, roleKind:
     const found = draft.cv.roles.find((candidate) => candidate.roleId === source.id);
     if (!found) continue;
     const subroleIds = new Set(source.subroles.map((subrole) => subrole.id));
-    const drafted: DraftRole = found.projects ? { ...found, projects: found.projects.filter((project) => subroleIds.has(project.subroleId)) } : found;
+    const bestFirst = plan.roles.find((role) => role.roleId === source.id)?.subroleIds ?? [];
+    const rank = (subroleId: string): number => (bestFirst.includes(subroleId) ? bestFirst.indexOf(subroleId) : bestFirst.length);
+    // `sort` is stable, so projects of one rank keep the writer's order.
+    const projects = found.projects?.filter((project) => subroleIds.has(project.subroleId)).sort((a, b) => rank(a.subroleId) - rank(b.subroleId));
+    const drafted: DraftRole = projects ? { ...found, projects } : found;
     roles.push({ source, drafted, additional: split && secondSection.has(source.id) });
   }
   const sideProjects = fields.sideProjects.flatMap((source) => {
