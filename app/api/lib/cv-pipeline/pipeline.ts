@@ -617,7 +617,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       }
     }
   } catch {
-    return { ok: false, error: "The documents could not be built from the draft", status: 422, steps };
+    // The check tells the reviser about text the builders refuse; this is a draft that kept it anyway.
+    // Codes and location labels are built by code, so the error holds none of the draft's text.
+    const failed = [...new Set(check(draft).filter((issue) => issue.severity === "error").map((issue) => `${issue.code} at ${issue.where}`))];
+    const detail = failed.length > 0 ? ` (failed checks: ${failed.join(", ")})` : "";
+    return { ok: false, error: `The documents could not be built from the draft${detail}`, status: 422, steps };
   }
 
   if (!cvLayout.ok) {

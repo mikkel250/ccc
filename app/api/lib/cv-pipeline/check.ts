@@ -54,6 +54,7 @@
  */
 import { copiedFields } from "./assemble";
 import type { CheckConfig } from "./check-config";
+import { unprintableReasons, type UnprintableReason } from "./printable";
 import {
   buildSupport,
   compilePattern,
@@ -267,6 +268,15 @@ function citedStrings(draft: Draft, pack: Pack, layout?: PrintLayout): CitedStri
   addLine("reply", reply);
   return found;
 }
+
+/** What is wrong with a text the builders would refuse, for the message to the reviser. */
+const UNPRINTABLE: Record<UnprintableReason, string> = {
+  start: "starts with a list mark, a dash or another character a line may not start with",
+  numbered: "starts like a numbered list item",
+  edge: "has a space at its start or end",
+  markup: "holds Markdown or HTML markup (an asterisk, a backtick, an underscore that is not inside a word, or a tag)",
+  bracket: "holds a bracket or a brace",
+};
 
 const skillParts = (item: string): string[] => item.split(/[(),/]|\s+(?:and|&)\s+/).map((part) => part.trim()).filter(Boolean);
 
@@ -1037,6 +1047,21 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return printedId?.exec(text)?.[0];
   }
 
+  /**
+   * The builders refuse text with Markdown, HTML or a list mark instead of printing it
+   * (`toPrintableText`). Said here first, so the reviser can fix it before a document is built.
+   * Brackets and braces have their own message above. The reply is not built into a document.
+   */
+  function checkBuildable(where: string, text: string): void {
+    const reasons = unprintableReasons(text.replace(/\s+/g, " ").trim()).filter((reason) => reason !== "bracket");
+    if (reasons.length === 0) return;
+    report(
+      "structure",
+      where,
+      `The text at ${where} cannot be printed as written: it ${reasons.map((reason) => UNPRINTABLE[reason]).join(", and it ")}. Write plain text, with no Markdown, HTML or list marks.`
+    );
+  }
+
   function checkPrintable(): void {
     const layout = ctx.roleKind ? { plan, roleKind: ctx.roleKind } : undefined;
     for (const { where, text, source, factIds: citedIds = [] } of citedStrings(draft, pack, layout)) {
@@ -1069,6 +1094,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         }
       }
       if (source !== "draft") continue;
+      if (where !== "reply") checkBuildable(where, text);
       for (const { topic, pattern } of topics) {
         const match = pattern.exec(normalised);
         if (match) report("conditional_topic", where, `Remove "${match[0]}": ${topic.label} belong here only when the job asks for them.`);

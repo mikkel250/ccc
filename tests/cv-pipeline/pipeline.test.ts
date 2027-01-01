@@ -721,6 +721,18 @@ describe("runCvPipeline: step failures", () => {
     assert.equal(result.status, 422);
     assert.ok(!result.error.includes("summary"), "the error does not pass builder detail through");
   });
+  it("names the failed checks by code and location when a draft the check refused cannot be built, and none of its text", async () => {
+    const unprintable = draftJson({ summary: "SECRET-SUMMARY-TEXT" });
+    const check = (draft: Draft): Issue[] =>
+      draft.cv.summary.text.includes("SECRET") ? [{ code: "structure", severity: "error", where: "cv.summary", message: "This text cannot be printed as written." }] : [];
+    const { deps, requests } = harness({ plan: [planJson()], write: [unprintable], review: [reviewJson()], revise: [unprintable] }, { buildThrows: true, check });
+    const result = await runCvPipeline(deps, INPUT);
+    assert.ok(!result.ok);
+    assert.equal(result.status, 422);
+    assert.ok(requests.some((request) => request.step === "revise"), "the reviser was told first");
+    assert.match(result.error, /structure at cv\.summary/);
+    assert.ok(!result.error.includes("SECRET") && !result.error.includes("cannot be printed as written"));
+  });
 });
 
 describe("runCvPipeline: layout", () => {

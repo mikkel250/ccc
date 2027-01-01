@@ -1032,6 +1032,42 @@ describe("checkDraft: ids and placeholders in printed text", () => {
   });
 });
 
+describe("checkDraft: text the document builders would refuse", () => {
+  const FACT = ["e1.b0"];
+  for (const text of [
+    "- Led three engineers on a booking service for 85 clinics.",
+    "**Led** three engineers on a booking service for 85 clinics.",
+    "Led three engineers on the `booking` service for 85 clinics.",
+    "1. Led three engineers on a booking service for 85 clinics.",
+    "Led three engineers on a <b>booking</b> service for 85 clinics.",
+  ]) {
+    it(`reports a bullet the builders cannot print, so the reviser is told: ${text}`, () => {
+      // The numbered one is also read as an untraced number, as before.
+      assert.deepEqual(codesAt("bullet", text, FACT).filter((code) => code !== "number_untraced"), ["structure"]);
+    });
+  }
+
+  it("reports it in the headline, a skill and the letter too, once per line", () => {
+    const draft = cleanDraft();
+    draft.cv.headline = "# Product Engineer";
+    draft.cv.skills = [{ category: "Tools", items: ["`React`", "*Python*"] }];
+    draft.letter!.paragraphs[2].text = "> I would like to hear what the first months look like.";
+    assert.deepEqual(check(draft).map((i) => [i.code, i.where]), [
+      ["structure", "cv.headline"], ["structure", "cv.skills.0"], ["structure", "letter.p2"],
+    ]);
+  });
+
+  it("names no text of the draft in the message", () => {
+    const [issue] = check(draftWith("bullet", "**Led** three engineers on a booking service for 85 clinics.", FACT));
+    assert.doesNotMatch(issue.message, /Led|booking|clinics/);
+  });
+
+  it("leaves alone text that only needs its spacing tidied, and the reply, which is not built into a document", () => {
+    assert.deepEqual(codesAt("bullet", "  Led three engineers on a booking  service for 85 clinics. ", FACT), []);
+    assert.deepEqual(codesAt("reply", "- Thanks for writing. I have built portals in React and Node.js.", ["e0.s1.b0"]), []);
+  });
+});
+
 describe("checkDraft: superseded skills", () => {
   it("does not accept a skill whose group a fact file replaced", () => {
     const master: unknown = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/cv-pack/master_cv.json"), "utf8"));

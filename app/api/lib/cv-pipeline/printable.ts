@@ -82,14 +82,26 @@ const EDGE_WHITESPACE = /^\s|\s$/u;
 const INLINE_MARKUP = /[*`]|~~|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|<[\p{L}\/!]|\]\(|!\[/u;
 const HTTP_URL = /^https?:\/\/[^\s<>"{}|\\^`[\]]+$/iu;
 
+export type UnprintableReason = "start" | "numbered" | "edge" | "markup" | "bracket";
+
+/**
+ * Every rule of the text-field contract (see `toPrintableText`) that a
+ * non-empty value breaks, control characters aside. Empty: the builders print
+ * it. The code check uses this to tell the reviser what to fix before a
+ * document is built.
+ */
+export function unprintableReasons(value: string): UnprintableReason[] {
+  return [
+    ...(ALLOWED_START.test(value) ? [] : ["start" as const]),
+    ...(NUMBERED_ITEM.test(value) ? ["numbered" as const] : []),
+    ...(EDGE_WHITESPACE.test(value) ? ["edge" as const] : []),
+    ...(INLINE_MARKUP.test(value) ? ["markup" as const] : []),
+    ...(BRACKET_OR_BRACE.test(value) ? ["bracket" as const] : []),
+  ];
+}
+
 function isPrintableText(value: string): boolean {
-  return (
-    ALLOWED_START.test(value) &&
-    !NUMBERED_ITEM.test(value) &&
-    !EDGE_WHITESPACE.test(value) &&
-    !INLINE_MARKUP.test(value) &&
-    !BRACKET_OR_BRACE.test(value)
-  );
+  return unprintableReasons(value).length === 0;
 }
 
 /** The character rule alone passes `https://?` and a port that is no number, so the URL must parse too. */
