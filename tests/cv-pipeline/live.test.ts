@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { CliProviderError, type CliErrorKind } from "../../app/api/lib/cli-provider";
-import { classifyChatError, createStepChat, layoutWith } from "../../app/api/lib/cv-pipeline/live";
+import { classifyChatError, createLivePipelineDeps, createStepChat, layoutWith } from "../../app/api/lib/cv-pipeline/live";
+import type { CvPipelineDeps } from "../../app/api/lib/cv-pipeline/pipeline";
 import type { FailureKind } from "../../app/api/lib/cv-pipeline/step-runner";
-import type { PdfInspection } from "../../app/api/lib/cv-pipeline/types";
+import type { CvPipelineInput, Draft, PdfInspection, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
+import { cleanFixtureDraft, fixturePlan, FIXTURE_JOB } from "../helpers/cv-fixture-draft";
 import { RateLimitError } from "../../app/api/lib/errors";
 import type { ChatOptions, ChatResponse } from "../../app/api/lib/llm";
 
@@ -170,5 +172,74 @@ describe("layoutWith", () => {
       async () => ({ ok: false, error: "PDF inspection failed" })
     );
     assert.deepEqual(await unread(Buffer.from("x")), { ok: false, error: "PDF inspection failed" });
+  });
+});
+
+describe("createLivePipelineDeps: the code check it wires", () => {
+  let deps: CvPipelineDeps;
+  let plan: Plan;
+  let kind: RoleKind;
+  const input: CvPipelineInput = { jobDescription: FIXTURE_JOB, wantLetter: true, wantReply: true, wantPdf: false };
+
+  before(async () => {
+    deps = await createLivePipelineDeps({
+      packDir: "tests/fixtures/cv-pack",
+      roleKindsDir: "config/cv/role-kinds",
+      checkConfigDir: "config/cv",
+      chat: async () => {
+        throw new Error("no model is called in these tests");
+      },
+    });
+    plan = fixturePlan(deps.pack);
+    const found = deps.roleKinds.find((roleKind) => roleKind.id === "software-engineering");
+    assert.ok(found);
+    kind = found;
+  });
+
+  /** What the wired check reports, as `code@where`, each once. */
+  function found(draft: Draft, request: Partial<CvPipelineInput> = {}, planned: Partial<Plan> = {}, roleKind: RoleKind = kind): string[] {
+    return [...new Set(deps.check(draft, { ...plan, ...planned }, roleKind, { ...input, ...request }).map((issue) => `${issue.code}@${issue.where}`))].sort();
+  }
+
+  function withLetterLine(text: string): Draft {
+    const draft = cleanFixtureDraft();
+    draft.letter!.paragraphs[1] = { text, factIds: ["e1.b0"] };
+    return draft;
+  }
+
+  it("runs the real check on the loaded pack: a clean draft passes and an invented number does not", () => {
+    assert.deepEqual(found(cleanFixtureDraft()), []);
+    const draft = cleanFixtureDraft();
+    draft.cv.roles[1].bullets![0] = { text: "Led 999 engineers on a booking service for 85 clinics.", factIds: ["e1.b0"] };
+    assert.deepEqual(found(draft), ["number_untraced@cv.e1.b0"]);
+  });
+
+  it("gives the check the job description of the request", () => {
+    // The clean letter tells the company about its 500 depots: only the posting has that number.
+    assert.deepEqual(found(cleanFixtureDraft(), { jobDescription: "Fernhollow Freight is hiring a Product Engineer." }), ["number_untraced@letter.p1"]);
+  });
+
+  it("gives the check the research of the request", () => {
+    const draft = withLetterLine("You opened 77 sites.");
+    assert.deepEqual(found(draft, { research: "Fernhollow opened 77 sites." }), []);
+    assert.deepEqual(found(draft), ["number_untraced@letter.p1"]);
+  });
+
+  it("gives the check the company and the role of the request", () => {
+    const draft = cleanFixtureDraft();
+    draft.letter!.greeting = "Dear Zephyrine Labs team,";
+    draft.letter!.paragraphs[0] = { text: "I am applying for the Depot Systems Lead role at Zephyrine Labs.", factIds: [] };
+    const planned = { company: "Zephyrine Labs", jobTitle: "Depot Systems Lead" };
+    assert.deepEqual(found(draft, { company: "Zephyrine Labs", role: "Depot Systems Lead" }, planned), []);
+    assert.notDeepEqual(found(draft, { role: "Depot Systems Lead" }, planned), [], "without the company");
+    assert.notDeepEqual(found(draft, { company: "Zephyrine Labs" }, planned), [], "without the role");
+  });
+
+  it("gives the check the role kind, so it judges what that kind prints", () => {
+    const draft = cleanFixtureDraft();
+    draft.cv.roles = draft.cv.roles.filter((role) => role.roleId !== "e2");
+    assert.deepEqual(found(draft), ["structure@cv.e2"]);
+    const noExperience: RoleKind = { ...kind, omitSections: [...kind.omitSections, "experience"] };
+    assert.ok(!found(draft, {}, {}, noExperience).includes("structure@cv.e2"));
   });
 });
