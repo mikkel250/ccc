@@ -59,6 +59,10 @@ function setInflight(pending: Promise<MasterCvLoadResult> | undefined): void {
   }
 }
 
+// Use one descriptor to check and read a regular file. Do not follow symlinks
+// or wait for a writer if the configured path is a FIFO.
+const MASTER_CV_OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
 function isWorldReadable(mode: number): boolean {
   // Other-read bit (S_IROTH = 0o004)
   return (mode & 0o004) !== 0;
@@ -89,8 +93,7 @@ function loadFromEnvBody(raw: string): MasterCvLoadResult {
 async function loadFromPathAsync(filePath: string): Promise<MasterCvLoadResult> {
   let handle;
   try {
-    // O_NOFOLLOW: refuse to open via symlink; fstat/read use the same descriptor.
-    handle = await fsPromises.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    handle = await fsPromises.open(filePath, MASTER_CV_OPEN_FLAGS);
   } catch {
     return { ok: false, error: "Master CV configuration is unavailable" };
   }
@@ -115,9 +118,9 @@ async function loadFromPathAsync(filePath: string): Promise<MasterCvLoadResult> 
 
 /** Sync path load for smoke CLI / unit tests only — not used on the HTTP request path. */
 function loadFromPathSync(filePath: string): MasterCvLoadResult {
-  let fd: number | undefined;
+  let fd: number;
   try {
-    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(filePath, MASTER_CV_OPEN_FLAGS);
   } catch {
     return { ok: false, error: "Master CV configuration is unavailable" };
   }
@@ -136,12 +139,10 @@ function loadFromPathSync(filePath: string): MasterCvLoadResult {
   } catch {
     return { ok: false, error: "Master CV configuration is unavailable" };
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore close errors
-      }
+    try {
+      closeSync(fd);
+    } catch {
+      // Match async cleanup: a close error does not replace the load result.
     }
   }
 }

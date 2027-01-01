@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   rmSync,
   symlinkSync,
+  constants,
   promises as fsPromises,
 } from "node:fs";
 import { join } from "node:path";
@@ -201,7 +202,7 @@ describe("loadMasterCv", () => {
     process.env.MASTER_CV_PATH = path;
     delete process.env.MASTER_CV_JSON;
 
-    let opens = 0;
+    const openFlags: Parameters<typeof fsPromises.open>[1][] = [];
     let releaseOpen: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       releaseOpen = resolve;
@@ -211,7 +212,7 @@ describe("loadMasterCv", () => {
       fsPromises,
       "open",
       async (...args: Parameters<typeof fsPromises.open>) => {
-        opens += 1;
+        openFlags.push(args[1]);
         await gate;
         return realOpen(...args);
       }
@@ -221,7 +222,7 @@ describe("loadMasterCv", () => {
       const first = preloadMasterCv();
       const second = preloadMasterCv();
       await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(opens, 1);
+      assert.deepEqual(openFlags, [constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK]);
       releaseOpen();
       const [a, b] = await Promise.all([first, second]);
       assert.equal(a.ok, true);
