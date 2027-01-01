@@ -62,6 +62,21 @@ function webUrl(raw: string): string {
   return isPrintableLink(candidate) ? candidate : "";
 }
 
+/**
+ * The site a web address names: its host name without `www.` and without the
+ * final suffix (`www.site.example/me` gives `site`), in lower case. It is
+ * read from the parsed host, so a name in a path, a query or a longer host
+ * (`site.other.example`) never counts. Empty when `raw` is not a web address.
+ */
+function siteName(raw: string): string {
+  const url = webUrl(raw);
+  if (url === "") return "";
+  // `webUrl` returns only what `isPrintableLink` passed, and that parses.
+  const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  const suffixAt = host.lastIndexOf(".");
+  return suffixAt > 0 ? host.slice(0, suffixAt) : "";
+}
+
 /** Only copied prose gets this edit. Never rewrite a link target, address or model claim. */
 function copiedText(text: string): string {
   return text.includes("—") ? text.split("—").map((part) => part.trim()).join(", ") : text;
@@ -77,9 +92,10 @@ type CopiedFields = Pick<Pack, "name" | "contact" | "roles" | "sideProjects" | "
 /** The checker and both documents must see the same selected and formatted pack fields. */
 export function copiedFields(pack: Pack, plan: Plan, kind: RoleKind): CopiedFields {
   const shows = (section: CvSectionId): boolean => kind.sectionOrder.includes(section) && !kind.omitSections.includes(section);
+  // A configured label names a link by its label or by its site: a pack's label is often the address itself.
   const labels = kind.contactLinkLabels?.map((label) => label.trim().toLowerCase());
   const links = pack.contact.links
-    .filter((link) => !labels || labels.includes(link.label.trim().toLowerCase()))
+    .filter((link) => !labels || [link.label.trim().toLowerCase(), siteName(link.url), siteName(link.label)].some((name) => name !== "" && labels.includes(name)))
     .map((link) => ({ label: copiedText(link.label), url: webUrl(link.url) }));
   const planned = new Map(plan.roles.map((role) => [role.roleId, role.treatment]));
   const roles = pack.roles

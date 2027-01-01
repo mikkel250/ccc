@@ -154,7 +154,11 @@ export interface RoleKind {
    * section under this heading, straight after the first (e.g. "Additional Experience").
    */
   additionalExperienceHeading?: string;
-  /** Contact link labels to include (case-insensitive). Omitted means all, [] means none. */
+  /**
+   * Contact links to include, each named by its label or by its site (the
+   * host without `www.` and the final suffix: `LinkedIn` keeps a link to
+   * `linkedin.com/...`). Case-insensitive. Omitted means all, [] means none.
+   */
   contactLinkLabels?: string[];
   /** Sections never printed for this kind. */
   omitSections: CvSectionId[];

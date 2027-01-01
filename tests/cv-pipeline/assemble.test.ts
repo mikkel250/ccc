@@ -451,6 +451,35 @@ describe("assembleDocuments: copied fields", () => {
     assert.deepEqual(assembleDocuments(draft(), PLAN, pack, { ...KIND, contactLinkLabels: [] }).cv.links, []);
   });
 
+  it("keeps a contact link whose label is its address when a configured label names the site's host", () => {
+    const kind = { ...KIND, contactLinkLabels: ["LinkedIn"] };
+    const printed = (links: Pack["contact"]["links"]): string[] => {
+      const pack = structuredClone(PACK);
+      pack.contact.links = links;
+      return assembleDocuments(draft(), PLAN, pack, kind).cv.links.map((link) => link.label);
+    };
+    const kept = [
+      { label: "linkedin.com/in/wren-okafor", url: "https://www.linkedin.com/in/wren-okafor" },
+      { label: "Profile", url: "https://LinkedIn.com/in/wren-okafor" },
+      { label: "My profile", url: "linkedin.com/in/wren-okafor" },
+      { label: "www.linkedin.com/in/wren-okafor", url: "" },
+      { label: " linkedin ", url: "https://profile.example.test" },
+    ];
+    assert.deepEqual(printed(kept), kept.map((link) => link.label));
+    const dropped = [
+      { label: "Portfolio", url: "https://linkedin.example.com/in/wren" },
+      { label: "Portfolio", url: "https://notlinkedin.com/in/wren" },
+      { label: "Portfolio", url: "https://example.com/linkedin" },
+      { label: "Portfolio", url: "https://example.com/?site=linkedin.com" },
+      { label: "Portfolio", url: "https://linkedin.com.example.test/in/wren" },
+      { label: "Portfolio", url: "https://user@linkedin.com@example.test/in/wren" },
+      { label: "Portfolio", url: "mailto:wren@linkedin.com" },
+      { label: "linkedin profile", url: "https://profile.example.test" },
+      { label: "notlinkedin.com/in/wren", url: "" },
+    ];
+    assert.deepEqual(printed(dropped), []);
+  });
+
   it("displays uppercase names in ordinary case without retitling mixed-case names", () => {
     for (const [source, expected] of [["ÉVA-JANE O’NEIL", "Éva-Jane O’Neil"], ["Wren McLaren de Silva", "Wren McLaren de Silva"]]) {
       const out = assembleDocuments(draft(), PLAN, { ...PACK, name: source }, KIND);
