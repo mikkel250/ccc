@@ -306,6 +306,8 @@ export interface RepairContext {
   acceptable: (draft: Draft) => boolean;
   /** The unlisted skills of a printed draft with the facts that mention them. */
   skillEvidence: (printed: Draft) => SkillEvidence[];
+  /** Whether a line reworded to be shorter still has every number, hedge, status and absolute of the original. */
+  keepsNumbersAndQualifiers: (original: string, shortened: string) => boolean;
   /** Builds a draft's documents and lays them out. Undefined when they cannot be built. */
   render: (draft: Draft) => Promise<Rendering | undefined>;
   /** One model step, recorded in the run's telemetry. */
@@ -344,8 +346,9 @@ function notCompleted(message: string): Issue {
  * second repair.
  *
  * A shortened line is polish and never costs the run anything. It must be
- * shorter and cite exactly what its original cited, so the facts the draft
- * cites stay the same; if the second verify fails it, the original goes back,
+ * shorter, cite exactly what its original cited, so the facts the draft
+ * cites stay the same, and keep every number, hedge, status and absolute the
+ * original had; if the second verify fails it, the original goes back,
  * which has its verdict from the first verify under the same label, text and
  * citations.
  */
@@ -385,7 +388,12 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
 
   const replacements = answered.data.filter((replacement) => {
     const original = sound.get(replacement.where);
-    return !original || (replacement.text.length < original.text.length && replacement.factIds.join("\n") === original.factIds.join("\n"));
+    if (!original) return true;
+    return (
+      replacement.text.length < original.text.length &&
+      replacement.factIds.join("\n") === original.factIds.join("\n") &&
+      ctx.keepsNumbersAndQualifiers(original.text, replacement.text)
+    );
   });
   const applied = applyReplacements(first.draft, replacements, { check: ctx.check, replaceable, acceptable: ctx.acceptable });
   if (applied.replaced.length === 0) return unchanged(["The repair step gave no replacement that passed the checks, so the lines were left as they were."]);

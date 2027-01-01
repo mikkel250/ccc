@@ -8,6 +8,9 @@ import {
   type LayoutResult,
   type PipelineConfig,
 } from "../../app/api/lib/cv-pipeline/pipeline";
+import { join } from "node:path";
+import { keepsNumbersAndQualifiers } from "../../app/api/lib/cv-pipeline/check";
+import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { getParseLimits, parseDraft } from "../../app/api/lib/cv-pipeline/parse";
 import { listDraftLines, type StepPrompt } from "../../app/api/lib/cv-pipeline/prompts";
 import type { StepFailureReason, StepRequest, StepResult } from "../../app/api/lib/cv-pipeline/step-runner";
@@ -234,6 +237,7 @@ interface HarnessOptions {
   roleKinds?: RoleKind[];
   pack?: Pack;
   skillEvidence?: CvPipelineDeps["skillEvidence"];
+  keepsNumbersAndQualifiers?: CvPipelineDeps["keepsNumbersAndQualifiers"];
 }
 
 function harness(script: Script, options: HarnessOptions = {}) {
@@ -292,6 +296,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
     runStep,
     check: (draft) => (options.check ?? markerCheck)(draft),
     skillEvidence: options.skillEvidence ?? (() => []),
+    keepsNumbersAndQualifiers: options.keepsNumbersAndQualifiers ?? (() => true),
     build,
     layout,
     nonce: () => `n7q${(markers += 1)}`,
@@ -1719,6 +1724,30 @@ describe("runCvPipeline: lines that end in a single word are shortened in the on
     assert.deepEqual(codes(result), []);
     assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B", "E1-A runs on to a tail."]);
     assert.equal(result.letterText, "Opening paragraph.\n\nClosing runs to a tail.");
+  });
+
+  it("keeps the original when the shortened form drops a number or a qualifier the original had", async () => {
+    const config = await loadCheckConfig(join(process.cwd(), "config/cv"));
+    const write = ragged({ e0: [["Cut export time from about 40 minutes to 6 on the long tail.", 5], ["E0-B", 3]], e1: [["E1-A", 2]], letter: ["Opening paragraph."] });
+    const shortened = [
+      "Cut export time to 6 minutes on the tail",
+      "Cut export time from 40 minutes to 6 on the tail",
+    ];
+    for (const text of shortened) {
+      const { deps, requests } = harness(scripted(write, [{ where: "cv.e0.b0", text }]), {
+        ...on(1),
+        keepsNumbersAndQualifiers: (original, replacement) => keepsNumbersAndQualifiers(original, replacement, config),
+      });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"], text);
+      assert.equal(result.status, "ready");
+      assert.deepEqual(bulletsOf(result), ["Cut export time from about 40 minutes to 6 on the long tail.", "E0-B", "E1-A"]);
+    }
+    const { deps } = harness(scripted(write, [{ where: "cv.e0.b0", text: "Cut export time from about 40 minutes to 6 on the tail" }]), {
+      ...on(1),
+      keepsNumbersAndQualifiers: (original, replacement) => keepsNumbersAndQualifiers(original, replacement, config),
+    });
+    assert.deepEqual(bulletsOf(succeeded(await runCvPipeline(deps, INPUT))), ["Cut export time from about 40 minutes to 6 on the tail", "E0-B", "E1-A"], "one that keeps them all is taken");
   });
 
   it("goes back to the draft as it was when the documents no longer fit with an original put back", async () => {

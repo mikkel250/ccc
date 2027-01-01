@@ -250,6 +250,11 @@ describe("createLivePipelineDeps: the code check it wires", () => {
     assert.notDeepEqual(found(draft, { company: "Zephyrine Labs" }, planned), [], "without the role");
   });
 
+  it("reads a shortened line with the loaded check config: a dropped hedge is seen", () => {
+    assert.ok(deps.keepsNumbersAndQualifiers("Cut export time from about 40 minutes to 6 for the team", "Cut export time from about 40 minutes to 6"));
+    assert.ok(!deps.keepsNumbersAndQualifiers("Cut export time from about 40 minutes to 6", "Cut export time from 40 minutes to 6"));
+  });
+
   it("gives the check the role kind, so it judges what that kind prints", () => {
     const draft = cleanFixtureDraft();
     draft.cv.roles = draft.cv.roles.filter((role) => role.roleId !== "e2");

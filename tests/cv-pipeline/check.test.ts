@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assembleDocuments } from "../../app/api/lib/cv-pipeline/assemble";
-import { checkDraft, printableStrings, skillsFromFacts, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
+import { checkDraft, keepsNumbersAndQualifiers, printableStrings, skillsFromFacts, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
 import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { loadPack, packFromSources } from "../../app/api/lib/cv-pipeline/pack";
@@ -1153,6 +1153,44 @@ describe("skillsFromFacts", () => {
     assert.deepEqual(skillsFromFacts(draft, { ...plan, factIds }, pack, ctx.config), [
       { where: "cv.skills.0", skills: ["server-side caching", "Terraform"], factIds: [] },
     ]);
+  });
+});
+
+describe("keepsNumbersAndQualifiers", () => {
+  const keeps = (original: string, shortened: string) => keepsNumbersAndQualifiers(original, shortened, ctx.config);
+
+  it("passes a shorter line that still has every number, hedge, status and absolute of the original", () => {
+    assert.ok(keeps("Led the weekly planning meeting for the whole team", "Led weekly planning for the team"));
+    assert.ok(keeps("Cut export time from about 40 minutes to 6 minutes for the whole team", "Cut export time from about 40 minutes to 6 minutes"));
+    assert.ok(keeps("Built a proof of concept that saved an estimated $40K a year in fees", "Built a prototype saving an estimated $40K a year"));
+    assert.ok(keeps("Moved every customer over a weekend with no downtime at all", "Moved every customer with no downtime"));
+  });
+
+  it("refuses a line that lost a number, or has it with another unit or period", () => {
+    assert.ok(!keeps("Cut export time from about 40 minutes to 6", "Cut export time to 6 minutes"));
+    assert.ok(!keeps("Cut latency by 40% for 12 customers", "Cut latency by 40 for 12 customers"));
+    assert.ok(!keeps("Saved $40K a year in fees", "Saved $40K in fees"));
+    assert.ok(!keeps("Served 40 depots and 40 drivers", "Served 40 depots and drivers"), "a number stated twice is two numbers");
+  });
+
+  it("refuses a line that lost the hedge on a number", () => {
+    assert.ok(!keeps("Cut export time from about 40 minutes to 6 minutes", "Cut export time from 40 minutes to 6 minutes"));
+    assert.ok(!keeps("Saved an estimated $40K a year", "Saved $40K a year"));
+    assert.ok(!keeps("Handled up to 300 calls a day", "Handled 300 calls a day"));
+  });
+
+  it("refuses a line that lost a status or an absolute", () => {
+    assert.ok(!keeps("Built a proof of concept for route planning", "Built route planning"));
+    assert.ok(!keeps("Ran the pilot of the new rota", "Ran the new rota"));
+    assert.ok(!keeps("Moved every customer with no downtime", "Moved every customer"));
+    assert.ok(!keeps("Moved every customer with no downtime", "Moved customers with no downtime"));
+    assert.ok(!keeps("Never missed a delivery window", "Missed a delivery window"));
+  });
+
+  it("refuses text longer than the check reads, whatever it says", () => {
+    const long = "word ".repeat(ctx.config.limits.maxTextChars);
+    assert.ok(!keeps(long, "word"));
+    assert.ok(!keeps("word", long));
   });
 });
 

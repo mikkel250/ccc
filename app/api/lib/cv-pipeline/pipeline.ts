@@ -243,6 +243,8 @@ export interface CvPipelineDeps {
   check: (draft: Draft, plan: Plan, roleKind: RoleKind, input: CvPipelineInput) => Issue[];
   /** The draft's skills that are not on the master skills list, with the planned facts that mention them. For the verify step. */
   skillEvidence: (draft: Draft, plan: Plan) => SkillEvidence[];
+  /** Whether a line reworded to be shorter still has every number, hedge, status and absolute of the original. For the repair step. */
+  keepsNumbersAndQualifiers: (original: string, shortened: string) => boolean;
   /** Draft to Word files. Throws when a document cannot be built. */
   build: (draft: Draft, plan: Plan, roleKind: RoleKind) => Promise<BuiltDocuments>;
   /** Word file to PDF, plus what the pages look like. `error` is fixed, safe text. */
@@ -732,6 +734,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         printed,
         acceptable: (candidate) => canPrint(candidate) && parseDraft(JSON.stringify(candidate), wants).ok,
         skillEvidence: (shown) => deps.skillEvidence(shown, plan),
+        keepsNumbersAndQualifiers: deps.keepsNumbersAndQualifiers,
         render: async (candidate) => {
           try {
             const rebuilt = await deps.build(candidate, plan, roleKind);

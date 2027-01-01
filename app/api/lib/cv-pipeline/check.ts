@@ -329,6 +329,60 @@ export function skillsFromFacts(draft: Draft, plan: Plan, pack: Pack, config: Ch
   });
 }
 
+/** The absolute claims a text makes. Rules sharing an id are one absolute; a `noun` group makes the noun part of the claim. */
+function absoluteClaimsIn(text: string, rules: { id: string; pattern: RegExp }[]): { key: string; quote: string; start: number; end: number }[] {
+  return rules.flatMap(({ id, pattern }) =>
+    [...text.matchAll(pattern)].map((match) => ({
+      key: `${id}:${(match.groups?.noun ?? "").toLowerCase().replace(/s$/, "")}`,
+      quote: match[0],
+      start: match.index!,
+      end: match.index! + match[0].length,
+    }))
+  );
+}
+
+/**
+ * True when `shortened` still says everything `original` said that this check
+ * can read: every number with its unit, period and hedges (a number stated
+ * twice is two numbers), every status (proof of concept, pilot) and every
+ * absolute (never, no downtime, every customer). The signals are the ones
+ * `checkDraft` traces to facts, from the same config. For a line that is
+ * reworded only to be shorter: `checkDraft` looks at the numbers a line still
+ * has, and the verifier allows a detail to be left out, so neither would
+ * notice one that went missing. A text longer than the check reads is refused.
+ *
+ * It cannot see a plain "not": only the absolutes in the config are read.
+ */
+export function keepsNumbersAndQualifiers(original: string, shortened: string, config: CheckConfig): boolean {
+  if (original.length > config.limits.maxTextChars || shortened.length > config.limits.maxTextChars) return false;
+  const before = normaliseText(original);
+  const after = normaliseText(shortened);
+  const { hedges } = config.qualifiers;
+
+  const numbers = extractNumbers(before);
+  const kept = extractNumbers(after);
+  const unused = new Set(kept.keys());
+  for (const [index, number] of numbers.entries()) {
+    const needed = [...hedgeClassesFor(before, numbers, index, hedges)];
+    const same = [...unused].find((candidate) => {
+      if (!numbersMatch(number, kept[candidate])) return false;
+      const has = hedgeClassesFor(after, kept, candidate, hedges);
+      return needed.every((id) => has.has(id));
+    });
+    if (same === undefined) return false;
+    unused.delete(same);
+  }
+
+  for (const status of config.qualifiers.status) {
+    const pattern = compilePattern(status.terms.map(phrasePattern).join("|"));
+    if (pattern.test(before) && !pattern.test(after)) return false;
+  }
+
+  const absolutes = config.absolutes.map((rule) => ({ id: rule.id, pattern: compilePattern(rule.pattern, "g") }));
+  const stillClaimed = new Set(absoluteClaimsIn(after, absolutes).map((claim) => claim.key));
+  return absoluteClaimsIn(before, absolutes).every((claim) => stillClaimed.has(claim.key));
+}
+
 export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckContext): Issue[] {
   const { config } = ctx;
   const { limits } = config;
@@ -409,16 +463,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return disallowedCharacters(superscripts + normaliseText(fact.text).replace(/[\r\n]+/g, " "), extraCharacters);
   }
 
-  function absoluteClaims(text: string): { key: string; quote: string; start: number; end: number }[] {
-    return absolutes.flatMap(({ id, pattern }) =>
-      [...text.matchAll(pattern)].map((match) => ({
-        key: `${id}:${(match.groups?.noun ?? "").toLowerCase().replace(/s$/, "")}`,
-        quote: match[0],
-        start: match.index!,
-        end: match.index! + match[0].length,
-      }))
-    );
-  }
+  const absoluteClaims = (text: string) => absoluteClaimsIn(text, absolutes);
 
   const signalCache = new Map<string, FactSignals>();
   function signalsOf(fact: Fact): FactSignals {
