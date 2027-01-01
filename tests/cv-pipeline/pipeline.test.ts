@@ -47,7 +47,7 @@ const PACK: Pack = {
   education: [{ id: "ed0", text: "BSc Geography, Harrowgate College" }],
   certifications: [],
   facts: Object.fromEntries(FACTS.map((entry) => [entry.id, entry])),
-  guides: { voice: "Short sentences.", story: "A builder who talks to customers.", avoid: [] },
+  guides: { voice: "Short sentences.", story: "A builder who talks to customers.", avoid: [], privateNames: [] },
   banned: [],
   examples: [
     { name: "alder", cvText: "ALDER-CV-MARKER", letterText: "ALDER-LETTER", jdText: "Alder posting" },

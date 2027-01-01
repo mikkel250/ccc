@@ -616,6 +616,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
   const { pack, nonce, draft } = input;
   const lines = listClaimLines(draft, pack);
   const cited = new Set(lines.flatMap((line) => line.factIds));
+  const { privateNames } = pack.guides;
   const roleTitles = draft.cv.roles
     .map((role) => {
       const found = pack.roles.find((candidate) => candidate.id === role.roleId);
@@ -635,6 +636,14 @@ export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
     "- A line with no evidence ids is supported only if it claims nothing that needs evidence. The headline is supported when the roles and facts show the kind of work it names; it is unsupported when it claims a seniority, title, specialty or length of experience they do not show.",
     "- A `cv.skills.` line is a group label, a colon, then the skills in the group. The skills themselves have already been checked against the candidate's skills list: do not judge them. Judge the label only. It is supported when it does no more than name a kind of skill; it is unsupported when it says anything about what the candidate did, held, led or achieved, or states a level, a length of experience or a result.",
     "",
+    ...(privateNames.length
+      ? [
+          "# Private client names",
+          "",
+          "The names under \"Private client names\" must not be printed, whatever the evidence says. A line that names one of them, in full, shortened or abbreviated, is unsupported: quote the name and give \"private client name\" as the reason. A line that describes the client without naming it is judged like any other line.",
+          "",
+        ]
+      : []),
     "# Supported",
     "",
     "Wording is free. A line is supported when everything it says the candidate did, used, was responsible for or achieved is stated in its evidence. Rewording, shortening, reordering, combining two cited facts, leaving details out, and using the posting's own term for the same skill or activity are all fine.",
@@ -673,6 +682,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
     "The facts those lines cite:",
     fence("FACTS", cited.size ? renderFacts(pack, cited) : "(none cited)", nonce),
     "",
+    ...(privateNames.length ? ["Private client names:", fence("PRIVATE_NAMES", privateNames.map((line) => `- ${line}`).join("\n"), nonce), ""] : []),
     `Give your verdict on each of the ${lines.length} lines now.`,
   ].join("\n");
 

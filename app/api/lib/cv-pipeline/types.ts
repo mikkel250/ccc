@@ -118,8 +118,13 @@ export interface Pack {
   guides: {
     voice: string;
     story: string;
-    /** "Don't say" and "claims to avoid" lines collected from every doc. */
+    /** "Don't say" and "claims to avoid" lines collected from every doc, then one line per private client name. */
     avoid: string[];
+    /**
+     * The never-say line of each `clientNames` entry, also in `avoid`. Kept apart for the verify step, which
+     * gets no style rule but must fail a line that names a client. Private: never logged.
+     */
+    privateNames: string[];
   };
   banned: BannedRule[];
   examples: PackExample[];

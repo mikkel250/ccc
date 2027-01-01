@@ -146,6 +146,21 @@ describe("packFromSources", () => {
     assert.equal(test(4, "see x.y here"), true);
   });
 
+  it("puts one never-say line for each client name on the avoid list, and keeps those lines apart for the verifier", () => {
+    const pack = packFromSources(
+      sources({ docs: [doc('## Don\'t say\n- "guru"')], manifest: { clientNames: ["Vossbridge Mutual", "Vossbridge"] } })
+    );
+    assert.equal(pack.guides.privateNames.length, 2);
+    assert.ok(pack.guides.privateNames[0].includes('"Vossbridge Mutual"'));
+    assert.ok(pack.guides.privateNames[1].includes('"Vossbridge"'));
+    for (const line of pack.guides.privateNames) {
+      assert.match(line, /private client name/i);
+      assert.ok(pack.guides.avoid.includes(line));
+    }
+    assert.equal(pack.guides.avoid.length, 3);
+    assert.deepEqual(packFromSources(sources()).guides.privateNames, []);
+  });
+
   describe("client names and quoted phrases match on letters and digits", () => {
     const rules = (clientNames: string[], quoted: string[] = []) =>
       packFromSources(

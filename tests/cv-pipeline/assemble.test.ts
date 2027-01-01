@@ -50,7 +50,7 @@ const PACK: Pack = {
   ],
   certifications: [{ id: "c0", text: "First Aid at Work" }],
   facts: Object.fromEntries(FACTS.map((entry) => [entry.id, entry])),
-  guides: { voice: "", story: "", avoid: [] },
+  guides: { voice: "", story: "", avoid: [], privateNames: [] },
   banned: [],
   examples: [],
 };

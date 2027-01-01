@@ -53,6 +53,7 @@ const PACK: Pack = {
     voice: "VOICE-GUIDE-MARKER short sentences.",
     story: "STORY-MARKER wants to be seen as a builder who talks to customers.",
     avoid: ["never say rockstar"],
+    privateNames: [],
   },
   banned: [],
   examples: [],
@@ -392,6 +393,31 @@ describe("buildWritePrompt", () => {
     assert.ok(hourly.user.includes('"Relevant Experience"'));
     assert.ok(hourly.user.includes('"Additional Experience"'));
     assert.ok(hourly.user.includes("- e0: line, second experience section"));
+  });
+});
+
+describe("private client names", () => {
+  const line = '"Vossbridge Mutual" is a private client name. Describe the client instead.';
+  const pack: Pack = { ...PACK, guides: { ...PACK.guides, avoid: [...PACK.guides.avoid, line], privateNames: [line] } };
+
+  it("tells the writer, the reviser, the reviewer and the verifier each name, as fenced text", () => {
+    const shared = { jobDescription: JOB, plan: PLAN, pack, roleKind: KIND, wantLetter: true, wantReply: false, nonce: NONCE };
+    assertOnlyInsideFence(buildWritePrompt({ ...shared, examples: [], exampleIsClose: false }), "NEVER_SAY", "Vossbridge Mutual");
+    assertOnlyInsideFence(buildRevisePrompt({ ...shared, draft: DRAFT, issues: [], problems: [] }), "NEVER_SAY", "Vossbridge Mutual");
+    assertOnlyInsideFence(buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack, factIds: PLAN.factIds, nonce: NONCE }), "NEVER_SAY", "Vossbridge Mutual");
+    const verify = buildVerifyPrompt({ jobDescription: JOB, draft: DRAFT, pack, nonce: NONCE });
+    assertOnlyInsideFence(verify, "PRIVATE_NAMES", "Vossbridge Mutual");
+    assert.ok(verify.system.includes("# Private client names"), "the verifier is told what to do with a private name");
+  });
+
+  it("gives the verifier the private names only, not the rest of the never-say list", () => {
+    const verify = buildVerifyPrompt({ jobDescription: JOB, draft: DRAFT, pack, nonce: NONCE });
+    assert.ok(!`${verify.system}\n${verify.user}`.includes("never say rockstar"));
+  });
+
+  it("says nothing about private names to the verifier when the pack lists none", () => {
+    const verify = buildVerifyPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, nonce: NONCE });
+    assert.ok(!`${verify.system}\n${verify.user}`.includes("PRIVATE_NAMES"));
   });
 });
 

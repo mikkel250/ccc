@@ -26,6 +26,11 @@
  * that `scope` and applies only to draft lines citing a fact of it. Rules from
  * unscoped files, the guides and the manifest apply to every printed string.
  *
+ * Client names: each `clientNames` entry is banned as written (a rule of kind
+ * `client`) and gets one line on `guides.avoid`, so the models know it is
+ * private. Only listed forms are banned by code: every short form of a name
+ * needs its own entry.
+ *
  * `supersedes` hides master facts a fact file replaces. A hidden skill group,
  * education line, certification or project heading also leaves `pack.skills`,
  * `pack.education`, `pack.certifications` and the role's `subroles`.
@@ -510,6 +515,11 @@ export function packFromSources(sources: PackSources): Pack {
     for (const line of readDocLines(text, avoidHeading)) if (line.avoid) collectAvoid(`guide-${name}`, line);
   }
 
+  // The code check matches a listed name only. These lines tell the models the name is private, so a
+  // shortened form they were never told about can still be caught by the reviewer or the verifier.
+  const privateNames = manifest.clientNames.map((name) => `"${name}" is a private client name. Describe the client instead.`);
+  avoid.push(...privateNames);
+
   const { referenceExample } = manifest;
   if (referenceExample !== undefined && !sources.examples.some((example) => example.name === referenceExample)) {
     throw new ServiceError("pack.json referenceExample does not match an example folder");
@@ -521,7 +531,7 @@ export function packFromSources(sources: PackSources): Pack {
     skills: master.skills.filter((group) => isKept(group.id)),
     education: master.education.filter((entry) => isKept(entry.id)),
     certifications: master.certifications.filter((entry) => isKept(entry.id)),
-    guides: { ...sources.guides, avoid },
+    guides: { ...sources.guides, avoid, privateNames },
     banned,
     examples: sources.examples,
     ...(referenceExample === undefined ? {} : { referenceExample }),
