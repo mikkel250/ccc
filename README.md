@@ -1,11 +1,11 @@
 # CV Tailoring API
 
-Next.js 16 backend: `POST /api/tailor-cv` curates a JD-specific CV JSON from a private master JSON, mechanically renders `.docx`, and returns both artifacts. An inbox worker in this process (Gmail label → draft + attach) is specified in [docs/plans/2026-09-05-002-feat-inbox-worker-plan.md](docs/plans/2026-09-05-002-feat-inbox-worker-plan.md); no product UI in v1.
+Next.js 16 backend: `POST /api/tailor-cv` curates a JD-specific CV JSON from a private master JSON, mechanically renders `.docx`, and returns both artifacts. An inbox worker in this process (Gmail label → draft + attach) is described in [docs/plans/2026-09-05-002-feat-inbox-worker-plan.md](docs/plans/2026-09-05-002-feat-inbox-worker-plan.md); no product UI in v1.
 
 ## Overview
 
-- **What it does:** Master JSON → curator LLM → schema validate → mechanical `.docx`; returns base64 Word + curated JSON + builder version. Strict-path reply text (M8.1, HTTP) and Gmail drafts (M8.2–M8.6, in-process worker) are specified, not shipped yet.
-- **Who calls it:** Smoke CLI is the current HTTP caller (`POST /api/tailor-cv` + Bearer). The planned inbox worker invokes the tailor pipeline in-process and is not an HTTP API presenter. Seekers never hold the key.
+- **What it does:** Master JSON → curator LLM → schema validate → mechanical `.docx`; returns base64 Word + curated JSON + builder version. Strict reply text ships on `POST /api/tailor-cv` (M8.1). The inbox worker runs locally with `npm run inbox:scan` (reads `.env`, not `.env.local`; needs `INBOX_SCAN_ENABLED=1` and Gmail credentials, see [testing](docs/test/TESTING.md)); Railway can schedule the same job if configured.
+- **Who calls it:** Smoke CLI is the current HTTP caller (`POST /api/tailor-cv` + Bearer). The inbox worker invokes the tailor pipeline in-process and is not an HTTP API presenter. Seekers never hold the key.
 - **No product UI, no database** (stateless tailor). Auth = shared secret (`TAILOR_API_KEY`).
 
 ---
@@ -98,7 +98,7 @@ See [`docs/test/TESTING.md`](docs/test/TESTING.md).
 
 ## Deployment (Railway)
 
-Default v1 host for **sync** tailor and the serial inbox scan (`npm run inbox:scan`). Vercel Hobby fluid functions cap at 300s, so a multi-minute call or a multi-message scan can still time out there. Deferred batch polling is cron-friendly and could use Vercel later without moving sync off Railway. Local `npm run inbox:scan` / `npm run dev` need no hosting. Unattended runs use `railway.inbox-scan.toml`.
+CCC currently runs locally; Railway is not connected. If hosting on Railway, configure the web service with `railway.toml`. Scheduled inbox scans require a **separate** Railway service configured to use [`railway.inbox-scan.toml`](railway.inbox-scan.toml). The web service alone does not run scans.
 
 - Config: [`railway.toml`](railway.toml), [`.env.example`](.env.example).
 - Rationale: [`docs/arch/README.md#deployment-hosting-railway-vs-vercel`](docs/arch/README.md#deployment-hosting-railway-vs-vercel)

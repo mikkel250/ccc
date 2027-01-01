@@ -1,5 +1,7 @@
 # Sam Struan 8-Part CV Framework
 
+> **Partly historical.** The Markdown output this page describes is retired: production tailoring returns JSON and builds the `.docx` in code. The eight-part order is still live in the `<framework>` block of [`curator-prompt.ts`](../app/api/lib/curator-prompt.ts). Where the two differ, the prompt is right.
+
 Historical reference for the pre-curator markdown tailor output (recoverable from git history). Production tailor uses the JSON curator (`app/api/lib/curator-prompt.ts`) and mechanical `json-docx-builder.ts`; this document still describes the Struan section model used by legacy eval format scoring (`app/api/lib/eval-format.ts`).
 
 ## Overview
