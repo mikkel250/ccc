@@ -675,6 +675,13 @@ describe("checkDraft: absolutes", () => {
     assert.deepEqual(codesAt("bullet", "Ran bookings with no errors or complaints.", ["e1.b0"], {}, errors), ["absolute_unsupported"]);
   });
 
+  it("does not read the end of a larger percentage as 100%", () => {
+    const grown = packWithFacts({ "e1.b0": "Led three engineers on a booking service for 85 clinics and grew bookings by 1100%." });
+    assert.deepEqual(codesAt("bullet", "Led three engineers and grew bookings by 1,100%.", ["e1.b0"], {}, grown), []);
+    assert.deepEqual(codesAt("bullet", "Led three engineers and grew bookings by 2.100%.", ["e1.b0"]), ["number_untraced"]);
+    assert.deepEqual(codesAt("bullet", "Led three engineers and moved 100% of bookings.", ["e1.b0"], {}, grown), ["absolute_unsupported"]);
+  });
+
   it("reports zero downtime once, not also as an untraced number", () => {
     const codes = codesAt("bullet", "Ran the booking service with zero downtime.", ["e1.b0"]);
     assert.deepEqual(codes, ["absolute_unsupported"]);
@@ -1039,6 +1046,18 @@ describe("checkDraft: conditional topics", () => {
     assert.deepEqual(check(draft, { jobDescription: AI_JOB }, { jdAsksForAiCoding: true }, paired), []);
     assert.equal(topics(check(draft, {}, {}, paired)), 1);
   });
+});
+
+describe("checkDraft: conditional topics, each tool the job can name", () => {
+  for (const tool of ["Aider", "Cline"]) {
+    it(`lets the draft mention ${tool} when the job asks for it`, () => {
+      const draft = draftWith("letter", `I led three engineers and write code with ${tool}.`, ["e1.b0"]);
+      const paired = packWithFacts({ "e1.b0": `Led a team of three engineers on the booking service used by 85 clinics, pairing with ${tool}.` });
+      const asked = { jobDescription: `${JOB}\nOur engineers pair with ${tool} every day.` };
+      assert.deepEqual(check(draft, asked, { jdAsksForAiCoding: true }, paired), []);
+      assert.deepEqual(check(draft, {}, { jdAsksForAiCoding: true }, paired).map((i) => i.code), ["conditional_topic"]);
+    });
+  }
 });
 
 describe("checkDraft: first person", () => {
