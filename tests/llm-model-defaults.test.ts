@@ -2,6 +2,8 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
+import { NodeSDK } from "@opentelemetry/sdk-node";
+import { trace } from "@opentelemetry/api";
 import {
   chat,
   callDeepSeek,
@@ -173,6 +175,72 @@ describe("provider default models", () => {
     );
 
     assert.equal(capturedModel, "claude-sonnet-4-6");
+  });
+
+  it("callAnthropic uses the provider's default sampling even with an explicit temperature", async () => {
+    const mockClient = {
+      messages: {
+        create: async (params: { model: string }) => {
+          assert.equal(Object.hasOwn(params, "temperature"), false);
+          assert.equal(params.model, "claude-sonnet-5-6");
+          return {
+            model: params.model,
+            content: [{ type: "text", text: "ok" }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: "end_turn",
+          };
+        },
+      },
+    } as unknown as Anthropic;
+
+    const result = await callAnthropic([{ role: "user", content: "Hi" }], "System", {
+      anthropicClient: mockClient,
+      model: "anthropic/claude-sonnet-5-6",
+      temperature: 0.3,
+    });
+
+    assert.equal(result.content, "ok");
+  });
+
+  it("does not export SDK spans for direct Anthropic requests", async (t) => {
+    const env = ["ANTHROPIC_API_KEY", "ANTHROPIC_OPEN_TELEMETRY"] as const;
+    const saved = env.map((key) => process.env[key]);
+    const exported: string[] = [];
+    const sdk = new NodeSDK({
+      autoDetectResources: false,
+      traceExporter: {
+        export(spans, done) {
+          exported.push(...spans.map((span) => span.name));
+          done({ code: 0 });
+        },
+        async shutdown() {},
+      },
+    });
+    process.env.ANTHROPIC_API_KEY = "invented-test-key";
+    process.env.ANTHROPIC_OPEN_TELEMETRY = "true";
+    t.mock.method(globalThis, "fetch", async () => Response.json({
+      model: "claude-sonnet-5-6",
+      content: [{ type: "text", text: "ok" }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+      stop_reason: "end_turn",
+    }));
+
+    try {
+      sdk.start();
+      const result = await callAnthropic([{ role: "user", content: "Hi" }], "System", {
+        model: "anthropic/claude-sonnet-5-6",
+      });
+      assert.equal(result.content, "ok");
+    } finally {
+      await sdk.shutdown();
+      trace.disable();
+      env.forEach((key, index) => {
+        const value = saved[index];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      });
+    }
+    assert.deepEqual(exported, []);
   });
 
   it("callAnthropic passes through pinned versioned model IDs", async () => {

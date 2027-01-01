@@ -1,8 +1,8 @@
 # Sam Struan 8-Part CV Framework
 
-> **Historical (pre–JSON curator).** Production tailoring grounds on master CV JSON (`master-cv.schema.json`, curator prompt in `app/api/lib/curator-prompt.ts`). See [json curator pipeline](./plans/2026-07-20-001-feat-json-curator-cv-pipeline-plan.md).
+> **Partly historical.** The Markdown output this page describes is retired: production tailoring returns JSON and builds the `.docx` in code. The eight-part order is still live in the `<framework>` block of [`curator-prompt.ts`](../app/api/lib/curator-prompt.ts). Where the two differ, the prompt is right.
 
-Reference for the legacy Markdown CV baseline. The retired `app/api/lib/cv-prompt.ts` / Langfuse `cv-tailor-system` path used this structure in strict Markdown.
+Historical reference for the pre-curator markdown tailor output (recoverable from git history). Production tailor uses the JSON curator (`app/api/lib/curator-prompt.ts`) and mechanical `json-docx-builder.ts`; this document still describes the Struan section model used by legacy eval format scoring (`app/api/lib/eval-format.ts`).
 
 ## Overview
 
@@ -16,7 +16,7 @@ Sam Struan’s framework separates **what you tailor per application** from **wh
 
 **Include:** City and state (or region), cell/phone, email, LinkedIn. For creative or technical roles, add portfolio or GitHub when relevant. For 100% remote US roles, include location when required for tax/payroll compliance.
 
-**Do not:** Invent contact details not in the master CV JSON.
+**Do not:** Invent contact details not in the knowledge base.
 
 ---
 
@@ -124,4 +124,4 @@ Forbidden in model output: HTML, tables, JSON, code fences.
 
 ## Grounding rule
 
-Every fact must appear in the resolved master CV JSON. The curator does not invent employers, dates, metrics, or tools.
+Every fact must appear in the Master CV (today: `MASTER_CV_JSON` / `MASTER_CV_PATH`). The tailoring API does not invent employers, dates, metrics, or tools.

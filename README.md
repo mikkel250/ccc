@@ -4,7 +4,7 @@ Next.js 16 backend: `POST /api/tailor-cv` curates a JD-specific CV JSON from a p
 
 ## Overview
 
-- **What it does:** Master JSON → curator LLM → schema validate → mechanical `.docx`; returns base64 Word + curated JSON + builder version. Strict reply text ships on `POST /api/tailor-cv` (M8.1). The inbox worker runs locally with `npm run inbox:scan`; Railway can schedule the same job if configured.
+- **What it does:** Master JSON → curator LLM → schema validate → mechanical `.docx`; returns base64 Word + curated JSON + builder version. Strict reply text ships on `POST /api/tailor-cv` (M8.1). The inbox worker runs locally with `npm run inbox:scan` (reads `.env`, not `.env.local`; needs `INBOX_SCAN_ENABLED=1` and Gmail credentials, see [testing](docs/test/TESTING.md)); Railway can schedule the same job if configured.
 - **Who calls it:** Smoke CLI is the current HTTP caller (`POST /api/tailor-cv` + Bearer). The inbox worker invokes the tailor pipeline in-process and is not an HTTP API presenter. Seekers never hold the key.
 - **No product UI, no database** (stateless tailor). Auth = shared secret (`TAILOR_API_KEY`).
 

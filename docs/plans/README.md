@@ -8,13 +8,13 @@ Lanes (`lfg` / `operator` / `parked` / `awaiting-merge`) mark whether drain may 
 
 ## Active milestone
 
-**M8.6 — Railway schedule for the same scan job** — [plan](./2026-09-06-008-feat-railway-inbox-cron-plan.md). Lane: awaiting-merge
+None on `main`. The CV pipeline is in review in PR #103, which updates this board when it merges.
 
 Shipped on `main`: JSON curator API, auth/rate-limit, smoke library, flexible cover-letter DOCX, LLM-judge retirement, this README.
 
 Operator focus (STRATEGY, not `/ce-work`): in-field `strict` submit bar. Lane: operator
 
-Drain has no eligible `lfg` rows. It skips work in `awaiting-merge`, `operator`, and `parked` lanes. Inbox product contract: [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md).
+Drain: no `lfg` row is open, so Drain has nothing to pick. Inbox product contract: [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md).
 
 ## Milestones (build order)
 
@@ -26,14 +26,14 @@ Drain has no eligible `lfg` rows. It skips work in `awaiting-merge`, `operator`,
 | M4 | Smoke runner library + cover-letter DOCX (no judges) | done | [entrypoint extract](./2026-07-23-refactor-extract-entrypoint-complexity-plan.md) (U3 on `main`), [cover letter DOCX](./2026-07-28-feat-smoke-cover-letter-docx-plan.md) | Operator artifact loop | |
 | M5 | Retire LLM judges from tailor and smoke | done | [retire LLM judges](./2026-09-03-001-feat-retire-llm-judges-plan.md) | Single-pass tailor; human quality loop | |
 | M6 | Plans README as session-start north-star | done | [plans README roadmap](./2026-09-02-001-feat-plans-readme-roadmap-plan.md) | Agents read active milestone, not newest-dated plan | |
-| M7 | Cross-model parity matrix | in progress | [cross-model parity](./2026-09-06-002-feat-cross-model-parity-matrix-plan.md) | Production confidence across providers | awaiting-merge |
+| M7 | Cross-model parity matrix | done | [cross-model parity](./2026-09-06-002-feat-cross-model-parity-matrix-plan.md) (PR #46) | Production confidence across providers | |
 | M8.1 | Strict reply text on `POST /api/tailor-cv` | done | [strict reply text](./2026-09-06-003-feat-strict-reply-text-plan.md) — shipped on strict HTTP + smoke; inbox in-process path stacks on M8.4 | Smoke yields a sendable recruiter reply plus CV artifacts | |
-| M8.2 | Gmail auth + list labeled mail | in progress | [gmail auth + list](./2026-09-06-004-feat-gmail-auth-list-plan.md) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R6, R13, R15, R16 | Local list of recruiter-labeled messages without creating drafts | awaiting-merge |
-| M8.3 | Body extract + processed-ID store | done | [inbox extract + store](./2026-09-06-005-feat-inbox-extract-store-plan.md) — `tests/inbox-processed-store.test.ts`, `tests/gmail-body.test.ts` on `main` | Second extract of the same message is a no-op after the first mark | |
-| M8.4 | Tailor from a labeled message | in progress | [in-process tailor](./2026-09-06-006-feat-in-process-tailor-plan.md) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R8 | In-process strict tailor returns `.docx` and reply text without public rate-limit buckets | awaiting-merge |
-| M8.5 | Thread draft + attach + body | in progress | [gmail thread draft](./2026-09-06-007-feat-gmail-thread-draft-plan.md) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R10, R11, R13 | Local scan creates a Gmail reply draft with body and CV `.docx` | awaiting-merge |
-| M8.6 | Railway schedule for the same scan job | in progress | [railway inbox cron](./2026-09-06-008-feat-railway-inbox-cron-plan.md) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R14 | Deploy scans while the laptop is closed; reruns skip processed ids | awaiting-merge |
-| | Per-user tailor rate-limit keys | in progress | [per-user tailor rate-limit keys](./2026-11-11-0004-feat-session-id-rate-limit-plan.md) | Signed-in BFF users sharing loopback get independent tailor ceilings | awaiting-merge |
+| M8.2 | Gmail auth + list labeled mail | done | [gmail auth + list](./2026-09-06-004-feat-gmail-auth-list-plan.md) (PR #48) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R6, R13, R15, R16 | Local list of recruiter-labeled messages without creating drafts | |
+| M8.3 | Body extract + processed-ID store | done | [inbox extract + store](./2026-09-06-005-feat-inbox-extract-store-plan.md) (PR #49) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R7, R10, R12 | Second extract of the same message is a no-op after the first mark | |
+| M8.4 | Tailor from a labeled message | done | [in-process tailor](./2026-09-06-006-feat-in-process-tailor-plan.md) (PR #50) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R8 | In-process strict tailor returns `.docx` and reply text without public rate-limit buckets | |
+| M8.5 | Thread draft + attach + body | done | [gmail thread draft](./2026-09-06-007-feat-gmail-thread-draft-plan.md) (PR #51) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R10, R11, R13 | Local scan creates a Gmail reply draft with body and CV `.docx` | |
+| M8.6 | Railway schedule for the same scan job | done | [railway inbox cron](./2026-09-06-008-feat-railway-inbox-cron-plan.md) (PR #52; Railway is not connected) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R14 | Deploy scans while the laptop is closed; reruns skip processed ids | |
+| | Per-user tailor rate-limit keys | done | [per-user tailor rate-limit keys](./2026-11-11-0004-feat-session-id-rate-limit-plan.md) (PR #76) | Signed-in BFF users sharing loopback get independent tailor ceilings | |
 
 M5–M6 numbering here is the *current* board. Historical “M5 tenure honesty” / “M6 holistic smoke judge” from the first README pass are retired or parked below — do not treat those old labels as live work.
 

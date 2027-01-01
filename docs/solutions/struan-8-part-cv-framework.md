@@ -6,7 +6,7 @@ source: docs/struan-8-part-cv-framework.md
 
 # Sam Struan 8-Part CV Framework
 
-> **Historical.** Shipped tailoring uses JSON curation (`master-cv.schema.json`, `curator-prompt.ts`), not eight-part Markdown. Kept for pivot-era context.
+> **Partly historical.** The Markdown output this page describes is retired: production tailoring returns JSON and builds the `.docx` in code. The eight-part order is still live in the `<framework>` block of [`curator-prompt.ts`](../../app/api/lib/curator-prompt.ts). Where the two differ, the prompt is right.
 
 ## Problem
 LLM-generated CVs hallucinate when the entire document is treated as a rewriting target. Rewriting everything per JD invites inconsistency, fabrication, and attention dilution. Recruiters also lack company context that would make accomplishment bullets credible.
@@ -26,8 +26,9 @@ Separate the CV into **stable sections** (factual, unchanging) and **one tailori
 ### Key architectural decisions
 - **Stable/factual separation** reduces hallucination surface — only part 3 changes meaningfully per JD
 - **Company summaries** (part 6) frame bullets in believable scale — one of the most overlooked résumé sections
-- **Grounding rule (current):** every fact must appear in master CV JSON; no invented employers, dates, metrics, or tools
-- **Legacy output:** strict Markdown eight-part doc (pre–JSON curator); mechanical `.docx` today is `json-docx-builder.ts`
+- **Grounding rule:** every fact must appear in the Master CV; no invented employers, dates, metrics, or tools
+- **Strict Markdown output only** — no HTML, tables, JSON, or code fences (legacy markdown-era docx path; eval format scorer only today)
+- Production tailor uses JSON curator + `json-docx-builder` — not this markdown prompt contract
 
 ## See Also
 - [Original source](docs/struan-8-part-cv-framework.md)
