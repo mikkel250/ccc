@@ -6,6 +6,8 @@ source: docs/struan-8-part-cv-framework.md
 
 # Sam Struan 8-Part CV Framework
 
+> **Partly historical.** The Markdown output this page describes is retired: production tailoring returns JSON and builds the `.docx` in code. The eight-part order is still live in the `<framework>` block of [`curator-prompt.ts`](../../app/api/lib/curator-prompt.ts). Where the two differ, the prompt is right.
+
 ## Problem
 LLM-generated CVs hallucinate when the entire document is treated as a rewriting target. Rewriting everything per JD invites inconsistency, fabrication, and attention dilution. Recruiters also lack company context that would make accomplishment bullets credible.
 
