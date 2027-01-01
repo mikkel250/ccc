@@ -207,6 +207,7 @@ interface HarnessOptions {
   orphan?: boolean;
   buildThrows?: boolean;
   roleKinds?: RoleKind[];
+  pack?: Pack;
 }
 
 function harness(script: Script, options: HarnessOptions = {}) {
@@ -254,7 +255,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
   };
 
   const deps: CvPipelineDeps = {
-    pack: PACK,
+    pack: options.pack ?? PACK,
     roleKinds: options.roleKinds ?? [KIND, HOURLY],
     config: { ...CONFIG, ...options.config },
     runStep,
@@ -340,12 +341,47 @@ describe("runCvPipeline: examples", () => {
     assert.ok(result.reviewerNotes.some((note) => note.includes("craft only")));
   });
 
-  it("says so when the example is not close to the job", async () => {
-    const { deps, requests } = harness({ plan: [planJson({ example: { name: "alder", close: false } })], write: [draftJson()], review: [reviewJson()] });
-    const result = succeeded(await runCvPipeline(deps, INPUT));
-    assert.equal(result.exampleUsed, "alder");
-    assert.ok(`${requests[1].prompt.system}${requests[1].prompt.user}`.includes("ALDER-CV-MARKER"));
+  /** Runs with a planner that names `alder` without calling it close, and returns what the writer was shown. */
+  const notClose = async (options: HarnessOptions, input: CvPipelineInput = INPUT) => {
+    const { deps, requests } = harness({ plan: [planJson({ example: { name: "alder", close: false } })], write: [draftJson()], review: [reviewJson()] }, options);
+    const result = succeeded(await runCvPipeline(deps, input));
+    return { result, writer: `${requests[1].prompt.system}${requests[1].prompt.user}` };
+  };
+
+  it("shows the configured craft example, not the planner's, when the planner calls none close, and says so", async () => {
+    const { result, writer } = await notClose({});
+    assert.equal(result.exampleUsed, "birch");
+    assert.ok(writer.includes("BIRCH-CV-MARKER"));
+    assert.ok(!writer.includes("ALDER-CV-MARKER"), "an example the planner did not call close is not its to choose");
+    assert.ok(writer.includes("learn only craft from it"));
     assert.ok(result.reviewerNotes.some((note) => note.includes("craft only")));
+  });
+
+  it("shows the pack's reference example for craft when no craft example is configured", async () => {
+    const { result, writer } = await notClose({ config: { craftExample: "" }, pack: { ...PACK, referenceExample: "birch" } });
+    assert.equal(result.exampleUsed, "birch");
+    assert.ok(writer.includes("BIRCH-CV-MARKER") && !writer.includes("ALDER-CV-MARKER"));
+  });
+
+  it("puts the configured craft example before the pack's reference example", async () => {
+    const { result } = await notClose({ config: { craftExample: "Birch" }, pack: { ...PACK, referenceExample: "alder" } });
+    assert.equal(result.exampleUsed, "birch");
+  });
+
+  it("shows no example when none is close and no craft example is named", async () => {
+    const { result, writer } = await notClose({ config: { craftExample: "" } });
+    assert.equal(result.exampleUsed, null);
+    assert.ok(writer.includes("No finished example is available"));
+    assert.ok(!writer.includes("ALDER-CV-MARKER") && !writer.includes("BIRCH-CV-MARKER"));
+  });
+
+  it("never shows a withheld craft example, configured or from the pack", async () => {
+    const withheld = { ...INPUT, excludeExamples: ["birch"] };
+    for (const options of [{}, { config: { craftExample: "" }, pack: { ...PACK, referenceExample: "birch" } }]) {
+      const { result, writer } = await notClose(options, withheld);
+      assert.equal(result.exampleUsed, null);
+      assert.ok(!writer.includes("BIRCH-CV-MARKER") && !writer.includes("ALDER-CV-MARKER"));
+    }
   });
 
   it("runs without an example when none is left", async () => {

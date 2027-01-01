@@ -84,7 +84,7 @@ export interface PipelineConfig {
   trimLinesPerBullet: number;
   /** When true, a layout that could not be checked is an error, not a warning. */
   requireLayout: boolean;
-  /** Example used for craft only when the planner finds none close to the job. Empty: none. */
+  /** Example shown for craft only when the planner finds none close to the job. Empty: the pack's reference example, if it names one. */
   craftExample: string;
   /** Reviewer problem kinds that block `ready` when their words survive the revision. */
   blockingReviewKinds: ReviewProblemKind[];
@@ -431,10 +431,13 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   const roleKind = deps.roleKinds.find((kind) => kind.id === plan.roleKind);
   if (!roleKind) return { ok: false, error: "Unknown role kind", status: 422, steps };
 
-  // 2. Write, with the closest example or, failing that, one for craft only.
-  const chosen = examples.find((example) => example.name === plan.example.name);
-  const example = chosen ?? examples.find((candidate) => candidate.name.toLowerCase() === config.craftExample.toLowerCase());
-  const exampleIsClose = chosen !== undefined && plan.example.close;
+  // 2. Write, with the example the planner called close or, failing that, one for craft only. The
+  // planner chooses only a close example: the craft example is the configured one, else the pack's
+  // reference example, and never a withheld one (`examples` holds none).
+  const close = plan.example.close ? examples.find((candidate) => candidate.name === plan.example.name) : undefined;
+  const craftName = (config.craftExample || pack.referenceExample || "").toLowerCase();
+  const example = close ?? examples.find((candidate) => candidate.name.toLowerCase() === craftName);
+  const exampleIsClose = close !== undefined;
   if (example && !exampleIsClose) {
     notes.push(`No finished example is close to this kind of role. The "${example.name}" example was shown to the writer for craft only (structure and level of detail), not for content.`);
   }

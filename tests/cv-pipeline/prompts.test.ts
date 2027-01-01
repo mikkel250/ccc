@@ -301,6 +301,11 @@ describe("buildPlanPrompt", () => {
     assert.ok(!prompt.user.includes("ALDER-CV-MARKER"), "an example with a posting is described by the posting");
   });
 
+  it("asks the planner only whether an example is close: the craft example is not the planner's to pick", () => {
+    assert.ok(!/reference example/i.test(prompt.system), "the planner is not told which example the reference is, so it is not asked to name it");
+    assert.ok(prompt.system.includes("`name: null` with `close: false`"));
+  });
+
   it("says so when the caller fixed the role kind", () => {
     const forced = buildPlanPrompt({ jobDescription: JOB, pack: PACK, roleKinds: [KIND], forcedRoleKind: "field-hourly", examples: [], nonce: NONCE });
     assert.ok(forced.user.includes("`field-hourly`"));

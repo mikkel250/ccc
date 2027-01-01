@@ -178,7 +178,7 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
     "8. `leaveOut`: things a reader might expect that the documents should not mention, each with a few words on why.",
     "9. `gaps`: requirements in the posting that the facts do not support. These are reported to the candidate and never printed. Be honest and specific; do not stretch a fact to cover a gap.",
     "10. `jdAsksForAiCoding`: true only when the posting asks for AI-assisted software development, such as working with AI coding assistants or agents. Building AI features into a product does not count.",
-    "11. `example`: the name of the finished example application closest to this job, with `close: true` when it is the same kind of role. When none is the same kind of role, name the reference example with `close: false`: it will be used for craft only. `name: null` when no examples are listed.",
+    "11. `example`: the name of the finished example application that is for the same kind of role as this job, with `close: true`. When none listed is the same kind of role, or none is listed, answer `name: null` with `close: false`; do not name the nearest one.",
     "12. `letterAngle`: one or two sentences on what the letter is about: the real reason this candidate is writing to this employer, grounded in a fact or story the candidate has. No invented feelings or opinions.",
     "13. `company` and `jobTitle`: as the posting gives them (or as supplied below).",
     "",
