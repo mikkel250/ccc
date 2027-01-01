@@ -548,8 +548,8 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
   function checkNumbers(place: Place, text: string, facts: Fact[], settled: Span[], outsideAllowed: OutsideAllowed): void {
     const numbers = extractNumbers(text);
-    // `zero downtime` is already checked as an absolute; a number in the company's name belongs to the name.
-    const names = nameSpans(text, place.requestNames);
+    // `zero downtime` is already checked as an absolute; a number in the name of the company, of the line's own entry or of a cited fact's entry belongs to the name.
+    const names = nameSpans(text, [...place.requestNames, ...place.ownNames, ...namesBehind(facts)]);
     const factsCountOrdinals = facts.some((fact) =>
       signalsOf(fact).numbers.some((n) => n.readings[0].unit === "ordinal" && !n.wordOrdinal)
     );

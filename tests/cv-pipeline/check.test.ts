@@ -155,6 +155,24 @@ describe("checkDraft: numbers and years", () => {
     assert.deepEqual(codesAt("bullet", "Opened 77 sites.", ["e1.b0"], { research }), ["number_untraced"]);
   });
 
+  it("reads a number inside the line's own role or project name as part of the name", () => {
+    const named = packWith((copy) => {
+      copy.sideProjects[0].name = "Pebblecast 66";
+      copy.roles[1].title = "Ward 9 Systems";
+    });
+    const codes = (name: LineName, text: string, factIds: string[]) => codesAt(name, text, factIds, {}, named);
+    // The line's own entry.
+    assert.deepEqual(codes("side", "Built Pebblecast 66, weather alerts for hikers, with TypeScript.", ["p0.b0"]), []);
+    assert.deepEqual(codes("bullet", "Led three engineers at Ward 9 Systems on a booking service.", ["e1.b0"]), []);
+    // The entry of a cited fact, in the letter.
+    assert.deepEqual(codes("letter", "I built Pebblecast 66, which sends weather alerts to hikers.", ["p0.b0"]), []);
+    assert.deepEqual(codes("letter", "At Ward 9 Systems I led three engineers.", ["e1.b0"]), []);
+    // Only inside the whole name, and only a name the line has a right to.
+    assert.deepEqual(codes("side", "Built Pebblecast for 66 hikers, with TypeScript.", ["p0.b0"]), ["number_untraced"]);
+    assert.deepEqual(codes("bullet", "Led three engineers and 9 systems on a booking service.", ["e1.b0"]), ["number_untraced"]);
+    assert.deepEqual(codes("letter", "I built Pebblecast 66, which sends weather alerts to hikers.", ["e1.b0"]).includes("number_untraced"), true);
+  });
+
   it("tells the reviser to move the company's detail into its own sentence", () => {
     const [issue] = check(draftWith("letter", "I led engineers and want to serve your 500 depots.", ["e1.b0"]));
     assert.equal(issue.code, "number_untraced");
