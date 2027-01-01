@@ -484,20 +484,93 @@ export function parseDraft(answer: string, wants: DraftWants, limits: ParseLimit
 // Review
 // ---------------------------------------------------------------------------
 
-function squash(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, " ").trim();
+/**
+ * Fewest letters and digits a reviewer's quote must hold to be followed. A
+ * shorter one ("to", "40") is in almost any line, so it could neither place a
+ * problem nor show that a revision dealt with it.
+ */
+const MIN_QUOTE_CHARS = 3;
+
+/**
+ * The letters and digits of `text`, lower-cased, in one compatibility form
+ * (NFKC). Two texts with the same result differ only in punctuation, spacing,
+ * letter case or letter form: the words are the same.
+ */
+function wordChars(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
-/** True when `quote` is not empty and its words occur in one of `lines`, whatever the case or spacing. */
-export function quoteOccurs(quote: string, lines: readonly string[]): boolean {
-  const wanted = squash(quote);
-  return wanted !== "" && lines.some((line) => squash(line).includes(wanted));
+/**
+ * Every place `wanted` occurs in the lines laid end to end (so across adjacent
+ * lines too): for each line it runs through, that line's index and the part
+ * of `wanted` inside the line.
+ */
+function occurrences(wanted: string, lines: readonly string[]): { line: number; piece: string }[][] {
+  const starts: number[] = [];
+  let all = "";
+  for (const text of lines) {
+    starts.push(all.length);
+    all += wordChars(text);
+  }
+  const found: { line: number; piece: string }[][] = [];
+  let line = 0;
+  for (let at = all.indexOf(wanted); at >= 0; at = all.indexOf(wanted, at + 1)) {
+    const end = at + wanted.length;
+    // Occurrences come in order, so the line an occurrence starts in never moves back.
+    while (line + 1 < starts.length && starts[line + 1] <= at) line += 1;
+    const parts: { line: number; piece: string }[] = [];
+    for (let i = line; i < starts.length && starts[i] < end; i += 1) {
+      const piece = all.slice(Math.max(at, starts[i]), Math.min(end, starts[i + 1] ?? all.length));
+      if (piece !== "") parts.push({ line: i, piece });
+    }
+    found.push(parts);
+  }
+  return found;
+}
+
+/**
+ * What code can follow of a reviewer's quote through a revision: for each
+ * line of `reviewed` (the draft the reviewer read, in printed order) that the
+ * quote runs through, the quoted letters and digits inside that line. A quote
+ * may run over adjacent lines; each line's piece is then followed on its own,
+ * so moving or cutting one of the lines does not hide the other's words.
+ *
+ * Only letters and digits count, lower-cased and NFKC-normalised: a revision
+ * that changes punctuation, spacing or case has not changed the words.
+ *
+ * Empty when the quote cannot be followed: it holds fewer than three letters
+ * or digits, or its words are not in the draft. A piece shorter than that is
+ * dropped when a longer one is there; when every piece is shorter, the whole
+ * quote is the one piece.
+ */
+export function followableQuote(quote: string, reviewed: readonly string[]): string[] {
+  const wanted = wordChars(quote);
+  if ([...wanted].length < MIN_QUOTE_CHARS) return [];
+  const pieces = occurrences(wanted, reviewed).flat().map((part) => part.piece);
+  if (pieces.length === 0) return [];
+  const long = pieces.filter((piece) => [...piece].length >= MIN_QUOTE_CHARS);
+  return [...new Set(long.length > 0 ? long : [wanted])];
+}
+
+/**
+ * The indexes, in order, of the `lines` that still hold one of `pieces` (from
+ * `followableQuote`): in one line, or run over adjacent lines. Compared as
+ * letters and digits only, so only a change of words removes a line from it.
+ */
+export function linesHolding(pieces: readonly string[], lines: readonly string[]): number[] {
+  const holding = new Set<number>();
+  for (const piece of pieces) {
+    for (const parts of occurrences(piece, lines)) {
+      for (const part of parts) holding.add(part.line);
+    }
+  }
+  return [...holding].sort((a, b) => a - b);
 }
 
 export interface ReviewRules {
   /** Most problems kept. Blocking problems are all kept, whatever this says. */
   max: number;
-  /** Kinds that block `ready` while their quoted words are still in the draft. */
+  /** Kinds that block `ready` until the quoted words have changed or are gone from the draft. */
   blockingKinds: readonly ReviewProblemKind[];
   /** The text of each line of the draft the reviewer read. */
   draftLines: readonly string[];
@@ -511,8 +584,9 @@ export const REVIEW_WHERE = "review";
 /**
  * An empty problems list is a clean review. Anything else must be usable in
  * full: every entry an object that names a problem and a known kind, and for
- * a blocking kind a quote found in the draft, because that quote is how code
- * later tells whether the problem was dealt with. One bad entry refuses the
+ * a blocking kind a quote code can follow (`followableQuote`), because that
+ * quote is how code later tells whether the problem was dealt with. One bad
+ * entry refuses the
  * whole answer, so a broken review is retried and never read as a clean one.
  * `where` is kept only when it is one of the draft's labels: a location is
  * logged, so it is never text the reviewer wrote.
@@ -529,8 +603,8 @@ export function parseReview(answer: string, rules: ReviewRules, limits: ParseLim
         const named = looseText(fields.get("kind")).toLowerCase();
         const kind = REVIEW_PROBLEM_KINDS.find((candidate) => candidate === named) ?? fail(`${at}.kind`, `one of: ${REVIEW_PROBLEM_KINDS.join(", ")}`);
         const quote = looseText(fields.get("quote"));
-        if (rules.blockingKinds.includes(kind) && !quoteOccurs(quote, rules.draftLines)) {
-          fail(`${at}.quote`, "the exact words at fault, copied from one line of the draft");
+        if (rules.blockingKinds.includes(kind) && followableQuote(quote, rules.draftLines).length === 0) {
+          fail(`${at}.quote`, "the exact words at fault, copied from the draft, with at least three letters or digits");
         }
         const fix = looseText(fields.get("fix"));
         const where = looseText(fields.get("where"));

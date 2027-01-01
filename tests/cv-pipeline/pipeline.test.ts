@@ -516,6 +516,60 @@ describe("runCvPipeline: check, review, one revision", () => {
     assert.ok(result.reviewerNotes[2].includes("Stiff."));
   });
 
+  it("keeps a blocking reviewer problem when the revision changed no word: only punctuation, spacing, case or letter form", async () => {
+    const problem = { where: "cv.summary", kind: "overclaim", quote: "Led the migration.", problem: "The facts say he helped, not led." };
+    for (const revised of ["I led the migration", "I LED the  migration!", "I led - the migration.", "I \uFF4Ced the migration.", "I led the mi\u00ADgration.", "I (led) the migration; and more."]) {
+      const { deps } = harness({
+        plan: [planJson()],
+        write: [draftJson({ summary: "I led the migration." })],
+        review: [reviewJson([problem])],
+        revise: [draftJson({ summary: revised })],
+      });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "needs_review", revised);
+      assert.deepEqual(codes(result), ["review_unresolved@cv.summary"], revised);
+    }
+    for (const revised of ["I helped with the migration.", "I led a migration."]) {
+      const { deps } = harness({
+        plan: [planJson()],
+        write: [draftJson({ summary: "I led the migration." })],
+        review: [reviewJson([problem])],
+        revise: [draftJson({ summary: revised })],
+      });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "ready", revised);
+      assert.deepEqual(result.reviewerNotes, [], revised);
+    }
+  });
+
+  it("follows a blocking quote that runs over two adjacent lines, each line's words on their own", async () => {
+    const problem = { where: "cv.e0.b0", kind: "overclaim", quote: "the harbor. Migration alone", problem: "The facts say he helped." };
+    const run = async (revised: Bullet[]) => {
+      const { deps } = harness({
+        plan: [planJson()],
+        write: [draftJson({ e0: [["Led the harbor", 5], ["migration alone", 3]] })],
+        review: [reviewJson([problem])],
+        revise: [draftJson({ e0: revised })],
+      });
+      return succeeded(await runCvPipeline(deps, INPUT));
+    };
+    const still: [Bullet[], string][] = [
+      [[["Led the harbor", 5], ["migration alone", 3]], "cv.e0.b0"],
+      [[["Led the harbor!", 5], ["Migration - alone.", 3]], "cv.e0.b0"],
+      [[["migration alone", 5], ["Led the harbor", 3]], "cv.e0.b0"],
+      [[["Led the harbor", 5], ["Moved the ledger", 3]], "cv.e0.b0"],
+      [[["Helped at the port", 5], ["migration alone", 3]], "cv.e0.b1"],
+    ];
+    for (const [revised, where] of still) {
+      const result = await run(revised);
+      assert.equal(result.status, "needs_review", JSON.stringify(revised));
+      assert.deepEqual(codes(result), [`review_unresolved@${where}`], JSON.stringify(revised));
+    }
+    const fixed = await run([["Helped at the port", 5], ["Moved the ledger", 3]]);
+    assert.equal(fixed.status, "ready");
+    assert.deepEqual(fixed.reviewerNotes, []);
+  });
+
   it("keeps a reviewer problem with no quote as a warning after a revision, and is still ready", async () => {
     const { deps } = harness({
       plan: [planJson()],

@@ -4,6 +4,8 @@ import {
   getParseLimits,
   parseDraft,
   parsePlan,
+  followableQuote,
+  linesHolding,
   parseReview,
   parseVerify,
   type ParseLimits,
@@ -325,6 +327,53 @@ describe("parseDraft", () => {
   });
 });
 
+describe("followableQuote and linesHolding", () => {
+  const LINES = ["Led the harbor migration.", "Cut export time to 40 minutes.", "I build tools."];
+
+  it("gives the quoted letters and digits, one piece for each line the quote runs through", () => {
+    assert.deepEqual(followableQuote("Led the harbor migration.", LINES), ["ledtheharbormigration"]);
+    assert.deepEqual(followableQuote("  LED-the   Harbor ", LINES), ["ledtheharbor"]);
+    assert.deepEqual(followableQuote("harbor migration. Cut export", LINES), ["harbormigration", "cutexport"]);
+    assert.deepEqual(followableQuote("migration. Cut export time to 40 minutes. I build", LINES), ["migration", "cutexporttimeto40minutes", "ibuild"]);
+  });
+
+  it("drops a piece too short to follow when a longer one is there, and keeps the whole quote when none is", () => {
+    assert.deepEqual(followableQuote("40 minutes. I", LINES), ["40minutes"]);
+    assert.deepEqual(followableQuote("es. I", ["Cut minutes", "I build"]), ["esi"]);
+  });
+
+  it("gives nothing for a quote that cannot be followed", () => {
+    for (const quote of ["", "  ", "...", "to", "4 0", "words that are not there", "Led the migration", "tools. Led the harbor"]) {
+      assert.deepEqual(followableQuote(quote, LINES), [], quote);
+    }
+    assert.deepEqual(followableQuote("Led the harbor", []), []);
+  });
+
+  it("finds the lines that still hold a piece, through any change that is not a change of words", () => {
+    const pieces = followableQuote("Led the harbor migration.", LINES);
+    const same = ["Led the harbor migration", "LED THE HARBOR MIGRATION!", "led  the\tharbor — migration", "(Led the harbor-migration)", "\uFF2Ced the harbor migration", "Led the har\u00ADbor migration; then left."];
+    for (const line of same) assert.deepEqual(linesHolding(pieces, ["Other words.", line]), [1], line);
+    for (const line of ["Helped with the harbor migration.", "Led a harbor migration.", "Led the harbour migration.", ""]) {
+      assert.deepEqual(linesHolding(pieces, ["Other words.", line]), [], line);
+    }
+  });
+
+  it("finds a piece that a revision split over two adjacent lines, and every line that repeats it", () => {
+    const pieces = followableQuote("Led the harbor migration.", LINES);
+    assert.deepEqual(linesHolding(pieces, ["First.", "Led the harbor", "migration. Then more.", "Last."]), [1, 2]);
+    assert.deepEqual(linesHolding(pieces, ["Led the harbor migration.", "Other.", "We led the harbor migration too."]), [0, 2]);
+    assert.deepEqual(linesHolding(pieces, ["Led the harbor", "Other.", "migration."]), []);
+  });
+
+  it("follows each line's piece of a quote on its own, so moving or cutting one line does not hide the other", () => {
+    const pieces = followableQuote("harbor migration. Cut export time", LINES);
+    assert.deepEqual(linesHolding(pieces, ["Cut export time to 40 minutes.", "Led the harbor migration."]), [0, 1], "the two lines swapped");
+    assert.deepEqual(linesHolding(pieces, ["I build tools.", "Cut export time to 40 minutes."]), [1], "the first line cut");
+    assert.deepEqual(linesHolding(pieces, ["Helped the harbor move.", "Shortened export time."]), []);
+    assert.deepEqual(linesHolding([], LINES), []);
+  });
+});
+
 describe("parseReview", () => {
   const RULES = {
     max: 5,
@@ -407,6 +456,25 @@ describe("parseReview", () => {
     }
     assert.ok(parseReview(review([{ ...GOOD, quote: "i BUILD tools" }]), RULES).ok, "case and spacing do not matter");
     assert.ok(parseReview(review([{ ...GOOD, kind: "generic", quote: "" }]), RULES).ok);
+  });
+
+  it("refuses a blocking problem whose quote holds fewer than three letters or digits: it would match almost any line", () => {
+    const rules = { ...RULES, draftLines: ["Cut export time to 40 minutes.", "I build tools - a lot.", "x"] };
+    for (const quote of ["40", "a", "x", " a. ", "- a", "...", "to", "4 0"]) {
+      const result = parseReview(review([{ ...GOOD, quote }]), rules);
+      assert.ok(!result.ok, quote);
+      assert.ok(result.error.includes("problems[0].quote"), result.error);
+    }
+    for (const quote of ["cut", "4 0 m", "A LOT"]) assert.ok(parseReview(review([{ ...GOOD, quote }]), rules).ok, quote);
+    assert.ok(parseReview(review([{ ...GOOD, kind: "voice", quote: "a" }]), rules).ok, "an advisory problem may carry any quote");
+  });
+
+  it("takes a blocking quote whatever its punctuation, spacing, case or letter form, and one that runs over adjacent lines", () => {
+    for (const quote of ["Cut export time, to 40 minutes!", "cut-export  TIME to 40minutes", "\uFF23ut export time", "to 40 minutes. I build tools.", "minutes / I BUILD"]) {
+      assert.ok(parseReview(review([{ ...GOOD, quote }]), RULES).ok, quote);
+    }
+    const apart = { ...RULES, draftLines: ["Cut export time to 40 minutes", "Another line between them.", "I build  tools."] };
+    assert.ok(!parseReview(review([{ ...GOOD, quote: "to 40 minutes. I build tools." }]), apart).ok, "lines that are not adjacent do not make one quote");
   });
 
   it("refuses output with no problems list, commentary around the JSON, or a member named twice", () => {

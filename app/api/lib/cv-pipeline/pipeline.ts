@@ -24,7 +24,7 @@ import { assembleDocuments, printedDraft } from "./assemble";
 import type { SkillEvidence } from "./check";
 import { closeLetterForms, getLetterForms, type LetterForms } from "./letter-forms";
 import { toPrintableText } from "./printable";
-import { getParseLimits, MAX_PRIORITY, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
+import { followableQuote, getParseLimits, linesHolding, MAX_PRIORITY, parseDraft, parsePlan, parseReview, parseVerify, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
   buildReviewPrompt,
@@ -245,20 +245,25 @@ function failure(step: PipelineStepName, reason: StepFailureReason, steps: StepT
 /**
  * The reviewer's problems as they stand against the text that prints now.
  * `reviewed` are the lines the reviewer read, `final` the lines that print.
- * - A problem whose quote was in the reviewed draft is dealt with once no
- *   final line holds those words (revised away, or cut to fit the page).
- *   While one does, the problem is reported at that line: a label goes stale
- *   when a revision or a cut moves the line.
- * - A problem with no quote, or with words that were never in the draft,
- *   cannot be followed, so it is never dropped: it stays, tied to no line.
- *   `parseReview` refuses a blocking problem without a quote from the draft,
- *   so only advisory ones (warnings) can be of this kind.
+ * A problem is dealt with only when its quoted words changed:
+ * - A problem whose quote code can follow (`followableQuote`) is dealt with
+ *   once no final line holds those words (revised away, or cut to fit the
+ *   page). Punctuation, spacing and letter case are not words: a revision
+ *   that changes only those leaves the problem standing. While a line holds
+ *   the words, the problem is reported at that line: a label goes stale when
+ *   a revision or a cut moves the line.
+ * - A problem with no quote, or with one that cannot be followed (too short,
+ *   or never in the draft), is never dropped: it stays, tied to no line.
+ *   `parseReview` refuses a blocking problem without a followable quote, so
+ *   only advisory ones (warnings) can be of this kind.
  */
 function unresolvedProblems(problems: ReviewProblem[], reviewed: DraftLineView[], final: DraftLineView[]): ReviewProblem[] {
   const reviewedTexts = reviewed.map((line) => line.text);
+  const finalTexts = final.map((line) => line.text);
   return problems.flatMap((problem): ReviewProblem[] => {
-    if (!quoteOccurs(problem.quote, reviewedTexts)) return [{ ...problem, where: REVIEW_WHERE }];
-    const holding = final.filter((line) => quoteOccurs(problem.quote, [line.text]));
+    const pieces = followableQuote(problem.quote, reviewedTexts);
+    if (pieces.length === 0) return [{ ...problem, where: REVIEW_WHERE }];
+    const holding = linesHolding(pieces, finalTexts).map((index) => final[index]);
     if (holding.length === 0) return [];
     if (problem.where === REVIEW_WHERE || holding.some((line) => line.where === problem.where)) return [problem];
     return [{ ...problem, where: holding[0].where }];
