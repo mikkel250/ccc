@@ -175,6 +175,47 @@ describe("checkDraft: numbers and years", () => {
     assert.deepEqual(codes("letter", "I built Pebblecast 66, which sends weather alerts to hikers.", ["e1.b0"]).includes("number_untraced"), true);
   });
 
+  // A name that is only a number is not a name a count can hide in.
+  for (const name of ["365", "24/7", "1,200", "3.5", "365!"]) {
+    const amount = name.replace("!", "");
+    const named = () => packWith((copy) => {
+      copy.sideProjects[0].name = name;
+      copy.roles[1].title = name;
+    });
+    const places: [string, LineName, string, string[], Partial<CheckContext>][] = [
+      ["the line's own side project", "side", `Sent weather alerts to ${amount} hikers, built with TypeScript.`, ["p0.b0"], {}],
+      ["the line's own role", "bullet", `Led ${amount} engineers on a booking service.`, ["e1.b0"], {}],
+      ["the entry of a fact the letter cites", "letter", `I sent weather alerts to ${amount} hikers.`, ["p0.b0"], {}],
+      ["the company applied to", "letter", `I ran ${amount} depots.`, ["e1.b0"], { company: name }],
+      ["the role applied for", "reply", `I ran ${amount} depots.`, ["e1.b0"], { role: name }],
+    ];
+    for (const [what, line, text, factIds, request] of places) {
+      it(`does not let a name without a letter excuse a count: ${JSON.stringify(name)} as ${what}`, () => {
+        // `24/7` is read as two numbers, so it is reported twice.
+        assert.deepEqual([...new Set(codesAt(line, text, factIds, request, named()))], ["number_untraced"], text);
+      });
+    }
+
+    it(`does not let a name without a letter excuse a count in text that cites nothing: ${JSON.stringify(name)}`, () => {
+      assert.deepEqual([...new Set(codesAt("letter", `I have sent ${amount} applications.`, [], { company: name }))], ["missing_fact_ids", "number_untraced"]);
+      const draft = cleanDraft();
+      draft.letter!.closing = `${amount} thanks,`;
+      assert.ok(check(draft, { company: name }).some((i) => i.where === "letter.closing" && i.code === "number_untraced"));
+    });
+  }
+
+  it("still reads a number inside a name that has a letter as part of the name, in either order", () => {
+    for (const name of ["Pebblecast 365", "365 Pebblecast", "No. 365", "Studio 24/7"]) {
+      const named = packWith((copy) => {
+        copy.sideProjects[0].name = name;
+      });
+      assert.deepEqual(codesAt("side", `Built ${name}, weather alerts for hikers, with TypeScript.`, ["p0.b0"], {}, named), [], name);
+      assert.deepEqual(codesAt("letter", `I would like to join ${name}.`, [], { company: name }), [], name);
+      // The number on its own is a count again.
+      assert.deepEqual(codesAt("side", "Sent weather alerts to 365 hikers, built with TypeScript.", ["p0.b0"], {}, named), ["number_untraced"], name);
+    }
+  });
+
   it("tells the reviser to move the company's detail into its own sentence", () => {
     const [issue] = check(draftWith("letter", "I led engineers and want to serve your 500 depots.", ["e1.b0"]));
     assert.equal(issue.code, "number_untraced");

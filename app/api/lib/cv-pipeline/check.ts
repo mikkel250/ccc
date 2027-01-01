@@ -541,12 +541,20 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   const isInside = (number: NumberSignal, spans: Span[]) =>
     spans.some((span) => number.start >= span.start && number.end <= span.end);
 
-  /** A full name can contain a number, but `Nine` does not excuse `nine` or `Nine million`. */
+  /**
+   * A number that is part of a name where the whole name stands: the `54` of
+   * `Depot 54`. The name must hold a letter: `365` or `24/7` is only a number,
+   * so as a name it would excuse any count of that size. And `Nine` does not
+   * excuse `nine` or `Nine million`.
+   */
   function numberInName(text: string, number: NumberSignal, names: Span[]): boolean {
-    return names.some(({ start, end }) =>
-      number.start >= start && (number.periodEnd ?? number.unitEnd) <= end &&
-      /[\p{Lu}\p{N}]/u.test(text.slice(start, end))
-    );
+    return names.some(({ start, end }) => {
+      const name = text.slice(start, end);
+      return (
+        number.start >= start && (number.periodEnd ?? number.unitEnd) <= end &&
+        /\p{L}/u.test(name) && /[\p{Lu}\p{N}]/u.test(name)
+      );
+    });
   }
 
   function checkNumbers(place: Place, text: string, facts: Fact[], settled: Span[], outsideAllowed: OutsideAllowed): void {
