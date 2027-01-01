@@ -18,7 +18,7 @@ The inbox worker is **not** an HTTP presenter: `tailorLabeledMessage` (`app/api/
 
 Missing or invalid Bearer → **401** when the auth gate is configured. A production-like server refuses to start if `TAILOR_API_KEY` is unset or `TAILOR_AUTH_INSECURE_BYPASS` is enabled; no HTTP response is served. If a running process cannot configure its auth gate, the request fails closed with **503** (for example, local mode without a key or bypass).
 
-**Rotation (R21a):** Procedure: [`docs/arch/production-ops.md`](../arch/production-ops.md). Replace `TAILOR_API_KEY` on the Railway web service and in every Bearer presenter (smoke CLI, ccc-frontend) in the same window, then recycle; old tokens fail after recycle. Under shipped 5 / 2 defaults, one legitimate caller can exhaust the secret bucket. Even above the per-caller cap, concurrent legitimate callers can exhaust it. Investigate unexpected traffic before treating 429s as evidence of a leak.
+**Rotation (R21a):** Procedure: [`docs/arch/production-ops.md`](../arch/production-ops.md). Replace `TAILOR_API_KEY` on the Railway web service and in every Bearer presenter (smoke CLI, ccc-frontend) in the same window, then deploy; old tokens fail once the new deployment has replaced the old one. Under shipped 5 / 2 defaults, one legitimate caller can exhaust the secret bucket. Even above the per-caller cap, concurrent legitimate callers can exhaust it. Investigate unexpected traffic before treating 429s as evidence of a leak.
 
 **Consumer cutover:** When leaving local-only, CCC must present Bearer in the same release window as this API — there is no soft unauthenticated path.
 

@@ -149,6 +149,7 @@ describe("tailor-auth", () => {
     assert.equal(result.signal, null, output);
     assert.equal(result.status, 1, output);
     assert.match(output, /TAILOR_API_KEY/);
+    assert.doesNotMatch(output, /STARTUP_CONTINUED/);
     assert.doesNotMatch(output, /secret-key|Bearer/i);
   });
 
@@ -157,7 +158,9 @@ describe("tailor-auth", () => {
       NODE_ENV: "production",
       TAILOR_API_KEY: "secret-key",
     });
-    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+    const output = `${result.stderr}\n${result.stdout}`;
+    assert.equal(result.status, 0, output);
+    assert.match(output, /STARTUP_CONTINUED/);
   });
 
   describe("getStartupSecurityError", () => {
