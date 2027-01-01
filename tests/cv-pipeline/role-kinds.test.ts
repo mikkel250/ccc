@@ -30,6 +30,10 @@ describe("loadRoleKinds", () => {
   });
 
   const broken: [string, Record<string, unknown>][] = [
+    ["empty experience heading", { ...valid, experienceHeading: " " }],
+    ["non-text additional heading", { ...valid, additionalExperienceHeading: false }],
+    ["non-list link labels", { ...valid, contactLinkLabels: "Profile" }],
+    ["blank link label", { ...valid, contactLinkLabels: [" "] }],
     ["missing label", { ...valid, label: undefined }],
     ["unknown section", { ...valid, omitSections: ["hobbies"] }],
     ["repeated section", { ...valid, sectionOrder: ["summary", "summary"] }],

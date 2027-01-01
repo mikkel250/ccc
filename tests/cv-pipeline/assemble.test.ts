@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { assembleDocuments } from "../../app/api/lib/cv-pipeline/assemble";
+import { buildCvDocx } from "../../app/api/lib/cv-pipeline/cv-docx";
+import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
+import { buildLetterDocx } from "../../app/api/lib/cv-pipeline/letter-docx";
+import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import type { Draft, Fact, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
 
 // Invented person and employers.
@@ -310,5 +314,64 @@ describe("assembleDocuments: curated JSON", () => {
       education: ["BSc Geography, Harrowgate College", "Diploma in Cartography, Fenwick Institute"],
       certifications: ["First Aid at Work"],
     });
+  });
+});
+
+describe("assembleDocuments: copied fields", () => {
+  it("puts support experience first and keeps only configured contact links across all outputs", async () => {
+    const kinds = await loadRoleKinds("config/cv/role-kinds");
+    const support = kinds.find((kind) => kind.id === "customer-support");
+    const engineering = kinds.find((kind) => kind.id === "software-engineering");
+    assert.ok(support && engineering);
+    const pack = structuredClone(PACK);
+    const portfolio = { label: "Engineering portfolio", url: "https://build.example.test" };
+    const profile = { label: "LinkedIn", url: "https://profile.example.test" };
+    pack.name = "WREN OKAFOR";
+    pack.contact.links = [portfolio, profile];
+    const plan: Plan = { ...PLAN, roleKind: support.id, roles: PLAN.roles.map((role) => ({ ...role, additional: role.roleId !== "e1" })) };
+    const out = assembleDocuments(draft(), plan, pack, support);
+    assert.deepEqual(out.cv.sections.filter((section) => section.kind === "experience").map((section) =>
+      [section.heading, section.roles.map((role) => role.title)]), [
+      ["Relevant Experience", [pack.roles[1].title]],
+      ["Additional Experience", [pack.roles[0].title, pack.roles[2].title]],
+    ]);
+    assert.equal(out.curatedJson.experience[0].title, pack.roles[1].title);
+    assert.deepEqual(out.cv.links, [profile]);
+    assert.deepEqual(out.letter?.links, [profile]);
+    assert.deepEqual(out.curatedJson.contact.links, [profile]);
+    assert.doesNotMatch(JSON.stringify(out), /Engineering portfolio|build\.example/);
+    assert.ok(out.letter);
+    const cv = await docxToText(await buildCvDocx(out.cv));
+    const letter = await docxToText(await buildLetterDocx(out.letter));
+    assert.match(cv, /^Wren Okafor\n[^]*Relevant Experience\nSupport Agent[^]*Additional Experience\nSoftware Engineer/);
+    assert.match(letter, /^Wren Okafor\n[^]*LinkedIn\n[^]*Regards,\nWren Okafor$/);
+    assert.doesNotMatch(cv + letter, /Engineering portfolio/);
+    assert.deepEqual(assembleDocuments(draft(), PLAN, pack, engineering).cv.links, [portfolio, profile]);
+    assert.deepEqual(assembleDocuments(draft(), PLAN, pack, { ...KIND, contactLinkLabels: [] }).cv.links, []);
+  });
+
+  it("displays uppercase names in ordinary case without retitling mixed-case names", () => {
+    for (const [source, expected] of [["ÉVA-JANE O’NEIL", "Éva-Jane O’Neil"], ["Wren McLaren de Silva", "Wren McLaren de Silva"]]) {
+      const out = assembleDocuments(draft(), PLAN, { ...PACK, name: source }, KIND);
+      assert.deepEqual([out.cv.name, out.letter?.name, out.letter?.signature, out.curatedJson.name], Array(4).fill(expected));
+      assert.ok(out.letterText?.endsWith(`Regards,\n${expected}`));
+    }
+  });
+
+  it("normalises copied separators, not draft prose, range dashes or pack facts", () => {
+    const pack = structuredClone(PACK);
+    pack.education[0].text = "BSc Geography — Harrowgate College — 2011 – 2015";
+    pack.certifications[0].text = "First Aid—Fenwick";
+    pack.contact.location = "Lisbon — Portugal";
+    pack.contact.links[0].label = "Profile — Wren";
+    pack.sideProjects[0].name = "Tidewatch—Tide tables";
+    pack.sideProjects[0].linkLabel = "Tidewatch — Demo";
+    const original = structuredClone(pack);
+    const out = assembleDocuments(draft(), PLAN, pack, KIND);
+    assert.doesNotMatch(JSON.stringify(out), /—/);
+    assert.equal(out.curatedJson.education[0], "BSc Geography, Harrowgate College, 2011 – 2015");
+    assert.equal(out.curatedJson.projects?.[0].name, "Tidewatch, Tide tables");
+    assert.deepEqual(pack, original);
+    assert.equal(assembleDocuments(draft({ summary: line("Written — not copied") }), PLAN, pack, KIND).cv.summary, "Written — not copied");
   });
 });

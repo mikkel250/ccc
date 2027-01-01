@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkDraft, printableStrings, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
+import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { loadPack, packFromSources } from "../../app/api/lib/cv-pipeline/pack";
 import type { Draft, DraftLine, Issue, IssueCode, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
@@ -804,6 +805,29 @@ describe("checkDraft: banned content in every printable string", () => {
       assert.deepEqual(issues.map((i) => [i.code, i.severity, i.where]), [["client_name", "error", where]]);
     });
   }
+
+  it("checks what the support CV, letter and curated JSON actually copy", async () => {
+    const roleKind = (await loadRoleKinds("config/cv/role-kinds")).find((kind) => kind.id === "customer-support");
+    assert.ok(roleKind);
+    const selected = packWith((p) => {
+      p.name = "ODETTE MARLOWFEN";
+      p.education[0].text = "BSc Computing — Eastmere Institute";
+      p.sideProjects[0].name = "Pebblecast — Alerts";
+      p.contact.links = [{ label: "Engineering portfolio", url: "https://vossbridge-mutual.example.test" }];
+      p.roles[1].location = "Eastmere — Remote";
+      p.roles[0].subroles[1].heading = "Harbor — Onboarding";
+      p.certifications[0].text = `Training at ${CLIENT}`;
+    });
+    assert.deepEqual(check(cleanDraft(), { roleKind }, {}, selected), []);
+    selected.contact.links.push({ label: "LinkedIn", url: "vossbridge-mutual.example.test" });
+    selected.education[0].text += ` — ${CLIENT}`;
+    selected.sideProjects[0].name += ` — ${CLIENT}`;
+    assert.deepEqual(check(cleanDraft(), { roleKind }, {}, selected).map((i) => [i.code, i.severity, i.where]), [
+      ["client_name", "error", "cv.contact.links.0"],
+      ["client_name", "error", "cv.p0.name"],
+      ["client_name", "error", "cv.education.0"],
+    ]);
+  });
 
   it("blocks an exact dotted-I client in a copied title as well as its squashed forms", () => {
     const master: unknown = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/cv-pack/master_cv.json"), "utf8"));

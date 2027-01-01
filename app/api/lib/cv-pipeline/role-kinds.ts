@@ -41,12 +41,19 @@ function parseRoleKind(value: unknown, file: string): RoleKind {
       : fail(field, `a list without repeats of: ${SECTION_IDS.join(", ")}`);
   };
 
+  const labels = fields.get("contactLinkLabels");
+  if (labels !== undefined && (!Array.isArray(labels) || !labels.every((label) => typeof label === "string" && label.trim() !== ""))) {
+    return fail("contactLinkLabels", "a list of non-empty labels");
+  }
   return {
     id: text("id"),
     label: text("label"),
     describes: text("describes"),
     lead: text("lead"),
     condense: text("condense"),
+    ...(fields.has("experienceHeading") ? { experienceHeading: text("experienceHeading") } : {}),
+    ...(fields.has("additionalExperienceHeading") ? { additionalExperienceHeading: text("additionalExperienceHeading") } : {}),
+    ...(labels !== undefined ? { contactLinkLabels: labels } : {}),
     omitSections: sections("omitSections"),
     sectionOrder: sections("sectionOrder"),
     maxCvPages: count("maxCvPages"),

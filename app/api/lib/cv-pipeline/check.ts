@@ -52,6 +52,7 @@
  * wrote it or the assembler copies it from the pack. A rule with a `scope`
  * applies only to lines citing a fact of that scope.
  */
+import { copiedFields } from "./assemble";
 import type { CheckConfig } from "./check-config";
 import {
   buildSupport,
@@ -193,18 +194,15 @@ function sideProjectWhere(pack: Pack, projectId: string, position: number): stri
   return pack.sideProjects.some((project) => project.id === projectId) ? `cv.${projectId}` : `cv.projects.${position}`;
 }
 
-/**
- * Every string that can reach a document for this draft: what the model wrote,
- * and the pack fields the assembler copies in by id (name, contact, the titles,
- * places and years of the selected roles, project headings, side-project names
- * and links, education and certifications). The banned rules run over this
- * list, so add a new printable field here and it is covered.
- */
-export function printableStrings(draft: Draft, pack: Pack): PrintableString[] {
-  return citedStrings(draft, pack);
+interface PrintLayout { plan: Plan; roleKind: RoleKind }
+
+/** Check all written lines. Without a layout, conservatively include selected source metadata too. */
+export function printableStrings(draft: Draft, pack: Pack, layout?: PrintLayout): PrintableString[] {
+  return citedStrings(draft, pack, layout);
 }
 
-function citedStrings(draft: Draft, pack: Pack): CitedString[] {
+function citedStrings(draft: Draft, pack: Pack, layout?: PrintLayout): CitedString[] {
+  const fields = layout ? copiedFields(pack, layout.plan, layout.roleKind) : pack;
   const found: CitedString[] = [];
   const add = (source: PrintableString["source"], where: string, text: string | undefined) => {
     if (text !== undefined) found.push({ where, text, source });
@@ -215,11 +213,11 @@ function citedStrings(draft: Draft, pack: Pack): CitedString[] {
   const bullets = (where: string, lines: DraftLine[]) => lines.forEach((line, i) => addLine(`${where}.b${i}`, line));
   const { cv, letter, reply } = draft;
 
-  add("pack", "cv.name", pack.name);
-  add("pack", "cv.contact.location", pack.contact.location);
-  add("pack", "cv.contact.phone", pack.contact.phone);
-  add("pack", "cv.contact.email", pack.contact.email);
-  pack.contact.links.forEach((link, i) => {
+  add("pack", "cv.name", fields.name);
+  add("pack", "cv.contact.location", fields.contact.location);
+  add("pack", "cv.contact.phone", fields.contact.phone);
+  add("pack", "cv.contact.email", fields.contact.email);
+  fields.contact.links.forEach((link, i) => {
     add("pack", `cv.contact.links.${i}`, link.label);
     add("pack", `cv.contact.links.${i}`, link.url);
   });
@@ -227,23 +225,23 @@ function citedStrings(draft: Draft, pack: Pack): CitedString[] {
   addLine("cv.summary", cv.summary);
 
   cv.roles.forEach((role, position) => {
-    const source = pack.roles.find((r) => r.id === role.roleId);
+    const source = fields.roles.find((r) => r.id === role.roleId);
     const where = roleWhere(pack, role.roleId, position);
     add("pack", `${where}.title`, source?.title);
-    add("pack", `${where}.location`, source?.location);
+    if (!layout) add("pack", `${where}.location`, source?.location);
     add("pack", `${where}.years`, source?.years);
     addLine(`${where}.blurb`, role.blurb);
     bullets(where, role.bullets ?? []);
     (role.projects ?? []).forEach((project, i) => {
       const at = projectWhere(pack, role.roleId, project.subroleId, where, i);
-      add("pack", `${at}.title`, source?.subroles.find((sub) => sub.id === project.subroleId)?.heading);
+      if (!layout) add("pack", `${at}.title`, source?.subroles.find((sub) => sub.id === project.subroleId)?.heading);
       addLine(`${at}.heading`, project.heading);
       addLine(`${at}.tech`, project.tech);
       bullets(at, project.bullets);
     });
   });
   cv.sideProjects.forEach((project, i) => {
-    const source = pack.sideProjects.find((p) => p.id === project.projectId);
+    const source = fields.sideProjects.find((p) => p.id === project.projectId);
     const where = sideProjectWhere(pack, project.projectId, i);
     add("pack", `${where}.name`, source?.name);
     add("pack", `${where}.link`, source?.linkLabel);
@@ -254,9 +252,9 @@ function citedStrings(draft: Draft, pack: Pack): CitedString[] {
     add("draft", `cv.skills.${i}`, group.category);
     for (const item of group.items) add("draft", `cv.skills.${i}`, item);
   });
-  cv.educationIds.forEach((id, i) => add("pack", `cv.education.${i}`, pack.education.find((entry) => entry.id === id)?.text));
+  cv.educationIds.forEach((id, i) => add("pack", `cv.education.${i}`, fields.education.find((entry) => entry.id === id)?.text));
   cv.certificationIds.forEach((id, i) =>
-    add("pack", `cv.certifications.${i}`, pack.certifications.find((entry) => entry.id === id)?.text)
+    add("pack", `cv.certifications.${i}`, fields.certifications.find((entry) => entry.id === id)?.text)
   );
 
   if (letter) {
@@ -968,7 +966,8 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
   }
 
   function checkPrintable(): void {
-    for (const { where, text, source, factIds: citedIds = [] } of citedStrings(draft, pack)) {
+    const layout = ctx.roleKind ? { plan, roleKind: ctx.roleKind } : undefined;
+    for (const { where, text, source, factIds: citedIds = [] } of citedStrings(draft, pack, layout)) {
       if (text.trim() === "" || !fits(where, text)) continue;
       const odd = disallowedCharacters(text, extraCharacters);
       if (odd.length > 0) {

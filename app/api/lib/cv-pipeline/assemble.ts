@@ -9,8 +9,8 @@
  * The code check reports it, and the draft is still returned for review.
  */
 import { isPrintableLink } from "./printable";
-import type { PrintableCv, PrintableLetter, PrintableLink, PrintableRole, PrintableSection } from "./printable";
-import type { Draft, DraftLine, DraftRole, Pack, PackRole, Plan, RoleKind } from "./types";
+import type { PrintableCv, PrintableLetter, PrintableRole, PrintableSection } from "./printable";
+import type { CvSectionId, Draft, DraftLine, DraftRole, Pack, PackRole, Plan, RoleKind } from "./types";
 
 /** The printed CV as JSON, with the master CV's field names. A role may hold bullets, named projects, both or neither. */
 export interface CuratedCv {
@@ -62,6 +62,47 @@ function webUrl(raw: string): string {
   return isPrintableLink(candidate) ? candidate : "";
 }
 
+/** Only copied prose gets this edit. Never rewrite a link target, address or model claim. */
+function copiedText(text: string): string {
+  return text.includes("—") ? text.split("—").map((part) => part.trim()).join(", ") : text;
+}
+
+function displayName(name: string): string {
+  if (name !== name.toUpperCase()) return name;
+  return name.replace(/\p{Lu}+/gu, (word) => word[0] + word.slice(1).toLowerCase());
+}
+
+type CopiedFields = Pick<Pack, "name" | "contact" | "roles" | "sideProjects" | "education" | "certifications">;
+
+/** The checker and both documents must see the same selected and formatted pack fields. */
+export function copiedFields(pack: Pack, plan: Plan, kind: RoleKind): CopiedFields {
+  const shows = (section: CvSectionId): boolean => kind.sectionOrder.includes(section) && !kind.omitSections.includes(section);
+  const labels = kind.contactLinkLabels?.map((label) => label.trim().toLowerCase());
+  const links = pack.contact.links
+    .filter((link) => !labels || labels.includes(link.label.trim().toLowerCase()))
+    .map((link) => ({ label: copiedText(link.label), url: webUrl(link.url) }));
+  const planned = new Map(plan.roles.map((role) => [role.roleId, role.treatment]));
+  const roles = pack.roles
+    .filter((role) => shows("experience") && planned.get(role.id) !== "omit")
+    .map((role) => ({ ...role, title: copiedText(role.title), years: copiedText(role.years) }));
+  const sideProjects = shows("projects") ? pack.sideProjects.map((project) => ({
+    ...project,
+    name: copiedText(project.name),
+    linkLabel: project.linkLabel && copiedText(project.linkLabel),
+    linkUrl: project.linkUrl && webUrl(project.linkUrl),
+  })) : [];
+  const lines = (section: "education" | "certifications") =>
+    shows(section) ? pack[section].map(({ id, text }) => ({ id, text: copiedText(text) })) : [];
+  return {
+    name: displayName(copiedText(pack.name)),
+    contact: { ...pack.contact, location: copiedText(pack.contact.location), phone: copiedText(pack.contact.phone), links },
+    roles,
+    sideProjects,
+    education: lines("education"),
+    certifications: lines("certifications"),
+  };
+}
+
 function texts(lines: DraftLine[] | undefined): string[] {
   return (lines ?? []).map((line) => tidy(line.text)).filter((text) => text !== "");
 }
@@ -85,27 +126,28 @@ function printableRole(role: PackRole, draft: DraftRole): PrintableRole {
 
 export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind: RoleKind): AssembledDocuments {
   const omitted = new Set(roleKind.omitSections);
-  const contactLine = [pack.contact.location, pack.contact.phone, pack.contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
-  const links: PrintableLink[] = pack.contact.links.map((link) => ({ label: link.label, url: webUrl(link.url) }));
+  const fields = copiedFields(pack, plan, roleKind);
+  const { name, contact } = fields;
+  const { links } = contact;
+  const contactLine = [contact.location, contact.phone, contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
   const summary = omitted.has("summary") ? "" : tidy(draft.cv.summary.text);
 
   // Roles print in the master CV's order, once each, unless the plan leaves them out.
-  const planned = new Map(plan.roles.map((role) => [role.roleId, role]));
+  const secondSection = new Set(plan.roles.filter((role) => role.additional).map((role) => role.roleId));
   const roles: { role: PrintableRole; additional: boolean }[] = [];
-  for (const packRole of pack.roles) {
+  for (const packRole of fields.roles) {
     const draftRole = draft.cv.roles.find((candidate) => candidate.roleId === packRole.id);
-    const plannedRole = planned.get(packRole.id);
-    if (!draftRole || plannedRole?.treatment === "omit") continue;
-    roles.push({ role: printableRole(packRole, draftRole), additional: plannedRole?.additional === true });
+    if (!draftRole) continue;
+    roles.push({ role: printableRole(packRole, draftRole), additional: secondSection.has(packRole.id) });
   }
   const split = roleKind.additionalExperienceHeading !== undefined;
   const primary = roles.filter((entry) => !split || !entry.additional).map((entry) => entry.role);
   const additional = roles.filter((entry) => split && entry.additional).map((entry) => entry.role);
 
-  const projects = pack.sideProjects.flatMap((project) => {
+  const projects = fields.sideProjects.flatMap((project) => {
     const drafted = draft.cv.sideProjects.find((candidate) => candidate.projectId === project.id);
     if (!drafted) return [];
-    const linkUrl = project.linkUrl ? webUrl(project.linkUrl) : "";
+    const { linkUrl } = project;
     return [
       {
         name: project.name,
@@ -118,8 +160,8 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   const groups = draft.cv.skills
     .map((group) => ({ category: tidy(group.category), items: group.items.map(tidy).filter((item) => item !== "") }))
     .filter((group) => group.items.length > 0);
-  const education = pack.education.filter((entry) => draft.cv.educationIds.includes(entry.id)).map((entry) => entry.text);
-  const certifications = pack.certifications.filter((entry) => draft.cv.certificationIds.includes(entry.id)).map((entry) => entry.text);
+  const education = fields.education.filter((entry) => draft.cv.educationIds.includes(entry.id)).map((entry) => entry.text);
+  const certifications = fields.certifications.filter((entry) => draft.cv.certificationIds.includes(entry.id)).map((entry) => entry.text);
 
   const sections: PrintableSection[] = [];
   const printed = new Set<string>();
@@ -142,12 +184,12 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   }
 
   const headline = tidy(draft.cv.headline);
-  const cv: PrintableCv = { name: pack.name, headline, contactLine, links, summary, sections };
+  const cv: PrintableCv = { name, headline, contactLine, links, summary, sections };
 
   const shows = (id: string): boolean => printed.has(id);
   const curatedJson: CuratedCv = {
-    name: pack.name,
-    contact: pack.contact,
+    name,
+    contact,
     headline,
     summary: summary ? [summary] : [],
     skills: shows("skills") ? groups.map((group) => ({ category: group.category, items: group.items.join(SKILL_SEPARATOR) })) : [],
@@ -169,6 +211,6 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   const greeting = tidy(draft.letter.greeting);
   const closing = tidy(draft.letter.closing);
   const paragraphs = texts(draft.letter.paragraphs);
-  const letter: PrintableLetter = { name: pack.name, contactLine, links, greeting, paragraphs, closing, signature: pack.name };
-  return { cv, letter, letterText: [greeting, ...paragraphs, `${closing}\n${pack.name}`].join("\n\n"), curatedJson };
+  const letter: PrintableLetter = { name, contactLine, links, greeting, paragraphs, closing, signature: name };
+  return { cv, letter, letterText: [greeting, ...paragraphs, `${closing}\n${name}`].join("\n\n"), curatedJson };
 }
