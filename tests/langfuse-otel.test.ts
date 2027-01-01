@@ -1,14 +1,17 @@
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import type { LangfuseSpanProcessor as LangfuseSpanProcessorType } from "@langfuse/otel";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LangfuseSpanProcessor } from "@langfuse/otel";
+import { startActiveObservation } from "@langfuse/tracing";
 import {
   DEFAULT_LANGFUSE_FLUSH_TIMEOUT_MS,
   ensureLangfuseOtel,
   flushLangfuseTraces,
   getLangfuseFlushTimeoutMs,
+  getLangfuseOtelInitAttemptsForTests,
   resetLangfuseOtelForTests,
   setLangfuseSpanProcessorForTests,
 } from "../app/api/lib/langfuse-otel";
@@ -207,6 +210,116 @@ describe("flushLangfuseTraces", () => {
       assert.equal(warnings[0]?.[1], exportError);
     } finally {
       restore();
+    }
+  });
+});
+
+function restoreEnv(): void {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in ORIGINAL_ENV)) delete process.env[key];
+  }
+  Object.assign(process.env, ORIGINAL_ENV);
+}
+
+describe("ensureLangfuseOtel gating", () => {
+  beforeEach(() => {
+    resetLangfuseOtelForTests();
+    delete process.env.LANGFUSE_TRACING;
+    delete process.env.LANGFUSE_PUBLIC_KEY;
+    delete process.env.LANGFUSE_SECRET_KEY;
+    delete process.env.LANGFUSE_BASE_URL;
+  });
+
+  afterEach(() => {
+    resetLangfuseOtelForTests();
+    restoreEnv();
+  });
+
+  it("is a no-op when LANGFUSE_TRACING is unset", async () => {
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
+    process.env.LANGFUSE_SECRET_KEY = "sk-test";
+    await ensureLangfuseOtel();
+    await flushLangfuseTraces();
+    assert.equal(getLangfuseOtelInitAttemptsForTests(), 0);
+  });
+
+  it("is a no-op when LANGFUSE_TRACING is not exactly true", async () => {
+    process.env.LANGFUSE_TRACING = "yes";
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
+    process.env.LANGFUSE_SECRET_KEY = "sk-test";
+    await ensureLangfuseOtel();
+    await flushLangfuseTraces();
+    assert.equal(getLangfuseOtelInitAttemptsForTests(), 0);
+  });
+
+  it("is a no-op when keys are missing even if tracing is true", async () => {
+    process.env.LANGFUSE_TRACING = "true";
+    await ensureLangfuseOtel();
+    await flushLangfuseTraces();
+    assert.equal(getLangfuseOtelInitAttemptsForTests(), 0);
+  });
+});
+
+describe("ensureLangfuseOtel start", () => {
+  afterEach(() => {
+    resetLangfuseOtelForTests();
+    restoreEnv();
+  });
+
+  it("starts NodeSDK and POSTs a generation to LANGFUSE_BASE_URL", { timeout: 15000 }, async () => {
+    const posts: { request: string; body: Buffer }[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        posts.push({ request: `${req.method ?? ""} ${req.url ?? ""}`, body: Buffer.concat(chunks) });
+        res.statusCode = 200;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    process.env.LANGFUSE_TRACING = "true";
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
+    process.env.LANGFUSE_SECRET_KEY = "sk-test";
+    process.env.LANGFUSE_BASE_URL = baseUrl;
+    // Settings inherited from the shell must not switch the SDK off or drop the span.
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("OTEL_")) delete process.env[key];
+    }
+    process.env.LANGFUSE_FLUSH_TIMEOUT_MS = "5000";
+    resetLangfuseOtelForTests();
+
+    try {
+      await ensureLangfuseOtel();
+      assert.equal(getLangfuseOtelInitAttemptsForTests(), 1);
+      await startActiveObservation(
+        "otel-upgrade-probe",
+        async (generation) => {
+          generation.update({ output: "ok" });
+        },
+        { asType: "generation" }
+      );
+      await flushLangfuseTraces();
+      const exports = posts.filter((entry) => entry.request === "POST /api/public/otel/v1/traces");
+      assert.ok(
+        exports.length > 0,
+        `expected OTLP export to mock collector, got: ${posts.map((entry) => entry.request).join(" | ") || "(none)"}`
+      );
+      // The span name is a plain UTF-8 string in both the protobuf and JSON encodings.
+      assert.ok(
+        exports.some((entry) => entry.body.includes("otel-upgrade-probe")),
+        "expected the exported payload to carry the probe generation"
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
     }
   });
 });

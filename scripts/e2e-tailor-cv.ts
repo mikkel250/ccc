@@ -238,7 +238,7 @@ export async function runSmokeCli(options: RunSmokeCliOptions): Promise<void> {
   });
 
   if (!result.ok) {
-    console.error(`FAIL ${result.stage}:`, result.error);
+    console.error("FAIL %s:", result.stage, result.error);
     process.exit(1);
   }
 

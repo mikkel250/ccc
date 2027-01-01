@@ -43,7 +43,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │           ├── gmail-http.ts     # Injected-fetch Gmail JSON GET/POST + shared JSON/MIME helpers
 │           ├── gmail-message.ts  # messages.get + reply headers
 │           ├── gmail-drafts.ts   # RFC2822 MIME + drafts.create / thread reuse
-│           ├── gmail-body.ts     # Gmail payload → JD (text/plain else html-to-text)
+│           ├── gmail-body.ts     # Gmail payload → JD (text/plain, else local HTML-to-text)
 │           ├── inbox-config.ts   # Inbox Redis prefix / claim+processed TTLs / scan backoff
 │           ├── inbox-processed-store.ts # SET NX message claim, thread claim, token-owned processed mark
 │           ├── inbox-redis-scripts.mjs  # Lua scripts shared with the local Upstash mock
@@ -76,6 +76,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   ├── gmail-list.ts              # npm run gmail:list — labeled message ids
 │   ├── inbox-scan.ts              # npm run inbox:scan — draft replies + mark processed
 │   ├── regen-docx.ts              # npm run regen-docx — mechanical rebuild
+│   ├── security/                  # npm run security / security:selftest — scans, pinned tools (docs/test/security-scans.md)
 │   ├── seed-eval-results.ts       # Seed historical eval-results artifacts
 │   └── verify-rate-limit.ts       # Live Upstash rate-limit check
 ├── dev/                          # Local Upstash/DeepSeek mocks + inbox Gmail fixtures
@@ -113,7 +114,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   └── plan/llm-eval-pipeline/           # Active eval pipeline plan
 ├── instrumentation.ts           # Next.js register (nodejs-only gate)
 ├── instrumentation.node.ts      # ensureSecureStartup (R5d) + preloadMasterCv
-├── eslint.config.mjs            # ESLint 9 flat config; eslint-config-next 15 via FlatCompat
+├── eslint.config.mjs            # ESLint 9 flat config; eslint-config-next 16 native ESM
 ├── next.config.mjs              # Next.js config (OTEL external packages)
 ├── .github/workflows/ci.yml     # PR/main: npm ci, lint, test, build (no smoke/e2e)
 ├── railway.toml                 # Railway API service (always-on npm start)
