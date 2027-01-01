@@ -67,7 +67,11 @@ The owner is running this goal on Astra for a while to save Claude quota, then s
 
 **Models and quota**
 
-- Subagents use the OpenAI-family models from the session prompt's `adaptive_models` table. Launch no Claude subagents during the shift.
+- All work stays on Codex for this round (owner, 2027-01-01). Launch no Claude subagents during the shift.
+  - Astra (`openai-codex/gpt-6.3-astra:high`): the session, decisions, triage, the reviews of Claude-authored code, and code where a subtle bug is costly (the fact checks, the `cli` provider, prompts, orchestration).
+  - Sol (`openai-codex/gpt-6.2-sol:high`): mid-sized work, meaning well-specified implementation and routine review fixes, through a `worker`.
+  - Luna (`openai-codex/gpt-6-luna:medium`): small work, meaning searching, log reading and extraction, through a `scout`.
+  - These are the `high`, `mid` and `small` entries the session prompt's `adaptive_models` table shows for an OpenAI-family session; if the table differs, the table wins. Never a `*-fast` variant.
 - Use the Codex accounts as configured. Do not switch accounts to get around a limit; if the configured one runs out, record the state here and stop.
 - Product eval runs on `cli/claude/...` draw on the Claude quota: at most three single-JD runs during the shift. After the live check of `cli/pi/openai-codex/...` passes, use that for further runs.
 
