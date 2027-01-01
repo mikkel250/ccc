@@ -17,7 +17,7 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-**Astra shift, 2027-01-01: resume at step 2 under “Astra shift”.** Parent checks and the U2 character scan below are complete. No workers, reviews or evals are running. The original handoff follows for branch and fix details:
+**Astra shift, 2027-01-01: resume at step 5 under “Astra shift”.** PR #97 merged. Parent checks, both live probes, U2 character scan and all five reviews complete. U1 and U2 each need one fix round. No workers or evals running. See the shift checkpoint and review log before the original handoff below:
 
 1. **PR #97 (security scans).** Fix worker finished at `e3bff84` in `~/coding/worktrees/CCC/security-scans`, not pushed. The parent has not rerun anything at that head yet. Rerun lint, tests, build, `npm run security` and the self-test there, do the privacy check on the diff, push, answer the three CodeRabbit threads, run one Astra recheck on `e5a6f2c..e3bff84`, merge when CI is green on the final head. Then side-lane steps 3 to 5. Worker notes: `tmp/handoff-notes.md` in that worktree.
 2. **U2 (fact checks).** Redesign finished at `9a1637b`; the worker reports lint, build and 1780 tests passing. The parent has not rerun them. First load the real pack and look for characters outside the checker's closed set (the worker's main open risk: an arrow or a comparison sign inside a fact blocks every line that cites it, and a revision cannot fix that). Then one Astra review plus one adversarial pass of `ac0cd41..9a1637b`, then merge into `feature/cv-pipeline`.
@@ -72,7 +72,7 @@ The owner is running this goal on Astra for a while to save Claude quota, then s
   - Sol (`openai-codex/gpt-6.2-sol:high`): mid-sized work, meaning well-specified implementation and routine review fixes, through a `worker`.
   - Luna (`openai-codex/gpt-6-luna:medium`): small work, meaning searching, log reading and extraction, through a `scout`.
   - These are the `high`, `mid` and `small` entries the session prompt's `adaptive_models` table shows for an OpenAI-family session; if the table differs, the table wins. Never a `*-fast` variant.
-- Use the Codex accounts as configured. Do not switch accounts to get around a limit; if the configured one runs out, record the state here and stop.
+- For quota-heavy full reviews, consider distributing work across the two Codex accounts in advance where configured routing allows (owner, 2027-01-01). Ordinary batches like the five focused passes here are fine on one account. Do not switch accounts to get around a limit; if the configured one runs out, record the state here and stop. This does not change the product’s one-account rule.
 - Product eval runs on `cli/claude/...` draw on the Claude quota: at most three single-JD runs during the shift. After the live check of `cli/pi/openai-codex/...` passes, use that for further runs.
 
 **Work, in order** (the numbered resume list under "In progress" has the paths and commit ranges)
@@ -92,13 +92,17 @@ Do not start the blind comparison during the shift: its judge must be a differen
 - Parent reran lint, tests and build at all three clean heads. U1 `ce44c2a`: 1,377 passed; U2 `9a1637b`: 1,780 passed; #97 `e3bff84`: 1,030 passed. Each had eight skips and no failures. Logs in each worktree's `tmp/astra/`.
 - #97 `npm run security` and `bash scripts/security/selftest.sh` passed locally. Local zizmor 1.34.0 vs CI pin 1.33.1; no local online audits (`GH_TOKEN` unset). CI still required on the final head.
 - Loaded the real pack with U2 and the U3 extractor: 529 facts, no disallowed characters after checker normalization and no digit/superscript pairs. No pack edits needed for this check.
-- Review batch rejected before launch: `adversarial-reviewer` is a skill, not an installed agent. Use fresh `reviewer` agents with the adversarial skill for those passes. Diff files and source snapshots are in `tmp/review/astra/{security-scans,u2,u1}/{fix.diff,src/}`; #97 also has `full.diff` for privacy review. No push, merge, live probe or eval yet. No additional API spend.
+- Launched five fresh Astra reviews using `reviewer` agents, with the adversarial skill for the two adversarial passes. Diff files and source snapshots are in `tmp/review/astra/{security-scans,u2,u1}/{fix.diff,src/}`; #97 also has `full.diff` for privacy review.
+- Both live U1 probes at `ce44c2a` returned the requested sentinel via `callCli` at medium effort: Claude Sonnet (Max login confirmed) and Pi `openai-codex/gpt-6.2-sol`. No JD runs or API spend. The earlier trial’s two “zero” phrases each match a source fact verbatim through the next four words. The saved artifacts lack citation IDs, so this establishes source support, not which fact the writer cited.
+
+- PR #97 merged at `db042c9` after all seven checks passed, the privacy check was clean and the three CodeRabbit threads were answered. CI and Security passed on `main` (runs 53064769180 and 53064769106). CodeRabbit skipped the final push after reviewing the earlier head. Review reports saved under `tmp/review/astra/{security-scans,u1,u2}/`. No settings changed: `AGENTS.md` forbids ruleset edits. A dry merge of `origin/main` into the integration branch predicts conflicts in `AGENTS.md`, `package*.json`, and two deleted modules (`knowledge-base.ts`, `langfuse-prompts.ts`). No merge started.
+- U1 stop rule triggered. Ship Claude alone: remove Pi and Cursor adapters and config, test rejection before spawn, retain common guard tests on Claude. Fix `Error: quota exceeded` classifying an echoed prompt `quota exceeded` as a limit. No Pi evals. The U1 worker launch was rejected before execution (adaptive profile disallows `cwd` override). Next launch: specify the absolute worktree path in the task text, not an override. U2 needs the seven distinct cases below. No further Astra review rounds; Opus reviews the fixes after the shift.
 
 **Astra-authored work awaiting Opus review**
 
 | Branch | Commit range | What | Merged into `feature/cv-pipeline`? |
 |---|---|---|---|
-| `feature/cv-pipeline` | `e35d308` to the shift checkpoint commit | Progress notes only; no code | Yes |
+| `feature/cv-pipeline` | `e35d308` through the review checkpoint commit | Progress notes only; no code | Yes |
 
 ## First end-to-end run (2026-12-31)
 
@@ -210,6 +214,9 @@ Collected here as they come up; none of them blocks the build.
 | U3 round 2, `c4f5453..233445e` | Astra recheck | All six closed. Residual: 1 P1 (output of one input block buffered past the limit), 1 P2 (an alias entry name could replace the document part) | P2 fixed in `aeffc82`; P1 accepted and documented (decision 32). Merged |
 | U1 redesign, `6e9f409..d18e2ea` | Astra review of the whole unit, plus Astra adversarial pass | Review: 4 P1, 3 P2. Adversarial: 1 P0 (Pi trusts a provider name, not a login), 6 P1, 1 P2; the two earlier P0s confirmed closed. Blocked | round 3 done at `ce44c2a` (worker's report: all addressed); recheck not run yet |
 | U2 fixes, `edb0f06..4bfd870` | Astra recheck, plus Astra adversarial pass | Recheck: 4 of 10 closed, 6 partly; 8 P1 remaining or new. Adversarial: 13 false passes (several P0). Blocked | redesign done at `9a1637b` (new gaps in the same contract, so no patch round); review of the redesign not run yet |
+| U1 `d18e2ea..ce44c2a` | Astra recheck and adversarial | Combined 1 P0 (relative HOME can change Pi credential location), 2 P1 (stale retry error from an earlier Pi run, wrapped prompt echo on all tools) | 0 fixed; Claude-only stop rule applies |
+| U2 `ac0cd41..9a1637b` | Astra review and adversarial | Combined 1 P0 (exact dotted-I client name), 5 P1 (monthly savings colon label, C++ vs C# role masks, semicolon followed by explicit ban, company Nine masks nine million, coordinated no outages or data loss), 1 P2 (fact ID range joined by dash) | 0 fixed; deterministic tracing cases, not deferred to semantic verify |
+| PR #97 `e5a6f2c..e3bff84` | Astra recheck and whole-PR privacy pass | All seven fixes verified, no new issues | Merged at `db042c9` |
 | PR #97 security scans | `review-pr --full`: Astra adversarial, CodeRabbit (local pass and on GitHub), frontier lead | Adversarial: 4 P2, 1 P3. CodeRabbit: 1 major, 3 minor (two repeat a P2). Frontier lead: failed to return a review, not retried | 7 items fixed locally at `e3bff84`, not pushed; recheck not run yet; declined: 1 P3 (see side lane, step 1) |
 | PR #96 dependency upgrade | `review-pr --full`: Astra adversarial, CodeRabbit, frontier lead | Adversarial: 2 P3 (test strength). CodeRabbit: 1 question. Frontier: 3 findings, none P0 or P1 | all fixed in the branch; CI green on the final head; merged |
 
