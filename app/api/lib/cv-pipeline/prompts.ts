@@ -13,7 +13,7 @@
  * routes can cache it; the part that changes per job goes in `user`.
  */
 import { getEnvBoundedInt, getEnvNumber } from "../../../../lib/env";
-import { projectWhere, roleWhere, sideProjectWhere } from "./check";
+import { projectWhere, roleWhere, sideProjectWhere, type SkillEvidence } from "./check";
 import type { Draft, DraftLine, Fact, Issue, Pack, PackExample, Plan, ReviewProblem, RoleKind } from "./types";
 
 export interface StepPrompt {
@@ -464,6 +464,8 @@ export interface DraftLineView {
   where: string;
   text: string;
   factIds: string[];
+  /** A skill group's skills that are not on the master skills list. `factIds` are then the planned facts that mention them. */
+  unlistedSkills?: string[];
 }
 
 /**
@@ -507,17 +509,28 @@ export function listDraftLines(draft: Draft, pack: Pack): DraftLineView[] {
 /**
  * The lines the verifier gives a verdict on, in print order: every line a
  * model wrote freely. A skill group is one of them because its label is free
- * text (the code check traces the skills in it, not what the label says).
+ * text (the code check traces the skills in it, not what the label says) and
+ * because a skill that is not on the master skills list was let through on
+ * the words of a planned fact: `skillEvidence` (from `skillsFromFacts`) names
+ * those skills and facts, and the group's line carries them as its evidence.
  * Only the greeting is left out: like the closing, which is not a draft line,
  * it is held to a closed form (`letter-forms.ts`) and cannot hold a claim.
  */
-export function listClaimLines(draft: Draft, pack: Pack): DraftLineView[] {
-  return listDraftLines(draft, pack).filter((line) => line.where !== "letter.greeting");
+export function listClaimLines(draft: Draft, pack: Pack, skillEvidence: SkillEvidence[] = []): DraftLineView[] {
+  return listDraftLines(draft, pack)
+    .filter((line) => line.where !== "letter.greeting")
+    .map((line) => {
+      const evidence = skillEvidence.find((entry) => entry.where === line.where);
+      return evidence ? { ...line, factIds: evidence.factIds, unlistedSkills: evidence.skills } : line;
+    });
 }
 
 function renderDraftLines(lines: DraftLineView[]): string {
   return lines
-    .map((line) => `${line.where}: ${line.text}${line.factIds.length ? `  (evidence: ${line.factIds.join(", ")})` : ""}`)
+    .map((line) => {
+      const unlisted = line.unlistedSkills?.length ? `  (not on the skills list: ${line.unlistedSkills.join(", ")})` : "";
+      return `${line.where}: ${line.text}${unlisted}${line.factIds.length ? `  (evidence: ${line.factIds.join(", ")})` : ""}`;
+    })
     .join("\n");
 }
 
@@ -603,6 +616,8 @@ export interface VerifyPromptInput {
   /** The draft as it will be sent: after the revision and any cut for length, and only the part that prints (`printedDraft`). */
   draft: Draft;
   pack: Pack;
+  /** The draft's skills that are not on the master skills list, with the planned facts that mention them (`skillsFromFacts`). */
+  skillEvidence?: SkillEvidence[];
   nonce: string;
 }
 
@@ -614,7 +629,7 @@ export interface VerifyPromptInput {
  */
 export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
   const { pack, nonce, draft } = input;
-  const lines = listClaimLines(draft, pack);
+  const lines = listClaimLines(draft, pack, input.skillEvidence);
   const cited = new Set(lines.flatMap((line) => line.factIds));
   const { privateNames } = pack.guides;
   const roleTitles = draft.cv.roles
@@ -634,7 +649,8 @@ export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
     "- A role's employer, job title and years, listed under \"Roles in the CV\", are evidence for any line of that role.",
     "- In the letter and the reply, a sentence about the employer or the job is judged against the job posting and the research. A detail about the employer that is in neither is unsupported.",
     "- A line with no evidence ids is supported only if it claims nothing that needs evidence. The headline is supported when the roles and facts show the kind of work it names; it is unsupported when it claims a seniority, title, specialty or length of experience they do not show.",
-    "- A `cv.skills.` line is a group label, a colon, then the skills in the group. The skills themselves have already been checked against the candidate's skills list: do not judge them. Judge the label only. It is supported when it does no more than name a kind of skill; it is unsupported when it says anything about what the candidate did, held, led or achieved, or states a level, a length of experience or a result.",
+    "- A `cv.skills.` line is a group label, a colon, then the skills in the group. Skills on the candidate's skills list have already been checked: do not judge them. Judge the label: it is supported when it does no more than name a kind of skill; it is unsupported when it says anything about what the candidate did, held, led or achieved, or states a level, a length of experience or a result.",
+    "- A skill named after \"not on the skills list\" is supported only when a fact in the line's evidence shows the candidate used or knows it. A fact that only mentions it (the candidate has not used it, plans to learn it, replaced it, or someone else ran it) does not support it, and neither does a line with no evidence. One such skill without support makes the line unsupported: quote the skill.",
     "",
     ...(privateNames.length
       ? [

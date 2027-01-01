@@ -268,6 +268,57 @@ function citedStrings(draft: Draft, pack: Pack, layout?: PrintLayout): CitedStri
   return found;
 }
 
+const skillParts = (item: string): string[] => item.split(/[(),/]|\s+(?:and|&)\s+/).map((part) => part.trim()).filter(Boolean);
+
+/** The master skills list with the parts of each entry, and whether a draft skill is one of them. */
+function skillLookup(pack: Pack, supportFrom: (texts: string[]) => TermSupport): { packSkills: string[]; isListed: (text: string) => boolean } {
+  const packSkills = pack.skills.flatMap((group) => group.items.flatMap((item) => [item, ...skillParts(item)]));
+  const isListed = (text: string) => packSkills.some((known) => supportFrom([known]).hasPhrase(text) && supportFrom([text]).hasPhrase(known));
+  return { packSkills, isListed };
+}
+
+export interface SkillEvidence {
+  /** The skill group's location, `cv.skills.N`. */
+  where: string;
+  /** The skills of the group that are not on the master skills list. */
+  skills: string[];
+  /** The planned facts that mention one of them. Empty when none does. */
+  factIds: string[];
+}
+
+/**
+ * The skills of a draft that are not on the master skills list, by group,
+ * with the planned facts that mention them. The code check lets such a skill
+ * through when a planned fact has its words, which a fact denying the skill
+ * ("has not used X") also does. The verify step is given these facts and
+ * judges whether they show the candidate used or knows the skill.
+ * Groups whose skills are all listed are left out.
+ */
+export function skillsFromFacts(draft: Draft, plan: Plan, pack: Pack, config: CheckConfig): SkillEvidence[] {
+  const cache = new Map<string, TermSupport>();
+  const supportFrom = (texts: string[]): TermSupport => {
+    const key = texts.join("\u0000");
+    const support = cache.get(key) ?? buildSupport(texts, config.terms);
+    cache.set(key, support);
+    return support;
+  };
+  const planned = new Set(plan.factIds);
+  const facts = Object.values(pack.facts).filter(
+    (fact) => planned.has(fact.id) && fact.kind !== "skill" && fact.text.length <= config.limits.maxTextChars
+  );
+  const { isListed } = skillLookup(pack, supportFrom);
+  return draft.cv.skills.flatMap((group, i) => {
+    const skills = group.items.flatMap((item) => {
+      const parts = skillParts(item);
+      if (isListed(item) || (parts.length > 1 && parts.every(isListed))) return [];
+      return parts.length > 1 ? parts.filter((part) => !isListed(part)) : [item];
+    });
+    if (skills.length === 0) return [];
+    const factIds = skills.flatMap((skill) => facts.filter((fact) => supportFrom([fact.text]).hasPhrase(skill)).map((fact) => fact.id));
+    return [{ where: `cv.skills.${i}`, skills, factIds: [...new Set(factIds)] }];
+  });
+}
+
 export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckContext): Issue[] {
   const { config } = ctx;
   const { limits } = config;
@@ -837,13 +888,9 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
 
   // Skill facts are left out: their items are compared one by one, so `React Native` does not vouch for `React`.
   const wordedFacts = supportFrom(plannedFacts.filter((fact) => fact.kind !== "skill").map((fact) => fact.text));
-  const skillParts = (item: string) => item.split(/[(),/]|\s+(?:and|&)\s+/).map((part) => part.trim()).filter(Boolean);
-  const packSkills = pack.skills.flatMap((group) => group.items.flatMap((item) => [item, ...skillParts(item)]));
-
-  function isKnownSkill(text: string): boolean {
-    const same = (known: string) => supportFrom([known]).hasPhrase(text) && supportFrom([text]).hasPhrase(known);
-    return packSkills.some(same) || wordedFacts.hasPhrase(text);
-  }
+  const { packSkills, isListed } = skillLookup(pack, supportFrom);
+  // A fact that names the skill is enough here. Whether it says the candidate used it is the verify step's question (`skillsFromFacts`).
+  const isKnownSkill = (text: string): boolean => isListed(text) || wordedFacts.hasPhrase(text);
 
   const plainForm = (text: string) => normaliseText(text).trim().toLowerCase();
 

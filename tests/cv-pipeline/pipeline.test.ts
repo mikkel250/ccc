@@ -208,6 +208,7 @@ interface HarnessOptions {
   buildThrows?: boolean;
   roleKinds?: RoleKind[];
   pack?: Pack;
+  skillEvidence?: CvPipelineDeps["skillEvidence"];
 }
 
 function harness(script: Script, options: HarnessOptions = {}) {
@@ -260,6 +261,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
     config: { ...CONFIG, ...options.config },
     runStep,
     check: (draft) => (options.check ?? markerCheck)(draft),
+    skillEvidence: options.skillEvidence ?? (() => []),
     build,
     layout,
     nonce: () => `n7q${(markers += 1)}`,
@@ -922,6 +924,17 @@ describe("runCvPipeline: verify each line against its evidence", () => {
     assert.ok(requests.at(-1)?.prompt.user.includes("cv.skills.0: Managed a department: TypeScript"));
     assert.equal(result.status, "needs_review");
     assert.deepEqual(codes(result), ["claim_unsupported@cv.skills.0"]);
+  });
+
+  it("gives the verifier the facts behind a skill that is not on the skills list", async () => {
+    const { deps, requests } = harness(
+      { plan: [planJson()], write: [draftJson()], review: [reviewJson()] },
+      { skillEvidence: (draft) => [{ where: "cv.skills.0", skills: [draft.cv.skills[0].items[0]], factIds: ["e1.b0"] }] }
+    );
+    succeeded(await runCvPipeline(deps, INPUT));
+    const verify = requests.at(-1)?.prompt.user ?? "";
+    assert.ok(verify.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: e1.b0)"));
+    assert.ok(verify.includes("[e1.b0] Answered around 30 customer tickets a day."));
   });
 
   it("verifies the text that will be sent: after the revision and after the letter is cut", async () => {

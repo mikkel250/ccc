@@ -13,7 +13,7 @@ import { getCliErrorKind, type CliErrorKind } from "../cli-provider";
 import { RateLimitError } from "../errors";
 import { chat, type ChatMessage, type ChatOptions, type ChatResponse } from "../llm";
 import { assembleDocuments } from "./assemble";
-import { checkDraft } from "./check";
+import { checkDraft, skillsFromFacts } from "./check";
 import { getCheckConfigDir, loadCheckConfig } from "./check-config";
 import { buildCvDocx } from "./cv-docx";
 import { docxToText } from "./docx-text";
@@ -178,6 +178,7 @@ export async function createLivePipelineDeps(options: LiveDepsOptions = {}): Pro
         company: input.company,
         role: input.role,
       }),
+    skillEvidence: (draft, plan) => skillsFromFacts(draft, plan, pack, checkConfig),
     build: async (draft, plan, roleKind) => {
       const documents = assembleDocuments(draft, plan, pack, roleKind);
       return {

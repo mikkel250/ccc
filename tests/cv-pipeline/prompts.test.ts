@@ -563,6 +563,15 @@ describe("buildVerifyPrompt", () => {
     assert.ok(prompt.system.includes("cv.skills."), "the prompt says how a skills line is judged");
   });
 
+  it("shows a skill that is not on the skills list with the facts that mention it, and asks whether they show the candidate used it", () => {
+    const skillEvidence = [{ where: "cv.skills.0", skills: ["TypeScript"], factIds: ["d.kiln.0"] }];
+    const withSkills = buildVerifyPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, skillEvidence, nonce: NONCE });
+    assert.ok(withSkills.user.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: d.kiln.0)"));
+    assert.ok(withSkills.user.includes("[d.kiln.0]"), "the fact is shown");
+    assert.match(withSkills.system, /not on the skills list[^\n]*used or knows/);
+    assert.ok(!prompt.user.includes("not on the skills list"), "a group whose skills are all listed says nothing more");
+  });
+
   it("fences the draft, the facts and the posting as untrusted text", () => {
     for (const label of ["JOB_POSTING", "RESEARCH", "DRAFT", "FACTS"]) {
       assert.ok(prompt.user.includes(`<<<${label}_${NONCE}`), label);

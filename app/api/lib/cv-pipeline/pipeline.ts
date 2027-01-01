@@ -21,6 +21,7 @@ import {
 } from "../../../../lib/env";
 import { parseNamespacedProvider } from "../../../../lib/providers";
 import { assembleDocuments, printedDraft } from "./assemble";
+import type { SkillEvidence } from "./check";
 import { closeLetterForms, getLetterForms, type LetterForms } from "./letter-forms";
 import { toPrintableText } from "./printable";
 import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
@@ -214,6 +215,8 @@ export interface CvPipelineDeps {
   runStep: <T>(request: StepRequest<T>) => Promise<StepResult<T>>;
   /** The code check. No model involved. */
   check: (draft: Draft, plan: Plan, roleKind: RoleKind, input: CvPipelineInput) => Issue[];
+  /** The draft's skills that are not on the master skills list, with the planned facts that mention them. For the verify step. */
+  skillEvidence: (draft: Draft, plan: Plan) => SkillEvidence[];
   /** Draft to Word files. Throws when a document cannot be built. */
   build: (draft: Draft, plan: Plan, roleKind: RoleKind) => Promise<BuiltDocuments>;
   /** Word file to PDF, plus what the pages look like. `error` is fixed, safe text. */
@@ -637,11 +640,12 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
 
   // 7. Verify the text that will be sent, line by line, against the facts it cites. The code check
   // cannot judge meaning; this step does. It runs once and triggers no further revision.
-  const claimLines = listClaimLines(printed(draft), pack);
+  const skillEvidence = deps.skillEvidence(printed(draft), plan);
+  const claimLines = listClaimLines(printed(draft), pack, skillEvidence);
   const verified = await run(
     "verify",
     "verify",
-    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, nonce: deps.nonce() }),
+    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, skillEvidence, nonce: deps.nonce() }),
     (answer) => parseVerify(answer, claimLines.map((line) => line.where))
   );
   const verifyIssues: Issue[] = [];

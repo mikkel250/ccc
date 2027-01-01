@@ -2,7 +2,7 @@ import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkDraft, printableStrings, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
+import { checkDraft, printableStrings, skillsFromFacts, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
 import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { loadPack, packFromSources } from "../../app/api/lib/cv-pipeline/pack";
@@ -1098,6 +1098,31 @@ describe("checkDraft: skills", () => {
     const draft = cleanDraft();
     draft.cv.skills[0].category = "Terraform and GraphQL";
     assert.deepEqual(check(draft).map((i) => i.code), ["term_untraced", "term_untraced"]);
+  });
+});
+
+describe("skillsFromFacts", () => {
+  it("names each skill that is not on the master skills list, with the planned facts that mention it", () => {
+    // The code check finds the word in a planned fact and cannot tell that the fact denies the skill.
+    const usePack = packWithFacts({ "e2.b0": "Has read about Kubernetes but never ran it." });
+    const draft = cleanDraft();
+    draft.cv.skills = [
+      { category: "Tools", items: ["React", "AWS (Lambda, S3)", "nodejs"] },
+      { category: "Platforms", items: ["Kubernetes", "Python", "server-side caching"] },
+    ];
+    assert.deepEqual(check(draft, {}, {}, usePack).filter((issue) => issue.where.startsWith("cv.skills")), []);
+    assert.deepEqual(skillsFromFacts(draft, plan, usePack, ctx.config), [
+      { where: "cv.skills.1", skills: ["Kubernetes", "server-side caching"], factIds: ["e2.b0", "e1.b1"] },
+    ]);
+  });
+
+  it("leaves out a fact the plan does not hold, and still names a skill no fact mentions", () => {
+    const draft = cleanDraft();
+    draft.cv.skills = [{ category: "Tools", items: ["server-side caching", "Terraform"] }];
+    const factIds = plan.factIds.filter((id) => id !== "e1.b1");
+    assert.deepEqual(skillsFromFacts(draft, { ...plan, factIds }, pack, ctx.config), [
+      { where: "cv.skills.0", skills: ["server-side caching", "Terraform"], factIds: [] },
+    ]);
   });
 });
 
