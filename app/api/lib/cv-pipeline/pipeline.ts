@@ -243,13 +243,26 @@ function failure(step: PipelineStepName, reason: StepFailureReason, steps: StepT
 }
 
 /**
- * Problems whose quoted words are still in `lines`, the text that prints. A
- * problem with no quote cannot be checked and counts as dealt with;
- * `parseReview` refuses a blocking problem without a quote from the draft, so
- * only advisory ones can lack it.
+ * The reviewer's problems as they stand against the text that prints now.
+ * `reviewed` are the lines the reviewer read, `final` the lines that print.
+ * - A problem whose quote was in the reviewed draft is dealt with once no
+ *   final line holds those words (revised away, or cut to fit the page).
+ *   While one does, the problem is reported at that line: a label goes stale
+ *   when a revision or a cut moves the line.
+ * - A problem with no quote, or with words that were never in the draft,
+ *   cannot be followed, so it is never dropped: it stays, tied to no line.
+ *   `parseReview` refuses a blocking problem without a quote from the draft,
+ *   so only advisory ones (warnings) can be of this kind.
  */
-function stillPresent(problems: ReviewProblem[], lines: readonly string[]): ReviewProblem[] {
-  return problems.filter((problem) => quoteOccurs(problem.quote, lines));
+function unresolvedProblems(problems: ReviewProblem[], reviewed: DraftLineView[], final: DraftLineView[]): ReviewProblem[] {
+  const reviewedTexts = reviewed.map((line) => line.text);
+  return problems.flatMap((problem): ReviewProblem[] => {
+    if (!quoteOccurs(problem.quote, reviewedTexts)) return [{ ...problem, where: REVIEW_WHERE }];
+    const holding = final.filter((line) => quoteOccurs(problem.quote, [line.text]));
+    if (holding.length === 0) return [];
+    if (problem.where === REVIEW_WHERE || holding.some((line) => line.where === problem.where)) return [problem];
+    return [{ ...problem, where: holding[0].where }];
+  });
 }
 
 /** For each fact inside a role's project, the id of that project's heading fact. */
@@ -520,7 +533,6 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   }
 
   // 5. Revise once, then check again. A revision that checks worse, or that could not be printed, is not kept.
-  let revisionKept = false;
   if (firstIssues.length > 0 || problems.length > 0) {
     const revised = await run(
       "revise",
@@ -534,7 +546,6 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision held text that cannot be printed, so it was not kept and the problems found were not fixed." });
       } else if (errorCount(check(revision)) <= errorCount(firstIssues)) {
         draft = revision;
-        revisionKept = true;
       } else {
         notes.push("The revision was not kept: it failed more checks than the first draft.");
       }
@@ -543,8 +554,6 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     } else {
       stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision step did not complete, so the problems found were not fixed." });
     }
-  } else {
-    revisionKept = true;
   }
 
   // 6. Render and fit the layout. Only words are cut; type, margins and spacing never change.
@@ -662,7 +671,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   }
 
   // 8. Result. Reviewer problems that the one revision left in place are reported, never dropped.
-  const remaining = revisionKept ? stillPresent(problems, printedLines(draft).map((line) => line.text)) : problems;
+  const remaining = unresolvedProblems(problems, reviewedLines, printedLines(draft));
   const reviewIssues: Issue[] = remaining.map((problem) => ({
     code: "review_unresolved",
     severity: config.blockingReviewKinds.includes(problem.kind) ? "error" : "warn",

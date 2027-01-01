@@ -509,9 +509,79 @@ describe("runCvPipeline: check, review, one revision", () => {
     const result = succeeded(await runCvPipeline(deps, INPUT));
     assert.equal(result.status, "needs_review");
     assert.deepEqual(codes(result), ["review_unresolved@cv.summary"]);
-    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.summary"]);
-    assert.equal(result.reviewerNotes.length, 2);
+    // The third problem quotes nothing in the draft, so code cannot tell whether the revision dealt with it: it stays, at no line.
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.summary", "review_unresolved@review"]);
+    assert.equal(result.reviewerNotes.length, 3);
     assert.ok(result.reviewerNotes[0].includes("The facts say he helped, not led."));
+    assert.ok(result.reviewerNotes[2].includes("Stiff."));
+  });
+
+  it("keeps a reviewer problem with no quote as a warning after a revision, and is still ready", async () => {
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draftJson({ summary: "FIRST-SUMMARY" })],
+      review: [reviewJson([{ where: "cv.summary", kind: "voice", quote: "", problem: "Stiff." }])],
+      revise: [draftJson()],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@review"]);
+    assert.deepEqual(result.reviewerNotes, ["voice at the draft: Stiff."]);
+  });
+
+  it("reports a reviewer problem at the line that holds its words after the revision moved them", async () => {
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["E0-A", 5], ["STIFF-WORDS here", 3]] })],
+      review: [reviewJson([{ where: "cv.e0.b1", kind: "voice", quote: "STIFF-WORDS", problem: "Stiff." }])],
+      revise: [draftJson({ e0: [["STIFF-WORDS here", 3], ["E0-A", 5]] })],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.e0.b0"]);
+    assert.ok(result.reviewerNotes[0].startsWith("voice at cv.e0.b0:"));
+  });
+
+  it("drops a reviewer problem whose words were cut to fit the page, and follows one whose line moved up", async () => {
+    const { deps } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["KEEP-A", 5], ["CUT-ME", 1], ["KEEP-B", 4], ["KEEP-C", 4]] })],
+        review: [
+          reviewJson([
+            { where: "cv.e0.b1", kind: "voice", quote: "CUT-ME", problem: "Stiff." },
+            { where: "cv.e0.b3", kind: "generic", quote: "KEEP-C", problem: "Generic." },
+          ]),
+        ],
+        revise: [{ fail: "bad_output" }],
+      },
+      { roleKinds: [{ ...KIND, maxCvPages: 1 }] }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(result.curatedJson, { bullets: ["KEEP-A", "KEEP-B", "KEEP-C", "E1-A"] });
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.e0.b2"]);
+  });
+
+  it("never loses a blocking reviewer problem to the limit on problems", async () => {
+    process.env.CV_PIPELINE_MAX_REVIEW_PROBLEMS = "1";
+    try {
+      const draft = draftJson({ summary: "I led the migration and I am a results-driven engineer." });
+      const { deps } = harness({
+        plan: [planJson()],
+        write: [draft],
+        review: [
+          reviewJson([
+            { where: "cv.summary", kind: "generic", quote: "results-driven engineer", problem: "Generic." },
+            { where: "cv.summary", kind: "overclaim", quote: "led the migration", problem: "Helped, not led." },
+          ]),
+        ],
+        revise: [draft],
+      });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), ["review_unresolved@cv.summary"]);
+    } finally {
+      delete process.env.CV_PIPELINE_MAX_REVIEW_PROBLEMS;
+    }
   });
 
   it("reports a reviewer problem at a location the code built, never at one the reviewer wrote", async () => {
@@ -618,7 +688,7 @@ describe("runCvPipeline: step failures", () => {
     const result = succeeded(await runCvPipeline(deps, INPUT));
     assert.equal(result.status, "needs_review");
     assert.deepEqual(codes(result).sort(), ["absolute_unsupported@cv.e0.b0", "step_failed@revise"]);
-    assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.e0.b1"], "nothing was revised, so every problem remains");
+    assert.deepEqual(codes(result, "warn"), ["review_unresolved@review"], "nothing was revised, so every problem remains; one without a quote is tied to no line");
   });
 
   it("stops with a failure when the caller aborts during any step", async () => {

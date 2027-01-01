@@ -345,6 +345,20 @@ describe("parseReview", () => {
     ]);
   });
 
+  it("never cuts a blocking problem for the limit: they come first and the others fill what is left", () => {
+    const voice = { where: "letter.p0", kind: "voice", quote: "x", problem: "y" };
+    const generic = { where: "cv.summary", kind: "generic", quote: "z", problem: "w" };
+    const mismatch = { where: "cv.summary", kind: "mismatch", quote: "build tools", problem: "m" };
+    const kinds = (max: number) => {
+      const result = parseReview(review([voice, generic, GOOD, mismatch]), { ...RULES, max });
+      assert.ok(result.ok, result.ok ? "" : result.error);
+      return result.data.map((problem) => problem.kind);
+    };
+    assert.deepEqual(kinds(1), ["overclaim", "mismatch"]);
+    assert.deepEqual(kinds(3), ["overclaim", "mismatch", "voice"]);
+    assert.deepEqual(kinds(5), ["overclaim", "mismatch", "voice", "generic"]);
+  });
+
   it("keeps a location only when it is one of the draft's labels; anything else becomes a fixed word", () => {
     const result = parseReview(
       review([

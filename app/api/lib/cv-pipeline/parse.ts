@@ -494,7 +494,7 @@ export function quoteOccurs(quote: string, lines: readonly string[]): boolean {
 }
 
 export interface ReviewRules {
-  /** Most problems kept. */
+  /** Most problems kept. Blocking problems are all kept, whatever this says. */
   max: number;
   /** Kinds that block `ready` while their quoted words are still in the draft. */
   blockingKinds: readonly ReviewProblemKind[];
@@ -541,7 +541,10 @@ export function parseReview(answer: string, rules: ReviewRules, limits: ParseLim
           ...(fix ? { fix } : {}),
         };
       });
-      return problems.slice(0, Math.max(0, rules.max));
+      // The limit never cuts a blocking problem: those come first, and the others fill what is left of it.
+      const isBlocking = (problem: ReviewProblem) => rules.blockingKinds.includes(problem.kind);
+      const blocking = problems.filter(isBlocking);
+      return [...blocking, ...problems.filter((problem) => !isBlocking(problem)).slice(0, Math.max(0, rules.max - blocking.length))];
     },
     true
   );
