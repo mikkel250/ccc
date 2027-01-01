@@ -187,6 +187,8 @@ const CONFIG: PipelineConfig = {
   },
   // Off here, so the tests of the other steps say what those steps do. `REPAIR_ON` turns it on.
   repair: { maxLines: 0 },
+  // Off here too: the drafts in this file are a few words long. `THIN_ON` turns the warning on.
+  minCvWordsPercent: 0,
   maxTrims: 8,
   trimBatch: 3,
   trimLinesPerBullet: 2,
@@ -1558,6 +1560,58 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
   });
 });
 
+describe("runCvPipeline: a CV well short of its target length", () => {
+  const THIN_ON: HarnessOptions = { config: { minCvWordsPercent: 75 } };
+  // The printed CV lines of `draftJson()` hold 16 words with these bullets: headline 2, summary 6, bullets 3 + 3, skills 2.
+  const SHORT: Bullet[] = [["one two three", 5]];
+  const kindWith = (targetCvWords: number): HarnessOptions => ({ ...THIN_ON, roleKinds: [{ ...KIND, targetCvWords }] });
+  const short = () => draftJson({ e0: SHORT, e1: [["four five six", 2]] });
+
+  it("warns, sends the warning to the one revision, and is still ready", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [short()], review: [reviewJson()], revise: [short()] }, kindWith(100));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise", "verify"]);
+    const revise = requests[3].prompt.user;
+    assert.match(revise, /- cv \[cv_under_target\] [^\n]*16 words[^\n]*100/);
+    assert.match(revise, /cv_under_target[^\n]*never pad/i);
+    assert.equal(result.status, "ready", "a short CV alone never needs review");
+    assert.deepEqual(codes(result, "warn"), ["cv_under_target@cv"]);
+    assert.deepEqual(codes(result), []);
+  });
+
+  it("no longer warns once the revision brings the CV up to length", async () => {
+    const longer = draftJson({ e0: [["one two three", 5], ["a b c d e f g h i j", 4]], e1: [["four five six", 2]] });
+    const { deps } = harness({ plan: [planJson()], write: [short()], review: [reviewJson()], revise: [longer] }, kindWith(30));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual((result.curatedJson as { bullets: string[] }).bullets, ["one two three", "a b c d e f g h i j", "four five six"]);
+  });
+
+  it("does not warn at the share set, only below it, and counts only what prints", async () => {
+    // 16 words: 75% of 21 is 15.75 (not short), 75% of 22 is 16.5 (short).
+    const enough = harness({ plan: [planJson()], write: [short()], review: [reviewJson()] }, kindWith(21));
+    assert.deepEqual(succeeded(await runCvPipeline(enough.deps, INPUT)).issues, []);
+    // Exactly at the share: 16 words are 80% of 20.
+    const exact = harness({ plan: [planJson()], write: [short()], review: [reviewJson()] }, { config: { minCvWordsPercent: 80 }, roleKinds: [{ ...KIND, targetCvWords: 20 }] });
+    assert.deepEqual(succeeded(await runCvPipeline(exact.deps, INPUT)).issues, []);
+    const thin = harness({ plan: [planJson()], write: [short()], review: [reviewJson()], revise: [short()] }, kindWith(22));
+    assert.deepEqual(codes(succeeded(await runCvPipeline(thin.deps, INPUT)), "warn"), ["cv_under_target@cv"]);
+
+    // A role the plan omits is not printed, so its 40 words do not count. The letter never counts.
+    const wordy = Array.from({ length: 40 }, (_, i) => `w${i}`).join(" ");
+    const hidden = draftJson({ e0: SHORT, e1: [[wordy, 2]], letter: [wordy] });
+    const omitted = planJson({ roles: [{ roleId: "e0", treatment: "full" }, { roleId: "e1", treatment: "omit", reason: "old" }] });
+    const unprinted = harness({ plan: [omitted], write: [hidden], review: [reviewJson()], revise: [hidden] }, { ...kindWith(22), letterWordsPerPage: 100 });
+    assert.deepEqual(codes(succeeded(await runCvPipeline(unprinted.deps, INPUT)), "warn"), ["cv_under_target@cv"]);
+  });
+
+  it("does not warn when the share is 0", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [short()], review: [reviewJson()] }, { config: { minCvWordsPercent: 0 }, roleKinds: [{ ...KIND, targetCvWords: 900 }] });
+    assert.deepEqual(succeeded(await runCvPipeline(deps, INPUT)).issues, []);
+  });
+});
+
 describe("getPipelineConfig", () => {
   const KEYS = [
     "TAILOR_MODEL",
@@ -1574,6 +1628,7 @@ describe("getPipelineConfig", () => {
     "CV_PIPELINE_REPAIR_MAX_TOKENS",
     "CV_PIPELINE_REPAIR_TEMPERATURE",
     "CV_PIPELINE_REPAIR_MAX_LINES",
+    "CV_PIPELINE_MIN_CV_WORDS_PERCENT",
     "CV_PIPELINE_WRITE_EFFORT",
     "CV_PIPELINE_REVIEW_EFFORT",
     "CV_PIPELINE_MAX_TRIMS",
@@ -1637,6 +1692,8 @@ describe("getPipelineConfig", () => {
       ["CV_PIPELINE_REPAIR_MAX_LINES", "-1"],
       ["CV_PIPELINE_REPAIR_MAX_LINES", "2.5"],
       ["CV_PIPELINE_REPAIR_MAX_LINES", "many"],
+      ["CV_PIPELINE_MIN_CV_WORDS_PERCENT", "101"],
+      ["CV_PIPELINE_MIN_CV_WORDS_PERCENT", "0.75"],
     ];
     for (const [key, value] of cases) {
       process.env[key] = value;
@@ -1690,6 +1747,12 @@ describe("getPipelineConfig", () => {
     const own = getPipelineConfig();
     assert.deepEqual(own.steps.repair, { models: ["anthropic/repairer"], effort: "low", maxTokens: 99, temperature: 0 });
     assert.deepEqual(own.steps.revise, inherited.steps.revise);
+  });
+
+  it("reads the share of its target length below which a CV is reported as short: 75 unless set, 0 for never", () => {
+    assert.equal(getPipelineConfig().minCvWordsPercent, 75);
+    process.env.CV_PIPELINE_MIN_CV_WORDS_PERCENT = "0";
+    assert.equal(getPipelineConfig().minCvWordsPercent, 0);
   });
 
   it("reads how many lines one repair may be asked about: 20 unless set, and 0 turns the repair off", () => {

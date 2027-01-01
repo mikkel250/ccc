@@ -81,6 +81,8 @@ export interface PipelineConfig {
   steps: Record<ModelStep, StepSettings>;
   /** The line-level repair after the verify step. */
   repair: RepairSettings;
+  /** A CV whose printed lines hold fewer words than this share of its role kind's target, in percent, is reported as short. 0: never. */
+  minCvWordsPercent: number;
   /** Most rounds of cutting bullets to fit the CV's page limit. */
   maxTrims: number;
   /** Bullets cut per round while the CV is more than a page over. */
@@ -182,6 +184,7 @@ const MAX_TRIMS_LIMIT = 50;
 const MAX_TRIM_BATCH = 50;
 const MAX_TRIM_LINES_PER_BULLET = 10;
 const MAX_LETTER_PAGES_LIMIT = 10;
+const WHOLE_PERCENT = 100;
 
 /**
  * Reads every setting the pipeline uses. Throws on a setting it cannot use,
@@ -204,6 +207,7 @@ export function getPipelineConfig(): PipelineConfig {
       repair: stepSettings("repair", revise),
     },
     repair: getRepairSettings(),
+    minCvWordsPercent: getEnvBoundedInt("CV_PIPELINE_MIN_CV_WORDS_PERCENT", 75, 0, WHOLE_PERCENT),
     maxTrims: getEnvBoundedInt("CV_PIPELINE_MAX_TRIMS", 8, 0, MAX_TRIMS_LIMIT),
     trimBatch: getEnvBoundedInt("CV_PIPELINE_TRIM_BATCH", 6, 1, MAX_TRIM_BATCH),
     trimLinesPerBullet: getEnvBoundedInt("CV_PIPELINE_TRIM_LINES_PER_BULLET", 2, 1, MAX_TRIM_LINES_PER_BULLET),
@@ -307,6 +311,26 @@ function projectHeadingFacts(pack: Pack): Map<string, string> {
     if (heading !== undefined && heading !== fact.id) out.set(fact.id, heading);
   }
   return out;
+}
+
+/**
+ * A warning when the CV's printed lines hold fewer words than `minPercent` of
+ * the role kind's target. It is sent to the one revision, which may add
+ * planned facts. Never an error: a short CV alone is no reason for review.
+ */
+function underTarget(printedLines: DraftLineView[], roleKind: RoleKind, minPercent: number): Issue[] {
+  const words = printedLines
+    .filter((line) => line.where.startsWith("cv."))
+    .reduce((sum, line) => sum + line.text.split(/\s+/).filter((word) => word !== "").length, 0);
+  if (words * WHOLE_PERCENT >= roleKind.targetCvWords * minPercent) return [];
+  return [
+    {
+      code: "cv_under_target",
+      severity: "warn",
+      where: "cv",
+      message: `The CV has about ${words} words; the target for this kind of role is about ${roleKind.targetCvWords}. If planned facts that would help this employer are not used yet, add them as bullets under the roles that matter most for this job. Never pad: if no such fact is left, leave the CV short.`,
+    },
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -523,10 +547,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
 
   // 3. Check in code.
   const check = (candidate: Draft): Issue[] => deps.check(candidate, plan, roleKind, input);
-  const firstIssues = check(draft);
   // What the reviewer and the verifier read, and what may be cut: the part of a draft that prints.
   const printed = (candidate: Draft): Draft => printedDraft(candidate, plan, pack, roleKind);
   const printedLines = (candidate: Draft): DraftLineView[] => listDraftLines(printed(candidate), pack);
+  const short = (candidate: Draft): Issue[] => underTarget(printedLines(candidate), roleKind, config.minCvWordsPercent);
+  const firstIssues = [...check(draft), ...short(draft)];
 
   /** Whether the .docx builders would print the documents made from a draft: the same guard they apply. */
   const canPrint = (candidate: Draft): boolean => {
@@ -765,7 +790,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     where: problem.where,
     message: problem.problem,
   }));
-  const issues = [...check(draft), ...stepIssues, ...reviewIssues, ...verifyIssues, ...layoutIssues];
+  const issues = [...check(draft), ...short(draft), ...stepIssues, ...reviewIssues, ...verifyIssues, ...layoutIssues];
 
   const rendered = (docx: Buffer, layout: LayoutResult | undefined): RenderedDocument => ({
     docxBase64: docx.toString("base64"),

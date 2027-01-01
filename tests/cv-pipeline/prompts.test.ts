@@ -473,6 +473,20 @@ describe("listDraftLines: ids the pack does not have", () => {
   });
 });
 
+describe("buildRevisePrompt: a CV reported as short", () => {
+  it("says to add unused planned facts that help this employer, never to pad, and to leave it short when there are none", () => {
+    const prompt = buildRevisePrompt({ jobDescription: JOB, plan: PLAN, pack: PACK, roleKind: KIND, draft: DRAFT, issues: [], problems: [], wantLetter: true, wantReply: false, nonce: NONCE });
+    assert.match(prompt.user, /`cv_under_target`[^\n]*planned facts[^\n]*[Nn]ever pad[^\n]*leave the CV as it is/);
+  });
+});
+
+describe("buildPlanPrompt: a one-page CV", () => {
+  it("says a role that matches the job gets full treatment however old it is, when the facts support it", () => {
+    const prompt = buildPlanPrompt({ jobDescription: JOB, pack: PACK, roleKinds: [KIND, HOURLY], examples: [], nonce: NONCE });
+    assert.match(prompt.system, /one page[^\n]*however old[^\n]*`full`[^\n]*facts support/);
+  });
+});
+
 describe("buildReviewPrompt", () => {
   const prompt = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, nonce: NONCE });
 

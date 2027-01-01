@@ -297,6 +297,7 @@ export type IssueCode =
   | "cv_over_page_limit"
   | "letter_over_page_limit"
   | "orphan_line"
+  | "cv_under_target"
   | "layout_unverified"
   | "review_unresolved"
   | "claim_unsupported"
