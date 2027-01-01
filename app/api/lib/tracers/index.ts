@@ -18,7 +18,7 @@ export type { LangfusePromptRef } from './langfuse';
 export function recordLangSmithTrace(payload: TracePayload): void {
   langsmithTracer
     .record(payload)
-    .catch((err) => console.error(`Trace failed (${langsmithTracer.name}):`, err));
+    .catch((err) => console.error('Trace failed (%s):', langsmithTracer.name, err));
 }
 
 /**
@@ -39,7 +39,7 @@ export async function recordLangfuseTrace(payload: TracePayload): Promise<void> 
     await Promise.race([
       langfuseTracer
         .record(payload)
-        .catch((err) => console.error(`Trace failed (${langfuseTracer.name}):`, err)),
+        .catch((err) => console.error('Trace failed (%s):', langfuseTracer.name, err)),
       timeout,
     ]);
   } finally {

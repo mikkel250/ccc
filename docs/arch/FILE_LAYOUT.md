@@ -23,19 +23,13 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │           ├── readiness.ts      # Config-only readiness checks for GET /api/ready
 │           ├── smoke-helpers.ts  # Smoke artifact redaction, parity catalog, nested paths
 │           ├── smoke-runner.ts   # verifySmokePipeline — health → tailor → artifacts
-│           ├── chat-prompt.ts    # Chat assistant system prompt (legacy, no route yet)
-│           ├── jd-prompt.ts      # Job description analysis prompt (evaluation rubric inside)
-│           ├── prompts.ts        # Chat prompt builder (legacy, no route yet)
-│           ├── langfuse-prompts.ts  # Prompt management abstraction layer
 │           ├── tracers/          # Unified LangSmith + Langfuse tracing adapters
 │           │   ├── tracer.ts     # TracePayload + Tracer interface
 │           │   ├── langsmith.ts  # LangSmith adapter
 │           │   ├── langfuse.ts   # Langfuse adapter (+ initLangFuse export)
 │           │   └── index.ts      # recordLangSmithTrace / recordLangfuseTrace
 │           ├── langfuse-otel.ts  # OTEL bootstrap (lazy)
-│           ├── knowledge-base.ts # Legacy markdown KB helpers (not tailor hot path)
 │           ├── markdown-docx.ts  # Legacy markdown → .docx (not tailor hot path)
-│           ├── cv-prompt.ts      # Legacy markdown tailor prompt (not hot path)
 │           ├── redis.ts          # Shared Upstash Redis client singleton
 │           ├── gmail-config.ts   # Gmail OAuth/API env getters
 │           ├── gmail-oauth.ts    # Authorize URL, PKCE, callback, token exchange/refresh
@@ -43,7 +37,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │           ├── gmail-http.ts     # Injected-fetch Gmail JSON GET/POST + shared JSON/MIME helpers
 │           ├── gmail-message.ts  # messages.get + reply headers
 │           ├── gmail-drafts.ts   # RFC2822 MIME + drafts.create / thread reuse
-│           ├── gmail-body.ts     # Gmail payload → JD (text/plain else html-to-text)
+│           ├── gmail-body.ts     # Gmail payload → JD (text/plain, else local HTML-to-text)
 │           ├── inbox-config.ts   # Inbox Redis prefix / claim+processed TTLs / scan backoff
 │           ├── inbox-processed-store.ts # SET NX message claim, thread claim, token-owned processed mark
 │           ├── inbox-redis-scripts.mjs  # Lua scripts shared with the local Upstash mock
@@ -62,13 +56,12 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │           ├── eval-extract.ts    # JD metadata extraction (legacy eval helpers)
 │           ├── eval-format.ts     # 8-part format compliance checker
 │           └── eval-cv-helpers.ts # parseEvalModels / artifact payload helpers
-├── knowledge-base/               # Legacy markdown corpus + test-jds/ for smoke defaults
+├── knowledge-base/
 │   └── test-jds/                 # Raw recruiter JD fixtures (smoke default)
 ├── references/json-curator/      # Port refs: schema, sample, resume_builder.js, curator prompt
 ├── lib/
 │   ├── env.ts                    # Env var parsing and model getters
-│   ├── providers.ts              # Provider type + KNOWN_PROVIDERS leaf registry
-│   └── formatDate.ts             # Date formatting utility
+│   └── providers.ts              # Provider type + KNOWN_PROVIDERS leaf registry
 ├── scripts/
 │   ├── create-langfuse-prompts.ts  # Publish cv-curator-json (production) from the fallback text
 │   ├── e2e-tailor-cv.ts           # npm run smoke — live API + artifacts
@@ -76,6 +69,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   ├── gmail-list.ts              # npm run gmail:list — labeled message ids
 │   ├── inbox-scan.ts              # npm run inbox:scan — draft replies + mark processed
 │   ├── regen-docx.ts              # npm run regen-docx — mechanical rebuild
+│   ├── security/                  # npm run security / security:selftest — scans, pinned tools (docs/test/security-scans.md)
 │   ├── seed-eval-results.ts       # Seed historical eval-results artifacts
 │   └── verify-rate-limit.ts       # Live Upstash rate-limit check
 ├── dev/                          # Local Upstash/DeepSeek mocks + inbox Gmail fixtures
@@ -101,7 +95,6 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   ├── inbox-scan-railway.test.ts         # API toml is not a cron; scan toml is
 │   ├── gmail-drafts.test.ts               # MIME + draft create vs reuse
 │   ├── route.test.ts                      # Tailor route (mocked curator)
-│   ├── cv-prompt*.test.ts                 # Legacy markdown prompt tests
 │   ├── markdown-docx.test.ts              # Legacy markdown→docx
 │   └── …                                  # LLM, rate-limit, env, etc.
 ├── eval-results/                 # Eval output artifacts per JD×model
@@ -113,7 +106,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   └── plan/llm-eval-pipeline/           # Active eval pipeline plan
 ├── instrumentation.ts           # Next.js register (nodejs-only gate)
 ├── instrumentation.node.ts      # ensureSecureStartup (R5d) + preloadMasterCv
-├── eslint.config.mjs            # ESLint 9 flat config; eslint-config-next 15 via FlatCompat
+├── eslint.config.mjs            # ESLint 9 flat config; eslint-config-next 16 native ESM
 ├── next.config.mjs              # Next.js config (OTEL external packages)
 ├── .github/workflows/ci.yml     # PR/main: npm ci, lint, test, build (no smoke/e2e)
 ├── railway.toml                 # Railway API service (always-on npm start)

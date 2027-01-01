@@ -81,11 +81,19 @@ describe("recordLangfuseTrace — awaited", () => {
     mock.method(langfuseTracer, "record", async () => {
       await new Promise(() => {});
     });
+    const warnings: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
     try {
       const started = Date.now();
       await recordLangfuseTrace(basePayload);
       assert.ok(Date.now() - started < 400);
+      assert.equal(warnings.length, 1);
+      assert.match(String(warnings[0]?.[0]), /Langfuse trace timed out after 30ms/i);
     } finally {
+      console.warn = originalWarn;
       if (saved === undefined) delete process.env.LANGFUSE_FLUSH_TIMEOUT_MS;
       else process.env.LANGFUSE_FLUSH_TIMEOUT_MS = saved;
     }

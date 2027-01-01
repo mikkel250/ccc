@@ -109,8 +109,6 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 
 | File | Covers |
 |------|--------|
-| `tests/cv-prompt.test.ts` | CV prompt schema |
-| `tests/cv-prompt-struan-fallback.test.ts` | Struan framework fallback text |
 | `tests/env.test.ts` | Env var parsing, provider/model validation, `LLM_TIMEOUT_MS` catalog |
 | `tests/llm-chat-dispatch.test.ts` | Provider dispatch, flex gating, `LLM_TIMEOUT_MS` abort |
 | `tests/errors.test.ts` | Typed error classes (`RateLimitError`, `ServiceError`) |
@@ -121,9 +119,11 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 | `tests/smoke-runner.test.ts` | `verifySmokePipeline` library with mocked fetch |
 | `tests/json-docx-builder.test.ts` | JSON→docx builder + regen CLI |
 | `tests/curator-prompt.test.ts` | Curator prompt contract |
-| `tests/knowledge-base.test.ts` | Legacy KB helpers (not tailor hot path) |
 | `tests/ci-workflow.test.ts` | GitHub Actions CI workflow: lint + `npm test` + build on PRs/`main`; no live-secret jobs |
-| `tests/eslint-config.test.ts` | ESLint 9 flat config; `eslint-config-next` major matches Next 15 (FlatCompat, not the Next 16 ESM export) |
+| `tests/scan-report.test.ts` | Security scan report helper: coverage floors, private-path refusal, findings printed without matched text |
+| `tests/eslint-config.test.ts` | ESLint 9 flat config; `eslint-config-next` major matches Next 16 (native ESM, not FlatCompat) |
+| `tests/next-config.test.ts` | Next 16 config: no custom webpack (Turbopack default); OTEL packages stay external |
+| `tests/langfuse-otel.test.ts` | Lazy OTEL start gated on `LANGFUSE_TRACING`; real start exports to a local collector; bounded flush |
 | `tests/markdown-docx.test.ts` | Legacy markdown→docx; `isValidDocxBase64` rejects unpadded / charset-invalid input |
 | `tests/npm-test-script.test.ts` | `package.json` `test` script keeps quoted `tests/**/*.test.ts` glob for nested tests under npm |
 | `tests/rate-limit.test.ts` | Dual IP + secret rate limits |
@@ -131,7 +131,7 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 | `tests/gmail-http.test.ts` | Gmail JSON fetch timeout + shared JSON/MIME helpers |
 | `tests/gmail-list.test.ts` | Recruiter-label resolve + `messages.list` |
 | `tests/gmail-auth.test.ts` | `gmail:auth` / `gmail:list` CLI helpers |
-| `tests/gmail-body.test.ts` | Gmail payload → JD (`text/plain` else html-to-text) |
+| `tests/gmail-body.test.ts` | Gmail payload → JD (`text/plain`, else the local HTML-to-text converter) |
 | `tests/gmail-message.test.ts` | Reply headers from a Gmail message resource |
 | `tests/gmail-drafts.test.ts` | MIME + draft create vs thread reuse |
 | `tests/inbox-processed-store.test.ts` | Claim SET NX vs token-owned processed mark; thread claim; crash recovery / Redis timeout results |
@@ -194,6 +194,8 @@ Bearer required (or `TAILOR_AUTH_INSECURE_BYPASS=1` with `TAILOR_API_KEY` unset 
 ## GitHub Actions (CI)
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`: `npm ci`, `npm run lint`, `npm test` (includes `typecheck:tests` via `pretest`), and `npm run build`. It does not invoke smoke, Playwright, or `RUN_INBOX_REDIS_TESTS` — those need secrets or a running server.
+
+`.github/workflows/security.yml` runs the security scans and their self-test as separate `scan (...)` jobs. See [security-scans.md](./security-scans.md).
 
 ## Suggested test order (before a PR)
 
