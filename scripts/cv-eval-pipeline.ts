@@ -10,36 +10,61 @@
  * The console shows ids, status, issue codes, models, time and token counts
  * only. Issue messages, reviewer notes and documents go to files, never to
  * the console. Tracing is switched off for the run.
+ *
+ * A run never writes into a folder that is already there: the run name and
+ * every case id must each be one safe folder name, and if any case of the run
+ * already has a folder the run stops before the first case starts. Use a new
+ * --name for a new run.
  */
 import { config as loadDotenv } from "dotenv";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { argValue, disableTracing, parseEvalSet, type EvalCase } from "./cv-eval-set";
+import { argValue, caseConsoleLine, caseOutputDir, disableTracing, EvalSetupError, isSafePathComponent, parseEvalSet, type EvalCase } from "./cv-eval-set";
+
+/** Whether anything is at `path`: a folder, a file or a link, even a link to nothing. */
+function taken(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function main(): Promise<void> {
   loadDotenv({ quiet: true });
   disableTracing();
 
   const name = argValue("--name");
-  if (!name || !/^[A-Za-z0-9_.-]+$/.test(name)) throw new Error("--name <run> is required (letters, digits, dot, dash, underscore)");
+  if (!name || !isSafePathComponent(name)) {
+    throw new EvalSetupError("--name <run> is required: start with a letter or digit, then letters, digits, dot, dash or underscore");
+  }
   const packDir = resolve(process.env.CV_PACK_DIR ?? "secrets/cv-pack");
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
   const outDir = resolve("tmp/eval", name);
   const only = new Set((argValue("--only") ?? "").split(",").filter(Boolean));
   const parallel = Math.max(1, Number(argValue("--parallel") ?? "1") || 1);
 
+  // Settle where every case writes, and refuse the run, before anything is created or any model is called.
+  const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => only.size === 0 || only.has(c.id));
+  const dirOf = new Map(cases.map((evalCase) => [evalCase.id, caseOutputDir(outDir, evalCase.id)]));
+  if ([...dirOf.values()].some(taken)) throw new EvalSetupError("a case of this run already has an output folder; use a new --name");
+
   const { createLivePipelineDeps } = await import("../app/api/lib/cv-pipeline/live");
   const { runCvPipeline } = await import("../app/api/lib/cv-pipeline/pipeline");
 
   const deps = await createLivePipelineDeps({ packDir });
-  const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => only.size === 0 || only.has(c.id));
   mkdirSync(outDir, { recursive: true });
   const models = Object.fromEntries(Object.entries(deps.config.steps).map(([step, s]) => [step, { models: s.models, effort: s.effort ?? null }]));
   const summary: Record<string, unknown>[] = [];
 
+  /** Folders this run made. Only these are written to. */
+  const made = new Set<string>();
   const runCase = async (evalCase: EvalCase): Promise<void> => {
-    const dir = join(outDir, evalCase.id);
-    mkdirSync(dir, { recursive: true });
+    const dir = caseOutputDir(outDir, evalCase.id);
+    // Not recursive: it throws if the folder appeared since the check above, so two runs never share one.
+    mkdirSync(dir);
+    made.add(dir);
     const started = Date.now();
     const result = await runCvPipeline(deps, {
       jobDescription: readFileSync(resolve(evalCase.jd), "utf8"),
@@ -98,10 +123,7 @@ async function main(): Promise<void> {
       ...result.totals,
     };
     summary.push(row);
-    console.log(
-      `${row.id}: ${row.status} kind=${row.roleKind} cv=${row.pages.cv}p letter=${row.pages.letter}p errors=[${row.errors.join(" ")}] warnings=${row.warnings} ` +
-        `${Math.round(ms / 1000)}s ${row.promptTokens}+${row.completionTokens} tokens $${row.estCostUsd.toFixed(2)}`
-    );
+    console.log(caseConsoleLine(row));
   };
 
   const queue = [...cases];
@@ -114,7 +136,8 @@ async function main(): Promise<void> {
           // Even an exception name can contain private text.
           console.log(`${next.id}: CRASHED`);
           summary.push({ id: next.id, ok: false, crashed: true });
-          writeFileSync(join(outDir, next.id, "crash.txt"), "CRASHED\n");
+          const dir = dirOf.get(next.id);
+          if (dir !== undefined && made.has(dir)) writeFileSync(join(dir, "crash.txt"), "CRASHED\n");
         }
       }
     })
@@ -122,7 +145,8 @@ async function main(): Promise<void> {
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({ models, cases: summary }, null, 2));
 }
 
-main().catch(() => {
-  console.error("EVAL_FAILED");
+main().catch((error: unknown) => {
+  // Only a refusal's fixed text is shown. Any other error may hold a private path or private text.
+  console.error(error instanceof EvalSetupError ? `EVAL_FAILED: ${error.message}` : "EVAL_FAILED");
   process.exit(1);
 });
