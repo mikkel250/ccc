@@ -30,7 +30,7 @@ before(async () => {
     needs: [],
     leadWith: "",
     roles: [
-      { roleId: "e0", treatment: "full" },
+      { roleId: "e0", treatment: "full", subroleIds: ["e0.s0", "e0.s1"] },
       { roleId: "e1", treatment: "full" },
       { roleId: "e2", treatment: "condensed" },
     ],
@@ -1124,6 +1124,27 @@ describe("checkDraft: ids and structure", () => {
     assert.deepEqual(only((d) => { d.cv.roles.push(d.cv.roles[2]); }), [["structure", "cv.e2"]]);
     assert.deepEqual(only((d) => { d.cv.skills = []; }), [["structure", "cv.skills"]]);
     assert.deepEqual(only((d) => { d.letter!.paragraphs = []; }), [["structure", "letter"]]);
+  });
+
+  it("flags a role, a project or a side project the plan did not keep", () => {
+    const planned = (roles: Plan["roles"], sideProjectIds = ["p0"]) => check(cleanDraft(), {}, { roles, sideProjectIds }).map((i) => [i.code, i.where]);
+    const [e0, e1, e2] = plan.roles;
+    assert.deepEqual(planned([e0, e1, { roleId: "e2", treatment: "omit" }]), [["structure", "cv.e2"]]);
+    assert.deepEqual(planned([{ ...e0, subroleIds: ["e0.s1"] }, e1, e2]), [["structure", "cv.e0.s0"]]);
+    assert.deepEqual(planned([{ roleId: "e0", treatment: "full" }, e1, e2]), [["structure", "cv.e0.s0"], ["structure", "cv.e0.s1"]]);
+    assert.deepEqual(planned([e0, e1, e2], []), [["structure", "cv.p0"]]);
+  });
+
+  it("needs a role that will print: a draft holding only roles the plan left out has no experience", () => {
+    const draft = cleanDraft();
+    draft.cv.roles = [draft.cv.roles[2]];
+    const roles: Plan["roles"] = [plan.roles[0], plan.roles[1], { roleId: "e2", treatment: "omit" }];
+    assert.deepEqual(check(draft, {}, { roles }).map((i) => [i.code, i.where]), [["structure", "cv.roles"], ["structure", "cv.e2"]]);
+    const roleKind: RoleKind = {
+      id: "x", label: "", describes: "", lead: "", condense: "",
+      omitSections: ["experience"], sectionOrder: [], maxCvPages: 1, targetCvWords: 1, targetLetterWords: 1,
+    };
+    assert.deepEqual(check(draft, { roleKind }, { roles }).map((i) => [i.code, i.where]), [["structure", "cv.e2"]]);
   });
 
   it("allows a role planned as a single line to have no bullets", () => {

@@ -185,7 +185,7 @@ describe("answer bounds", () => {
 
   it("refuses an answer longer than the limit before reading it", () => {
     const padded = `${planJson()}${" ".repeat(4000)}`;
-    for (const result of [parsePlan(padded, CTX, LIMITS), parseDraft(padded, want, LIMITS), parseReview(padded, { max: 5, blockingKinds: [], draftLines: [] }, LIMITS), parseVerify(padded, ["cv.summary"], LIMITS)]) {
+    for (const result of [parsePlan(padded, CTX, LIMITS), parseDraft(padded, want, LIMITS), parseReview(padded, { max: 5, blockingKinds: [], draftLines: [], labels: new Set() }, LIMITS), parseVerify(padded, ["cv.summary"], LIMITS)]) {
       assert.ok(!result.ok);
       assert.match(result.error, /too long/);
     }
@@ -202,7 +202,7 @@ describe("answer bounds", () => {
     assert.match(longText.error, /text/);
     assert.ok(!longText.error.includes("MARKER"));
 
-    const unread = parseReview(JSON.stringify({ problems: [], extra: { deep: [["MARKER", "x".repeat(61)]] } }), { max: 5, blockingKinds: [], draftLines: [] }, LIMITS);
+    const unread = parseReview(JSON.stringify({ problems: [], extra: { deep: [["MARKER", "x".repeat(61)]] } }), { max: 5, blockingKinds: [], draftLines: [], labels: new Set() }, LIMITS);
     assert.ok(!unread.ok, "a field the parser never reads is bounded too");
   });
 
@@ -326,7 +326,12 @@ describe("parseDraft", () => {
 });
 
 describe("parseReview", () => {
-  const RULES = { max: 5, blockingKinds: ["overclaim", "mismatch"] as const, draftLines: ["Cut export time to 40 minutes", "I build  tools."] };
+  const RULES = {
+    max: 5,
+    blockingKinds: ["overclaim", "mismatch"] as const,
+    draftLines: ["Cut export time to 40 minutes", "I build  tools."],
+    labels: new Set(["cv.summary", "cv.e0.b0", "letter.p0"]),
+  };
   const review = (problems: unknown[]) => JSON.stringify({ problems });
   const GOOD = { where: "cv.e0.b0", kind: "overclaim", quote: " 40 minutes ", problem: "Hedge missing.", fix: "about 40 minutes" };
 
@@ -338,6 +343,20 @@ describe("parseReview", () => {
       { where: "cv.e0.b0", kind: "overclaim", quote: "40 minutes", problem: "Hedge missing.", fix: "about 40 minutes" },
       { where: "letter.p0", kind: "voice", quote: "x", problem: "y" },
     ]);
+  });
+
+  it("keeps a location only when it is one of the draft's labels; anything else becomes a fixed word", () => {
+    const result = parseReview(
+      review([
+        { ...GOOD, where: "InventedPrivateClient" },
+        { ...GOOD, where: " cv.e0.b0 " },
+        { ...GOOD, where: "cv.e0.b0 and the letter" },
+        { kind: "voice", quote: "", problem: "p" },
+      ]),
+      RULES
+    );
+    assert.ok(result.ok, result.ok ? "" : result.error);
+    assert.deepEqual(result.data.map((problem) => problem.where), ["review", "cv.e0.b0", "review", "review"]);
   });
 
   it("takes an explicitly empty list, and a bare array, as given", () => {

@@ -10,7 +10,7 @@
  */
 import { isPrintableLink } from "./printable";
 import type { PrintableCv, PrintableLetter, PrintableRole, PrintableSection } from "./printable";
-import type { CvSectionId, Draft, DraftLine, DraftRole, Pack, PackRole, Plan, RoleKind } from "./types";
+import type { CvSectionId, Draft, DraftLine, DraftRole, DraftSideProject, Pack, PackRole, Plan, RoleKind } from "./types";
 
 /** The printed CV as JSON, with the master CV's field names. A role may hold bullets, named projects, both or neither. */
 export interface CuratedCv {
@@ -108,19 +108,71 @@ function texts(lines: DraftLine[] | undefined): string[] {
 }
 
 function printableRole(role: PackRole, draft: DraftRole): PrintableRole {
-  const subroleIds = new Set(role.subroles.map((subrole) => subrole.id));
   const blurb = draft.blurb ? tidy(draft.blurb.text) : "";
   return {
     title: role.title,
     years: role.years,
     ...(blurb ? { blurb } : {}),
-    projects: (draft.projects ?? [])
-      .filter((project) => subroleIds.has(project.subroleId))
-      .map((project) => {
-        const tech = project.tech ? tidy(project.tech.text) : "";
-        return { heading: tidy(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
-      }),
+    projects: (draft.projects ?? []).map((project) => {
+      const tech = project.tech ? tidy(project.tech.text) : "";
+      return { heading: tidy(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
+    }),
     bullets: texts(draft.bullets),
+  };
+}
+
+type CopiedSideProject = CopiedFields["sideProjects"][number];
+
+/** What of a draft prints. `roles` is in print order: the first experience section, then the additional one. */
+interface PrintSelection {
+  /** `drafted.projects` holds only the projects the role has. */
+  roles: { source: PackRole; drafted: DraftRole; additional: boolean }[];
+  sideProjects: { source: CopiedSideProject; drafted: DraftSideProject }[];
+}
+
+/**
+ * The one place that decides which drafted roles and projects print, and in
+ * what order. Roles follow the master CV's order, once each, unless the plan
+ * leaves them out; a role, project or side project the pack does not have is
+ * never printed. Bullet lists are the draft's own arrays.
+ */
+function selectPrinted(draft: Draft, plan: Plan, fields: CopiedFields, roleKind: RoleKind): PrintSelection {
+  const split = roleKind.additionalExperienceHeading !== undefined;
+  const secondSection = new Set(plan.roles.filter((role) => role.additional).map((role) => role.roleId));
+  const roles: PrintSelection["roles"] = [];
+  for (const source of fields.roles) {
+    const found = draft.cv.roles.find((candidate) => candidate.roleId === source.id);
+    if (!found) continue;
+    const subroleIds = new Set(source.subroles.map((subrole) => subrole.id));
+    const drafted: DraftRole = found.projects ? { ...found, projects: found.projects.filter((project) => subroleIds.has(project.subroleId)) } : found;
+    roles.push({ source, drafted, additional: split && secondSection.has(source.id) });
+  }
+  const sideProjects = fields.sideProjects.flatMap((source) => {
+    const drafted = draft.cv.sideProjects.find((candidate) => candidate.projectId === source.id);
+    return drafted ? [{ source, drafted }] : [];
+  });
+  return { roles: [...roles.filter((entry) => !entry.additional), ...roles.filter((entry) => entry.additional)], sideProjects };
+}
+
+/**
+ * The draft cut down to what prints, in print order: what the reviewer and
+ * the verifier are shown and what the layout step may cut. A section the role
+ * kind does not print is empty here. Bullet lists are shared with `draft`, so
+ * removing a bullet through this view removes it from the draft.
+ */
+export function printedDraft(draft: Draft, plan: Plan, pack: Pack, roleKind: RoleKind): Draft {
+  const omitted = new Set(roleKind.omitSections);
+  const shows = (section: CvSectionId): boolean => roleKind.sectionOrder.includes(section) && !omitted.has(section);
+  const selection = selectPrinted(draft, plan, copiedFields(pack, plan, roleKind), roleKind);
+  return {
+    ...draft,
+    cv: {
+      ...draft.cv,
+      summary: omitted.has("summary") ? { text: "", factIds: [] } : draft.cv.summary,
+      roles: selection.roles.map((entry) => entry.drafted),
+      sideProjects: selection.sideProjects.map((entry) => entry.drafted),
+      skills: shows("skills") ? draft.cv.skills : [],
+    },
   };
 }
 
@@ -132,31 +184,18 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   const contactLine = [contact.location, contact.phone, contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
   const summary = omitted.has("summary") ? "" : tidy(draft.cv.summary.text);
 
-  // Roles print in the master CV's order, once each, unless the plan leaves them out.
-  const secondSection = new Set(plan.roles.filter((role) => role.additional).map((role) => role.roleId));
-  const roles: { role: PrintableRole; additional: boolean }[] = [];
-  for (const packRole of fields.roles) {
-    const draftRole = draft.cv.roles.find((candidate) => candidate.roleId === packRole.id);
-    if (!draftRole) continue;
-    roles.push({ role: printableRole(packRole, draftRole), additional: secondSection.has(packRole.id) });
-  }
-  const split = roleKind.additionalExperienceHeading !== undefined;
-  const primary = roles.filter((entry) => !split || !entry.additional).map((entry) => entry.role);
-  const additional = roles.filter((entry) => split && entry.additional).map((entry) => entry.role);
+  const selection = selectPrinted(draft, plan, fields, roleKind);
+  const printedRoles = (additional: boolean): PrintableRole[] =>
+    selection.roles.filter((entry) => entry.additional === additional).map((entry) => printableRole(entry.source, entry.drafted));
+  const primary = printedRoles(false);
+  const additional = printedRoles(true);
 
-  const projects = fields.sideProjects.flatMap((project) => {
-    const drafted = draft.cv.sideProjects.find((candidate) => candidate.projectId === project.id);
-    if (!drafted) return [];
-    const { linkUrl } = project;
-    return [
-      {
-        name: project.name,
-        ...(project.linkLabel ? { linkLabel: project.linkLabel } : {}),
-        ...(linkUrl ? { linkUrl } : {}),
-        bullets: texts(drafted.bullets),
-      },
-    ];
-  });
+  const projects = selection.sideProjects.map(({ source, drafted }) => ({
+    name: source.name,
+    ...(source.linkLabel ? { linkLabel: source.linkLabel } : {}),
+    ...(source.linkUrl ? { linkUrl: source.linkUrl } : {}),
+    bullets: texts(drafted.bullets),
+  }));
   const groups = draft.cv.skills
     .map((group) => ({ category: tidy(group.category), items: group.items.map(tidy).filter((item) => item !== "") }))
     .filter((group) => group.items.length > 0);

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { assembleDocuments } from "../../app/api/lib/cv-pipeline/assemble";
+import { assembleDocuments, printedDraft } from "../../app/api/lib/cv-pipeline/assemble";
 import { buildCvDocx } from "../../app/api/lib/cv-pipeline/cv-docx";
 import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
 import { buildLetterDocx } from "../../app/api/lib/cv-pipeline/letter-docx";
@@ -228,6 +228,55 @@ describe("assembleDocuments: CV", () => {
     const [experience] = cv.sections;
     assert.ok(experience.kind === "experience");
     assert.deepEqual(experience.roles[0].projects, [{ heading: "Routing board", bullets: ["Built the board."] }]);
+  });
+});
+
+describe("printedDraft", () => {
+  const SPLIT: RoleKind = { ...KIND, additionalExperienceHeading: "Additional Experience" };
+
+  function messy(): Draft {
+    const source = draft();
+    source.cv.roles.push({ roleId: "e9", bullets: [line("UNKNOWN-ROLE")] }, { roleId: "e1", bullets: [line("REPEATED-ROLE")] });
+    source.cv.roles[1].projects!.push({ subroleId: "e0.s9", heading: line("UNKNOWN-PROJECT"), bullets: [line("x")] });
+    source.cv.sideProjects.unshift({ projectId: "p9", bullets: [line("UNKNOWN-SIDE")] });
+    return source;
+  }
+
+  it("keeps what prints, in the order it prints: master order, the second experience section last", () => {
+    const printed = printedDraft(messy(), PLAN, PACK, SPLIT);
+    assert.deepEqual(printed.cv.roles.map((role) => role.roleId), ["e0", "e1", "e2"]);
+    assert.deepEqual(printed.cv.roles[0].projects?.map((project) => project.subroleId), ["e0.s0"]);
+    assert.deepEqual(printed.cv.sideProjects.map((project) => project.projectId), ["p0"]);
+    assert.ok(!JSON.stringify(printed).includes("UNKNOWN") && !JSON.stringify(printed).includes("REPEATED"));
+
+    const plan: Plan = { ...PLAN, roles: [{ roleId: "e0", treatment: "full", subroleIds: ["e0.s0"], additional: true }, { roleId: "e1", treatment: "condensed" }, { roleId: "e2", treatment: "omit" }] };
+    assert.deepEqual(printedDraft(messy(), plan, PACK, SPLIT).cv.roles.map((role) => role.roleId), ["e1", "e0"]);
+    assert.deepEqual(printedDraft(messy(), plan, PACK, KIND).cv.roles.map((role) => role.roleId), ["e0", "e1"], "no second section: master order");
+  });
+
+  it("leaves out the sections the role kind does not print", () => {
+    const kind: RoleKind = { ...KIND, omitSections: ["summary", "projects", "skills"] };
+    const printed = printedDraft(draft(), PLAN, PACK, kind);
+    assert.equal(printed.cv.summary.text, "");
+    assert.deepEqual(printed.cv.sideProjects, []);
+    assert.deepEqual(printed.cv.skills, []);
+    assert.deepEqual(printedDraft(draft(), PLAN, PACK, { ...KIND, omitSections: ["experience"] }).cv.roles, []);
+  });
+
+  it("prints exactly what the documents hold", () => {
+    for (const kind of [KIND, SPLIT, { ...KIND, omitSections: ["projects"] } satisfies RoleKind]) {
+      const source = messy();
+      const printed = printedDraft(source, PLAN, PACK, kind);
+      assert.deepEqual(assembleDocuments(printed, PLAN, PACK, kind), assembleDocuments(source, PLAN, PACK, kind));
+    }
+  });
+
+  it("shares its bullet lists with the draft, so a cut made in the view is a cut in the draft", () => {
+    const source = draft();
+    const printed = printedDraft(source, PLAN, PACK, KIND);
+    assert.equal(printed.cv.roles[0].bullets, source.cv.roles[1].bullets);
+    assert.equal(printed.cv.roles[0].projects?.[0].bullets, source.cv.roles[1].projects?.[0].bullets);
+    assert.equal(printed.cv.sideProjects[0].bullets, source.cv.sideProjects[0].bullets);
   });
 });
 

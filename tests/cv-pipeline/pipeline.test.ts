@@ -131,6 +131,13 @@ function draftJson(spec: DraftSpec = {}): string {
   });
 }
 
+/** A written draft with its roles changed, as the writer might return them. */
+function withRoles(json: string, change: (roles: { roleId: string; bullets: unknown[] }[]) => void): string {
+  const draft = JSON.parse(json);
+  change(draft.cv.roles);
+  return JSON.stringify(draft);
+}
+
 function reviewJson(problems: Record<string, string>[] = []): string {
   return JSON.stringify({ problems });
 }
@@ -180,7 +187,7 @@ function letterWords(draft: Draft): number {
 /** Flags lines by marker so each test decides what the code check finds. */
 function markerCheck(draft: Draft): Issue[] {
   const issues: Issue[] = [];
-  for (const line of listDraftLines(draft)) {
+  for (const line of listDraftLines(draft, PACK)) {
     if (line.text.includes("ZERO-DOWNTIME")) issues.push({ code: "absolute_unsupported", severity: "error", where: line.where, message: "unsupported absolute" });
     if (line.text.includes("INVENTED-42")) issues.push({ code: "number_untraced", severity: "error", where: line.where, message: "untraced number" });
     if (line.text.includes("WARNME")) issues.push({ code: "first_person_in_bullet", severity: "warn", where: line.where, message: "first person" });
@@ -467,6 +474,45 @@ describe("runCvPipeline: check, review, one revision", () => {
     assert.ok(result.reviewerNotes[0].includes("The facts say he helped, not led."));
   });
 
+  it("reports a reviewer problem at a location the code built, never at one the reviewer wrote", async () => {
+    const draft = draftJson({ summary: "I led the migration." });
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draft],
+      review: [
+        reviewJson([
+          { where: "InventedPrivateClient", kind: "overclaim", quote: "led the migration", problem: "Helped, not led." },
+          { where: "cv.summary", kind: "mismatch", quote: "led the migration", problem: "The letter says otherwise." },
+        ]),
+      ],
+      revise: [draft],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["review_unresolved@review", "review_unresolved@cv.summary"]);
+    assert.ok(!JSON.stringify(result.issues.map((issue) => issue.where)).includes("InventedPrivateClient"));
+  });
+
+  it("shows the reviewer and the verifier only what will print, under labels the model did not write", async () => {
+    const written = withRoles(draftJson(), (roles) => {
+      roles.push({ roleId: "PrivateMarkerRole", bullets: bullets("e0", [["UNKNOWN-ROLE-BULLET", 5]]) });
+    });
+    const { deps, requests } = harness({
+      plan: [planJson({ roles: [{ roleId: "e0", treatment: "full" }, { roleId: "e1", treatment: "omit" }] })],
+      write: [written],
+      review: [reviewJson()],
+      unsupported: { "cv.PrivateMarkerRole.b0": "REASON", "cv.e1.b0": "REASON" },
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    for (const step of ["review", "verify"] as const) {
+      const prompt = requests.find((request) => request.step === step)?.prompt.user ?? "";
+      assert.ok(prompt.includes("cv.e0.b0: E0-A"), step);
+      assert.ok(!prompt.includes("UNKNOWN-ROLE-BULLET") && !prompt.includes("PrivateMarkerRole"), `${step}: a role the pack does not have`);
+      assert.ok(!prompt.includes("E1-A"), `${step}: a role the plan left out`);
+    }
+    assert.ok(!JSON.stringify(result.issues.map((issue) => issue.where)).includes("PrivateMarkerRole"));
+    assert.deepEqual(codes(result), []);
+  });
+
   it("does not take a broken review for a clean one: the draft needs review", async () => {
     const broken = [
       JSON.stringify({ problems: [null, { kind: "overclaim", quote: "build tools" }] }),
@@ -628,6 +674,57 @@ describe("runCvPipeline: layout", () => {
     const result = succeeded(await runCvPipeline(deps, INPUT));
     assert.equal(result.status, "ready");
     assert.deepEqual(result.curatedJson, { bullets: ["A5", "B1 proof of concept", "C4", "E3", "F3", "G5", "H5", "I5"] });
+  });
+
+  it("refuses a cut that trades one failed check for a new one, even when the count stays level", async () => {
+    // The weakest bullet holds an untraced number and the only "proof of concept" another bullet depends on.
+    const check = (draft: Draft): Issue[] => {
+      const lines = listDraftLines(draft, PACK);
+      const issues: Issue[] = lines
+        .filter((line) => line.text.includes("INVENTED-42"))
+        .map((line) => ({ code: "number_untraced", severity: "error", where: line.where, message: "untraced number" }));
+      const needs = lines.find((line) => line.text.includes("NEEDS-QUALIFIER"));
+      if (needs && !lines.some((line) => line.text.includes("proof of concept"))) {
+        issues.push({ code: "status_qualifier_missing", severity: "error", where: needs.where, message: "qualifier lost" });
+      }
+      return issues;
+    };
+    const e0: Bullet[] = [["A5", 5], ["B1 INVENTED-42 proof of concept", 1], ["C4 NEEDS-QUALIFIER", 4], ["D2", 2], ["E3", 3], ["F3", 3], ["G5", 5], ["H5", 5]];
+    const written = draftJson({ e0, e1: [["I5", 5]] });
+    const { deps } = harness({ plan: [planJson()], write: [written], review: [reviewJson()], revise: [written] }, { check });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["number_untraced@cv.e0.b1"]);
+    assert.deepEqual(result.curatedJson, { bullets: ["A5", "B1 INVENTED-42 proof of concept", "C4 NEEDS-QUALIFIER", "E3", "F3", "G5", "H5", "I5"] });
+  });
+
+  it("does not take a failing line that moved up a place for a new failure", async () => {
+    const e0: Bullet[] = [["A1", 1], ["B5 INVENTED-42", 5], ["C5", 5], ["D5", 5], ["E5", 5], ["F5", 5], ["G5", 5], ["H5", 5]];
+    const written = draftJson({ e0, e1: [["I5", 5]] });
+    const { deps } = harness({ plan: [planJson()], write: [written], review: [reviewJson()], revise: [written] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["number_untraced@cv.e0.b0"]);
+    assert.deepEqual(result.curatedJson, { bullets: ["B5 INVENTED-42", "C5", "D5", "E5", "F5", "G5", "H5", "I5"] });
+  });
+
+  it("breaks a tie by where a bullet prints, not by where the writer put it", async () => {
+    // The writer lists e1 first; the page follows the master CV, so e1 prints last.
+    const written = withRoles(draftJson({ e0: [["A3", 3], ["B3", 3]], e1: [["C3", 3], ["D3", 3]] }), (roles) => roles.reverse());
+    const { deps } = harness({ plan: [planJson()], write: [written], review: [reviewJson()] }, { bulletsPerPage: 3, roleKinds: [{ ...KIND, maxCvPages: 1 }] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(result.curatedJson, { bullets: ["C3", "A3", "B3"] });
+  });
+
+  it("never spends a cut on a bullet that will not print", async () => {
+    const { deps } = harness(
+      {
+        plan: [planJson({ roles: [{ roleId: "e0", treatment: "full" }, { roleId: "e1", treatment: "omit" }] })],
+        write: [draftJson({ e0: [["A5", 5], ["B4", 4], ["C4", 4]], e1: [["X1", 1], ["Y1", 1]] })],
+        review: [reviewJson()],
+      },
+      { roleKinds: [{ ...KIND, maxCvPages: 1 }] }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(result.curatedJson, { bullets: ["A5", "B4", "X1", "Y1"] });
   });
 
   it("needs review when the layout could not be checked, unless configured otherwise", async () => {

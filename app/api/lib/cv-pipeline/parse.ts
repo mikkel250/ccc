@@ -500,7 +500,12 @@ export interface ReviewRules {
   blockingKinds: readonly ReviewProblemKind[];
   /** The text of each line of the draft the reviewer read. */
   draftLines: readonly string[];
+  /** The location labels of those lines. */
+  labels: ReadonlySet<string>;
 }
+
+/** Where a reviewer problem is reported when the reviewer named no line of the draft. */
+export const REVIEW_WHERE = "review";
 
 /**
  * An empty problems list is a clean review. Anything else must be usable in
@@ -508,6 +513,8 @@ export interface ReviewRules {
  * a blocking kind a quote found in the draft, because that quote is how code
  * later tells whether the problem was dealt with. One bad entry refuses the
  * whole answer, so a broken review is retried and never read as a clean one.
+ * `where` is kept only when it is one of the draft's labels: a location is
+ * logged, so it is never text the reviewer wrote.
  */
 export function parseReview(answer: string, rules: ReviewRules, limits: ParseLimits = getParseLimits()): ParseResult<ReviewProblem[]> {
   return run(
@@ -525,8 +532,9 @@ export function parseReview(answer: string, rules: ReviewRules, limits: ParseLim
           fail(`${at}.quote`, "the exact words at fault, copied from one line of the draft");
         }
         const fix = looseText(fields.get("fix"));
+        const where = looseText(fields.get("where"));
         return {
-          where: looseText(fields.get("where")),
+          where: rules.labels.has(where) ? where : REVIEW_WHERE,
           kind,
           quote,
           problem: text(fields.get("problem"), `${at}.problem`),

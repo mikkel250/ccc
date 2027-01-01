@@ -13,6 +13,7 @@
  * routes can cache it; the part that changes per job goes in `user`.
  */
 import { getEnvBoundedInt, getEnvNumber } from "../../../../lib/env";
+import { projectWhere, roleWhere, sideProjectWhere } from "./check";
 import type { Draft, DraftLine, Fact, Issue, Pack, PackExample, Plan, ReviewProblem, RoleKind } from "./types";
 
 export interface StepPrompt {
@@ -449,26 +450,35 @@ export interface DraftLineView {
   factIds: string[];
 }
 
-/** Every line of a draft with its location path, in print order. */
-export function listDraftLines(draft: Draft): DraftLineView[] {
+/**
+ * Every line of a draft that has text, under the location label the code
+ * check gives it. A label is built from an id the pack has or from a
+ * position, never from text the model wrote, so it is safe to log. A line
+ * with no text is left out (it is not printed); the rest keep their numbers.
+ * Pass `printedDraft(...)` to list only what prints, in print order.
+ */
+export function listDraftLines(draft: Draft, pack: Pack): DraftLineView[] {
   const out: DraftLineView[] = [];
   const add = (where: string, line: DraftLine | undefined): void => {
-    if (line) out.push({ where, text: line.text, factIds: line.factIds });
+    if (line && line.text.trim() !== "") out.push({ where, text: line.text, factIds: line.factIds });
   };
   out.push({ where: "cv.headline", text: draft.cv.headline, factIds: [] });
   add("cv.summary", draft.cv.summary);
-  for (const role of draft.cv.roles) {
-    add(`cv.${role.roleId}.blurb`, role.blurb);
-    (role.bullets ?? []).forEach((bullet, i) => add(`cv.${role.roleId}.b${i}`, bullet));
-    for (const project of role.projects ?? []) {
-      add(`cv.${project.subroleId}.heading`, project.heading);
-      add(`cv.${project.subroleId}.tech`, project.tech);
-      project.bullets.forEach((bullet, i) => add(`cv.${project.subroleId}.b${i}`, bullet));
-    }
-  }
-  for (const project of draft.cv.sideProjects) {
-    project.bullets.forEach((bullet, i) => add(`cv.${project.projectId}.b${i}`, bullet));
-  }
+  draft.cv.roles.forEach((role, position) => {
+    const where = roleWhere(pack, role.roleId, position);
+    add(`${where}.blurb`, role.blurb);
+    (role.bullets ?? []).forEach((bullet, i) => add(`${where}.b${i}`, bullet));
+    (role.projects ?? []).forEach((project, position) => {
+      const at = projectWhere(pack, role.roleId, project.subroleId, where, position);
+      add(`${at}.heading`, project.heading);
+      add(`${at}.tech`, project.tech);
+      project.bullets.forEach((bullet, i) => add(`${at}.b${i}`, bullet));
+    });
+  });
+  draft.cv.sideProjects.forEach((project, position) => {
+    const where = sideProjectWhere(pack, project.projectId, position);
+    project.bullets.forEach((bullet, i) => add(`${where}.b${i}`, bullet));
+  });
   draft.cv.skills.forEach((group, i) => out.push({ where: `cv.skills.${i}`, text: `${group.category}: ${group.items.join(", ")}`, factIds: [] }));
   if (draft.letter) {
     out.push({ where: "letter.greeting", text: draft.letter.greeting, factIds: [] });
@@ -483,8 +493,8 @@ export function listDraftLines(draft: Draft): DraftLineView[] {
  * print order. The skills lines and the greeting are left out: the code check
  * traces each skill to the pack, and a greeting claims nothing.
  */
-export function listClaimLines(draft: Draft): DraftLineView[] {
-  return listDraftLines(draft).filter((line) => !line.where.startsWith("cv.skills.") && line.where !== "letter.greeting");
+export function listClaimLines(draft: Draft, pack: Pack): DraftLineView[] {
+  return listDraftLines(draft, pack).filter((line) => !line.where.startsWith("cv.skills.") && line.where !== "letter.greeting");
 }
 
 function renderDraftLines(lines: DraftLineView[]): string {
@@ -496,6 +506,7 @@ function renderDraftLines(lines: DraftLineView[]): string {
 export interface ReviewPromptInput {
   jobDescription: string;
   research?: string;
+  /** The part of the draft that prints (`printedDraft`). */
   draft: Draft;
   pack: Pack;
   /** Ids of the facts the draft was allowed to use. The reviewer gets nothing else from the plan. */
@@ -550,7 +561,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
     ...roleTitles,
     "",
     "Draft, one line per entry, each with its location label and the ids of its evidence:",
-    fence("DRAFT", renderDraftLines(listDraftLines(draft)), nonce),
+    fence("DRAFT", renderDraftLines(listDraftLines(draft, pack)), nonce),
     "",
     "Facts the draft was allowed to use:",
     fence("FACTS", renderFacts(pack, new Set(input.factIds)), nonce),
@@ -571,7 +582,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
 export interface VerifyPromptInput {
   jobDescription: string;
   research?: string;
-  /** The draft as it will be sent: after the revision and any cut for length. */
+  /** The draft as it will be sent: after the revision and any cut for length, and only the part that prints (`printedDraft`). */
   draft: Draft;
   pack: Pack;
   nonce: string;
@@ -585,7 +596,7 @@ export interface VerifyPromptInput {
  */
 export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
   const { pack, nonce, draft } = input;
-  const lines = listClaimLines(draft);
+  const lines = listClaimLines(draft, pack);
   const cited = new Set(lines.flatMap((line) => line.factIds));
   const roleTitles = draft.cv.roles
     .map((role) => {

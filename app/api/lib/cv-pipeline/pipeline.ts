@@ -20,7 +20,8 @@ import {
   type ReasoningEffort,
 } from "../../../../lib/env";
 import { parseNamespacedProvider } from "../../../../lib/providers";
-import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, type ParseResult, type PlanContext } from "./parse";
+import { printedDraft } from "./assemble";
+import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
   buildReviewPrompt,
@@ -31,6 +32,7 @@ import {
   getMaxReviewProblems,
   listClaimLines,
   listDraftLines,
+  type DraftLineView,
   type StepPrompt,
 } from "./prompts";
 import { getAttemptsPerModel, type StepFailureReason, type StepRequest, type StepResult } from "./step-runner";
@@ -42,6 +44,7 @@ import type {
   CvPipelineFailure,
   CvPipelineInput,
   CvPipelineResult,
+  CvSectionId,
   Draft,
   DraftLine,
   Issue,
@@ -220,7 +223,6 @@ export interface CvPipelineDeps {
 // ---------------------------------------------------------------------------
 
 const DEFAULT_PRIORITY = 3;
-const SAFE_WHERE = /^[A-Za-z0-9_.]{1,60}$/;
 
 function errorCount(issues: Issue[]): number {
   return issues.filter((issue) => issue.severity === "error").length;
@@ -233,12 +235,12 @@ function failure(step: PipelineStepName, reason: StepFailureReason, steps: StepT
 }
 
 /**
- * Problems whose quoted words are still in the draft. A problem with no quote
- * cannot be checked and counts as dealt with; `parseReview` refuses a blocking
- * problem without a quote from the draft, so only advisory ones can lack it.
+ * Problems whose quoted words are still in `lines`, the text that prints. A
+ * problem with no quote cannot be checked and counts as dealt with;
+ * `parseReview` refuses a blocking problem without a quote from the draft, so
+ * only advisory ones can lack it.
  */
-function stillPresent(problems: ReviewProblem[], draft: Draft): ReviewProblem[] {
-  const lines = listDraftLines(draft).map((line) => line.text);
+function stillPresent(problems: ReviewProblem[], lines: readonly string[]): ReviewProblem[] {
   return problems.filter((problem) => quoteOccurs(problem.quote, lines));
 }
 
@@ -271,8 +273,14 @@ interface Candidate {
   order: number;
 }
 
-/** Bullets that may go: never the last one of a project, a side project, or a role with no projects. */
-function cutCandidates(draft: Draft): Candidate[] {
+/**
+ * Bullets that may go: never the last one of a project, a side project, or a
+ * role with no projects. `printed` is the draft as it prints, so a bullet
+ * that is not printed is never a candidate, and "furthest down the page" is
+ * judged where the bullet prints: the role kind's section order, then the
+ * order inside the section.
+ */
+function cutCandidates(printed: Draft, roleKind: RoleKind): Candidate[] {
   const out: Candidate[] = [];
   let order = 0;
   const add = (list: DraftLine[] | undefined, mayEmpty: boolean): void => {
@@ -282,36 +290,72 @@ function cutCandidates(draft: Draft): Candidate[] {
       if (list.length > 1 || mayEmpty) out.push({ list, index, priority: bullet.priority ?? DEFAULT_PRIORITY, order });
     });
   };
-  for (const role of draft.cv.roles) {
-    add(role.bullets, (role.projects ?? []).length > 0);
-    for (const project of role.projects ?? []) add(project.bullets, false);
-  }
-  for (const project of draft.cv.sideProjects) add(project.bullets, false);
+  const sections: Partial<Record<CvSectionId, () => void>> = {
+    experience: () => {
+      for (const role of printed.cv.roles) {
+        add(role.bullets, (role.projects ?? []).length > 0);
+        for (const project of role.projects ?? []) add(project.bullets, false);
+      }
+    },
+    projects: () => {
+      for (const project of printed.cv.sideProjects) add(project.bullets, false);
+    },
+  };
+  for (const section of new Set(roleKind.sectionOrder)) sections[section]?.();
   // Weakest first; on a tie the one furthest down the page.
   return out.sort((a, b) => a.priority - b.priority || b.order - a.order);
 }
 
 /**
- * Copy of the draft without its `count` weakest bullets, or undefined when
- * nothing can go. A bullet whose removal adds a check error is kept (it may
- * hold the qualifier its section needs).
+ * How many errors of each kind the check finds on each piece of text. An
+ * error is named by its code and the text of the line it is on, not by the
+ * line's label: when a bullet above it is cut, a line keeps its text but its
+ * label moves up a place. An error that is not on a line is named by its label.
  */
-function dropWeakest(draft: Draft, count: number, check: (candidate: Draft) => Issue[]): Draft | undefined {
+function errorTally(issues: Issue[], lines: DraftLineView[]): Map<string, number> {
+  const textAt = new Map(lines.map((line) => [line.where, line.text]));
+  const tally = new Map<string, number>();
+  for (const issue of issues) {
+    if (issue.severity !== "error") continue;
+    const text = textAt.get(issue.where);
+    const key = JSON.stringify(text === undefined ? [issue.code, issue.where] : [issue.code, "line", text]);
+    tally.set(key, (tally.get(key) ?? 0) + 1);
+  }
+  return tally;
+}
+
+interface Fitting {
+  check: (candidate: Draft) => Issue[];
+  /** The part of a draft that prints, sharing its bullet lists. */
+  printed: (candidate: Draft) => Draft;
+  /** Every line of a draft under the label the check gives it. */
+  lines: (candidate: Draft) => DraftLineView[];
+  roleKind: RoleKind;
+}
+
+/**
+ * Copy of the draft without its `count` weakest printed bullets, or undefined
+ * when nothing can go. A cut is refused when it leaves any error that was not
+ * there before, even if it removes another (the bullet may hold the qualifier
+ * its section needs); the bullet is kept and the next weakest is tried.
+ */
+function dropWeakest(draft: Draft, count: number, fitting: Fitting): Draft | undefined {
   const next = structuredClone(draft);
-  let errors = errorCount(check(next));
+  const tally = (): Map<string, number> => errorTally(fitting.check(next), fitting.lines(next));
+  let before = tally();
   let dropped = 0;
   const kept = new Set<DraftLine>();
   while (dropped < count) {
-    const candidate = cutCandidates(next).find((entry) => !kept.has(entry.list[entry.index]));
+    const candidate = cutCandidates(fitting.printed(next), fitting.roleKind).find((entry) => !kept.has(entry.list[entry.index]));
     if (!candidate) break;
     const [removed] = candidate.list.splice(candidate.index, 1);
-    const after = errorCount(check(next));
-    if (after > errors) {
+    const after = tally();
+    if ([...after].some(([key, times]) => times > (before.get(key) ?? 0))) {
       candidate.list.splice(candidate.index, 0, removed);
       kept.add(removed);
       continue;
     }
-    errors = after;
+    before = after;
     dropped += 1;
   }
   return dropped > 0 ? next : undefined;
@@ -413,18 +457,23 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   // 3. Check in code.
   const check = (candidate: Draft): Issue[] => deps.check(candidate, plan, roleKind, input);
   const firstIssues = check(draft);
+  // What the reviewer and the verifier read, and what may be cut: the part of a draft that prints.
+  const printed = (candidate: Draft): Draft => printedDraft(candidate, plan, pack, roleKind);
+  const printedLines = (candidate: Draft): DraftLineView[] => listDraftLines(printed(candidate), pack);
 
   // 4. Review in a fresh context: the job, the draft and the facts, not the plan.
   let problems: ReviewProblem[] = [];
+  const reviewedLines = printedLines(draft);
   const reviewed = await run(
     "review",
     "review",
-    buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft, pack, factIds: plan.factIds, nonce }),
+    buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, factIds: plan.factIds, nonce }),
     (answer) =>
       parseReview(answer, {
         max: getMaxReviewProblems(),
         blockingKinds: config.blockingReviewKinds,
-        draftLines: listDraftLines(draft).map((line) => line.text),
+        draftLines: reviewedLines.map((line) => line.text),
+        labels: new Set(reviewedLines.map((line) => line.where)),
       })
   );
   if (reviewed.ok) {
@@ -432,7 +481,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   } else if (reviewed.reason === "aborted") {
     return failure("review", reviewed.reason, steps);
   } else {
-    stepIssues.push({ code: "step_failed", severity: "error", where: "review", message: "The review step did not complete, so this draft was not reviewed." });
+    stepIssues.push({ code: "step_failed", severity: "error", where: REVIEW_WHERE, message: "The review step did not complete, so this draft was not reviewed." });
   }
 
   // 5. Revise once, then check again. A revision that checks worse is not kept.
@@ -480,7 +529,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     for (let trims = 0; trims < config.maxTrims && cvLayout.ok && cvLayout.inspection.pages > roleKind.maxCvPages; trims += 1) {
       const { pages, lastPageLines } = cvLayout.inspection;
       const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / config.trimLinesPerBullet));
-      const shorter = dropWeakest(draft, count, check);
+      const shorter = dropWeakest(draft, count, { check, printed, lines: (candidate) => listDraftLines(candidate, pack), roleKind });
       if (!shorter) break;
       draft = shorter;
       built = await deps.build(draft, plan, roleKind);
@@ -551,11 +600,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
 
   // 7. Verify the text that will be sent, line by line, against the facts it cites. The code check
   // cannot judge meaning; this step does. It runs once and triggers no further revision.
-  const claimLines = listClaimLines(draft);
+  const claimLines = listClaimLines(printed(draft), pack);
   const verified = await run(
     "verify",
     "verify",
-    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft, pack, nonce }),
+    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, nonce }),
     (answer) => parseVerify(answer, claimLines.map((line) => line.where))
   );
   const verifyIssues: Issue[] = [];
@@ -572,11 +621,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   }
 
   // 8. Result. Reviewer problems that the one revision left in place are reported, never dropped.
-  const remaining = revisionKept ? stillPresent(problems, draft) : problems;
+  const remaining = revisionKept ? stillPresent(problems, printedLines(draft).map((line) => line.text)) : problems;
   const reviewIssues: Issue[] = remaining.map((problem) => ({
     code: "review_unresolved",
     severity: config.blockingReviewKinds.includes(problem.kind) ? "error" : "warn",
-    where: SAFE_WHERE.test(problem.where) ? problem.where : "review",
+    where: problem.where,
     message: problem.problem,
   }));
   const issues = [...check(draft), ...stepIssues, ...reviewIssues, ...verifyIssues, ...layoutIssues];
@@ -598,7 +647,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     curatedJson: built.curatedJson,
     gaps: plan.gaps,
     reviewerNotes: [
-      ...remaining.map((problem) => `${problem.kind} at ${problem.where || "the draft"}: ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`),
+      ...remaining.map((problem) => `${problem.kind} at ${problem.where === REVIEW_WHERE ? "the draft" : problem.where}: ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`),
       ...notes,
     ],
     roleKind: roleKind.id,

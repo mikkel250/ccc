@@ -330,7 +330,7 @@ describe("buildWritePrompt", () => {
 
 describe("listDraftLines", () => {
   it("labels every line with the location the code check uses", () => {
-    const labels = listDraftLines(DRAFT).map((line) => line.where);
+    const labels = listDraftLines(DRAFT, PACK).map((line) => line.where);
     assert.deepEqual(labels, [
       "cv.headline",
       "cv.summary",
@@ -345,6 +345,31 @@ describe("listDraftLines", () => {
       "letter.p0",
       "reply",
     ]);
+  });
+});
+
+describe("listDraftLines: ids the pack does not have", () => {
+  const MARKER = "PrivateMarkerName";
+
+  it("labels them by position, so a label never holds text the model wrote", () => {
+    const draft = structuredClone(DRAFT);
+    draft.cv.roles.push({ roleId: MARKER, bullets: [{ text: "A", factIds: [] }], projects: [{ subroleId: MARKER, heading: { text: "H", factIds: [] }, bullets: [{ text: "B", factIds: [] }] }] });
+    draft.cv.roles[0].projects!.push({ subroleId: MARKER, heading: { text: "H2", factIds: [] }, bullets: [{ text: "C", factIds: [] }] });
+    draft.cv.sideProjects.push({ projectId: MARKER, bullets: [{ text: "D", factIds: [] }] });
+    const labels = listDraftLines(draft, PACK).map((line) => line.where);
+    assert.ok(labels.every((label) => !label.includes(MARKER)), labels.join(" "));
+    for (const label of ["cv.roles.1.b0", "cv.roles.1.projects.0.heading", "cv.roles.1.projects.0.b0", "cv.e0.projects.1.heading", "cv.e0.projects.1.b0", "cv.projects.1.b0"]) {
+      assert.ok(labels.includes(label), label);
+    }
+  });
+
+  it("leaves out a line with no text, which is never printed, and keeps the numbering of the rest", () => {
+    const draft = structuredClone(DRAFT);
+    draft.cv.summary = { text: " ", factIds: [] };
+    draft.cv.roles[0].bullets = [{ text: "", factIds: [] }, { text: "Second", factIds: [] }];
+    const labels = listDraftLines(draft, PACK).map((line) => line.where);
+    assert.ok(!labels.includes("cv.summary") && !labels.includes("cv.e0.b0"));
+    assert.ok(labels.includes("cv.e0.b1"));
   });
 });
 
@@ -409,7 +434,7 @@ describe("buildRevisePrompt", () => {
 describe("listClaimLines", () => {
   it("lists every line that can hold a claim, and leaves out the skills and the greeting", () => {
     assert.deepEqual(
-      listClaimLines(DRAFT).map((line) => line.where),
+      listClaimLines(DRAFT, PACK).map((line) => line.where),
       ["cv.headline", "cv.summary", "cv.e0.blurb", "cv.e0.b0", "cv.e0.s0.heading", "cv.e0.s0.tech", "cv.e0.s0.b0", "cv.p0.b0", "letter.p0", "reply"]
     );
   });

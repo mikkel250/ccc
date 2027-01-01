@@ -183,14 +183,16 @@ function isSkillListFact(fact: Fact): boolean {
   return fact.kind === "skill" && fact.scope === "global";
 }
 
-function roleWhere(pack: Pack, roleId: string, position: number): string {
+// Location labels. An id the pack has is used as it is; any other id is text the model wrote, so
+// its place is given by position. Every label shown to a model or reported in an issue comes from here.
+export function roleWhere(pack: Pack, roleId: string, position: number): string {
   return pack.roles.some((role) => role.id === roleId) ? `cv.${roleId}` : `cv.roles.${position}`;
 }
-function projectWhere(pack: Pack, roleId: string, subroleId: string, parent: string, position: number): string {
+export function projectWhere(pack: Pack, roleId: string, subroleId: string, parent: string, position: number): string {
   const known = pack.roles.find((role) => role.id === roleId)?.subroles.some((sub) => sub.id === subroleId);
   return known ? `cv.${subroleId}` : `${parent}.projects.${position}`;
 }
-function sideProjectWhere(pack: Pack, projectId: string, position: number): string {
+export function sideProjectWhere(pack: Pack, projectId: string, position: number): string {
   return pack.sideProjects.some((project) => project.id === projectId) ? `cv.${projectId}` : `cv.projects.${position}`;
 }
 
@@ -774,11 +776,15 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       report("structure", where, "This role appears twice. Merge the two entries.");
       return;
     }
+    const planned = plan.roles.find((r) => r.roleId === role.roleId);
+    if (source && planned?.treatment === "omit") {
+      report("structure", where, "The plan leaves this role out, so it is not printed. Remove it from the draft.");
+    }
     const scopes = source && [`role:${source.id}`, "global"];
     const names = source ? [source.title] : [];
     const bullets = role.bullets ?? [];
     const projects = role.projects ?? [];
-    const isLine = plan.roles.some((r) => r.roleId === role.roleId && r.treatment === "line");
+    const isLine = planned?.treatment === "line";
     if (bullets.length === 0 && projects.length === 0 && !isLine) {
       report("structure", where, "This role has no bullets and no projects. Add at least one, or leave the role out.");
     }
@@ -794,6 +800,9 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       else if (projects.findIndex((p) => p.subroleId === project.subroleId) < i) {
         report("structure", at, "This project appears twice. Merge the two entries.");
         return;
+      }
+      if (subrole && planned && planned.treatment !== "omit" && !(planned.subroleIds ?? []).includes(subrole.id)) {
+        report("structure", at, "The plan does not include this project. Remove it from the draft.");
       }
       if (project.bullets.length === 0) report("structure", at, "This project has no bullets. Add one, or leave the project out.");
       const projectScopes = scopes && subrole ? [...scopes, `project:${subrole.id}`] : undefined;
@@ -817,6 +826,9 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       else if (ids.indexOf(project.projectId) < i) {
         report("structure", where, "This project appears twice. Merge the two entries.");
         return;
+      }
+      if (source && !plan.sideProjectIds.includes(source.id)) {
+        report("structure", where, "The plan does not include this side project. Remove it from the draft.");
       }
       if (project.bullets.length === 0) report("structure", where, "This project has no bullets. Add one, or leave the project out.");
       checkEntry(bulletLines(where, project.bullets, source && [`side:${source.id}`, "global"], source ? [source.name] : []));
@@ -916,7 +928,10 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
       const place: Place = { ...cvPlace("cv.summary", undefined, []), impersonal: false, skillFactsCount: true };
       checkEntry([{ place, line: cv.summary }]);
     }
-    if (cv.roles.length === 0 && !omitted.has("experience")) report("structure", "cv.roles", "The CV needs at least one role.");
+    // A role prints when the master CV has it and the plan keeps it; any other drafted role is left off the page.
+    const left = new Set(plan.roles.filter((role) => role.treatment === "omit").map((role) => role.roleId));
+    const prints = cv.roles.some((role) => !left.has(role.roleId) && pack.roles.some((known) => known.id === role.roleId));
+    if (!prints && !omitted.has("experience")) report("structure", "cv.roles", "The CV needs at least one role that the plan keeps.");
     cv.roles.forEach(checkRole);
     checkSideProjects();
     if (cv.skills.length === 0 && !omitted.has("skills")) report("structure", "cv.skills", "The CV needs a skills section.");
