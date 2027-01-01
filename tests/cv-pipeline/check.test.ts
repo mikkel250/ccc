@@ -197,6 +197,15 @@ describe("checkDraft: scope", () => {
   passes("project", "Built software for regional carriers.", ["e0.blurb"]);
   passes("summary", "Led engineers and rebuilt a portal.", ["e1.b0", "e0.s1.b0"]);
 
+  it("rejects moving project evidence to a condensed parent role, even for an opaque document id", () => {
+    const draft = cleanDraft();
+    const role = draft.cv.roles[0];
+    const condensed: Plan["roles"] = [{ roleId: "e0", treatment: "condensed", subroleIds: ["e0.s0", "e0.s1"] }];
+    assert.deepEqual(check(draft, {}, { roles: condensed }), []);
+    role.bullets = [{ text: "Built a proof of concept.", factIds: ["d.lan.5"] }];
+    assert.deepEqual(check(draft, {}, { roles: condensed }).map((i) => [i.code, i.where]), [["fact_scope_mismatch", "cv.e0.b0"]]);
+  });
+
   it("does not let a role line cite one of its projects", () => {
     const draft = cleanDraft();
     draft.cv.roles[0].blurb = { text: "Rebuilt the onboarding portal.", factIds: ["e0.s1.b0"] };

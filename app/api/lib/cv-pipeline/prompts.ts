@@ -92,7 +92,7 @@ export function renderFacts(pack: Pack, only?: ReadonlySet<string>): string {
     if (byScope.has(`role:${role.id}`)) emit(heading, `role:${role.id}`);
     else out.push(heading, "");
     for (const sub of projects) {
-      emit(`### Project ${sub.id} in role ${role.id} | ${sub.heading}${sub.note ? ` (note: ${sub.note})` : ""}`, `project:${sub.id}`);
+      emit(`### Project ${sub.id} in role ${role.id} | subroleId: ${sub.id} | ${sub.heading}${sub.note ? ` (note: ${sub.note})` : ""}`, `project:${sub.id}`);
     }
   }
   for (const project of pack.sideProjects) emit(`## Side project ${project.id} | ${project.name}`, `side:${project.id}`);
@@ -121,6 +121,10 @@ function renderRoleKind(kind: RoleKind): string {
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n[cut here]`;
 }
+
+const PROJECT_SCOPE_RULE =
+  "- In experience, project facts belong only under their exact `subroleId`, never in a parent role bullet or blurb, even for a condensed role. " +
+  "A Project heading sets the scope until the next heading, including for document facts. Role bullets and blurbs may cite only that role's own facts or facts marked usable anywhere.";
 
 const JSON_ONLY =
   "Output one JSON object and nothing else: no Markdown fence, no commentary before or after.";
@@ -158,7 +162,7 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
     "2. `needs`: the three or four things this employer most needs from the person they hire. Real needs, read from the whole posting, not a list of its keywords. For each need, `factIds` holds the candidate's best evidence, strongest first, at most five. A need with no honest evidence gets an empty list and goes in `gaps`.",
     "3. `leadWith`: one or two sentences on what the top third of page one must establish for this reader.",
     "4. `headline`: the title line under the candidate's name. Use the posting's job title when the candidate's own titles and facts make it an honest description of their work, otherwise the closest title the candidate has held. No company name, no tool the candidate lacks.",
-    "5. `roles`: one entry for every role in the fact list, in the order they should print. `treatment` is `full` (description line plus bullets and any named projects), `condensed` (one to three bullets), `line` (title and years only) or `omit`. For a role with named projects, `subroleIds` lists the projects to show, best first. Set `additional: true` on roles that belong under the second experience heading, when the role kind has one. Give a short `reason` for anything condensed, reduced to a line or omitted. Follow the role kind on what leads and what shrinks. Old roles that say nothing to this employer are omitted.",
+    "5. `roles`: one entry for every role in the fact list, in source order within each experience section. `treatment` is `full` (description line plus bullets and any named projects), `condensed` (one to three bullets total, including any nested project bullets), `line` (title and years only) or `omit`. For a role with named projects, `subroleIds` lists the projects to show, best first. Set `additional: true` on roles that belong under the second experience heading, when the role kind has one. Give a short `reason` for anything condensed, reduced to a line or omitted. Follow the role kind on what leads and what shrinks. Old roles that say nothing to this employer are omitted.",
     "6. `sideProjectIds`: side projects worth a place, or an empty list.",
     `7. \`factIds\`: every fact the writer may use, at most ${maxFacts}. Include all evidence listed under \`needs\`, enough facts for each role at its treatment (the writer needs some choice, so give about half as many again as will print), and any note-style fact that qualifies or corrects a chosen fact. A fact left out cannot be used, so the writer cannot stray into it.`,
     "8. `leaveOut`: things a reader might expect that the documents should not mention, each with a few words on why.",
@@ -171,6 +175,8 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
     "# Rules",
     "",
     "- Facts are fixed. Plan only around what the facts say. Where a note or a fact file corrects an older fact, the correction wins.",
+    PROJECT_SCOPE_RULE,
+    "- For project evidence in experience, include the project in that role's `subroleIds` and select facts for its heading and at least one bullet. If there is no room, leave that evidence out of experience rather than assigning it to the role.",
     "- Respect notes attached to facts (for example a fact marked for use only when the posting asks for something).",
     "- The positioning notes say how the candidate wants to be presented and what never to say. They outrank your own judgement about emphasis.",
     "- Prefer specific evidence (something built, changed, measured, owned) to general statements.",
@@ -184,7 +190,12 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
     "",
     "# Role kinds",
     "",
-    ...roleKinds.map((kind) => `- ${kind.id} (${kind.label}): ${kind.describes} Leads: ${kind.lead} Shrinks or goes: ${kind.condense} CV up to ${kind.maxCvPages} page${kind.maxCvPages === 1 ? "" : "s"}.${kind.additionalExperienceHeading ? " Has a second experience heading." : ""}`),
+    ...roleKinds.map((kind) => {
+      const split = kind.additionalExperienceHeading
+        ? ` Put directly relevant roles in "${kind.experienceHeading ?? "Experience"}" and mark the rest \`additional: true\` for "${kind.additionalExperienceHeading}".`
+        : "";
+      return `- ${kind.id} (${kind.label}): ${kind.describes} Leads: ${kind.lead} Shrinks or goes: ${kind.condense} CV up to ${kind.maxCvPages} page${kind.maxCvPages === 1 ? "" : "s"}.${split}`;
+    }),
     "",
     "# Candidate's positioning notes",
     "",
@@ -238,7 +249,9 @@ const WRITING_RULES: readonly string[] = [
   "- Numbers appear exactly as the fact gives them, with their hedge: if the fact says about, around, roughly, estimated, typical, up to, under, more than or uses ~ or +, your line keeps a hedge of the same kind next to the number.",
   "- If a fact calls the work a proof of concept, prototype, pilot, demo, beta or staging-only, the entry that uses it says so.",
   "- No absolutes (zero, 100%, never, always, every, all, flawless, perfect) unless a cited fact uses the same absolute.",
-  "- Name a tool, product, technology, standard or organisation only when a cited fact names it. A bullet under a role cites facts from that role or its projects, or facts usable anywhere. A skills-list entry does not prove the tool was used in a particular job.",
+  "- Name a tool, product, technology, standard or organisation only when a cited fact names it. A skills-list entry does not prove the tool was used in a particular job.",
+  PROJECT_SCOPE_RULE,
+  "- Within `roles[].projects[]`, a heading, tech line or bullet may cite that exact project's facts, its parent role's facts or global facts, never a sibling project's. If the project is not planned, omit its detail from experience.",
   "- When two facts differ, the more specific and more cautious one wins. The list of things never to say wins over everything.",
   "",
   "# What good looks like",
@@ -252,9 +265,9 @@ const WRITING_RULES: readonly string[] = [
   "# The CV",
   "",
   "- `headline`: the title line from the plan.",
-  "- `summary`: two lines at most. It may use \"I\". It says who the candidate is for this job and the strongest evidence, not a list of adjectives.",
-  "- `roles`: in the plan's order, each at the plan's treatment. `full`: an optional one-line `blurb` describing the job or employer, then bullets, and named `projects` for the planned projects (each with a `heading`, an optional `tech` line listing technologies from that project's facts, and bullets). `condensed`: one to three bullets, no blurb unless it carries a needed fact. `line`: no blurb, no bullets, no projects. `omit`: leave the role out.",
-  "- Bullets are short, one or two printed lines, start with a strong plain verb, and never use I, me or my. No full stop is needed at the end; be consistent.",
+  "- `summary`: one or two short, complete sentences. Lead with the strongest evidence for this employer's main need: what the candidate did and what changed. Use a subject and verb, not a job-title fragment or list of adjectives. First person is fine.",
+  "- `roles`: in the plan's order, each at the plan's treatment. `full`: an optional one-line `blurb` describing the job or employer, then bullets, and named `projects` for the planned projects (each with a `heading`, an optional `tech` line listing technologies from that project's facts, and bullets). `condensed`: one to three bullets total, keeping project bullets nested in `projects` with their own heading and `subroleId`. No blurb unless it carries a needed fact. `line`: no blurb, no bullets, no projects. `omit`: leave the role out.",
+  "- Start each bullet with a plain verb. Keep one action and its evidence on one or two printed lines. Cut filler and trailing phrases that would leave a single word on the next line, never qualifiers. No I, me or my. End punctuation is optional; be consistent.",
   "- Every bullet has a `priority` from 1 (first to cut if the page runs over) to 5 (must stay). Spread them: not everything is a 5.",
   "- `sideProjects`: only those in the plan.",
   "- `skills`: groups of items chosen from the candidate's skills list and the planned facts, most relevant to this job first. Never add a skill that is in neither.",
@@ -263,7 +276,7 @@ const WRITING_RULES: readonly string[] = [
   "",
   "# The letter",
   "",
-  "- Open with something that happened or the real reason for writing, from the plan's letter angle. Never \"I am writing to apply\" or \"I was excited to see\".",
+  "- Open with a concrete incident from the cited facts: the problem someone faced, what the candidate did and the result, where known. Connect it to this job rather than opening with a past job description. If no incident is supported, start with the strongest documented action relevant to the letter angle. Never \"I am writing to apply\" or \"I was excited to see\".",
   "- A sentence about the candidate (anything with I, me or my) uses only the facts its paragraph cites. A detail about the company comes only from the posting or the supplied research, and goes in a sentence of its own: \"You are moving X to Y. I did that at ...\" not \"I want to help you move X to Y using Z\".",
   "- Never invent an opinion, feeling, admiration or motive for the candidate. If the facts and positioning notes do not give a reason, do not supply one.",
   "- Three to five short paragraphs. Tell one or two pieces of evidence properly instead of listing the CV again. The letter and the CV must agree on every fact.",
@@ -670,6 +683,7 @@ export function buildRevisePrompt(input: RevisePromptInput): StepPrompt {
     "# How to revise",
     "",
     "- Fix every problem under \"Failed checks\". They come from a program that compares each line with the facts it cites, and they are not negotiable. The usual fixes: cite the fact that supports the line; restore the number or hedge exactly as the fact has it; remove a tool, name or claim no cited fact contains; move a detail about the company into a sentence of its own.",
+    "- For `fact_scope_mismatch`, move a misplaced project claim and its citations into the matching planned project under `projects` with its exact `subroleId`, or cut it. Never just remove or swap the citation to keep a claim in the parent role.",
     "- Fix each problem under \"Reviewer's problems\" that is right. The reviewer's suggestions are a guide: where a suggestion would need something the facts do not say, fix the problem another way or cut the line.",
     "- When a line cannot be made true and specific, cut it. A shorter document is better than a padded one.",
     "- Leave everything else as it is. Do not rewrite lines that have no problem, and do not introduce new claims.",

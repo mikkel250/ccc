@@ -176,6 +176,37 @@ describe("renderFacts", () => {
   });
 });
 
+describe("project evidence across planning, writing and revision", () => {
+  const base = { jobDescription: JOB, pack: PACK, nonce: NONCE, examples: [] };
+  const writing = {
+    ...base, roleKind: HOURLY, wantLetter: true, wantReply: false,
+    plan: { ...PLAN, roles: [{ roleId: "e0", treatment: "condensed" as const, subroleIds: ["e0.s0"] }] },
+  };
+  const planner = buildPlanPrompt({ ...base, roleKinds: [HOURLY] });
+  const writer = buildWritePrompt({ ...writing, exampleIsClose: false });
+  const revision = buildRevisePrompt({
+    ...writing, draft: DRAFT, problems: [],
+    issues: [{ code: "fact_scope_mismatch", severity: "error", where: "cv.e0.b0", message: "Wrong scope." }],
+  });
+
+  it("keeps project evidence tied to the exact subrole even when condensing", () => {
+    for (const prompt of [planner, writer, revision]) {
+      assert.match(prompt.system, /project facts[^.]*never[^.]*parent role[^.]*condensed/i);
+      assert.match(prompt.system + prompt.user, /### Project e0\.s0[^\n]*subroleId[^\n]*e0\.s0[^\n]*\n\[e0\.s0\.b0\]/);
+    }
+    assert.match(planner.system, /Relevant Experience[^\n]*Additional Experience/);
+    assert.match(revision.user, /fact_scope_mismatch[^\n]*move[^\n]*project[^\n]*cut/i);
+  });
+
+  it("gives both writing passes the same guidance on summary, tight bullets and a factual opening", () => {
+    for (const prompt of [writer, revision]) {
+      assert.match(prompt.system, /`summary`[^\n]*complete sentences[^\n]*evidence/i);
+      assert.match(prompt.system, /bullet[^\n]*single word/i);
+      assert.match(prompt.system, /open[^\n]*incident[^\n]*cited facts/i);
+    }
+  });
+});
+
 describe("buildPlanPrompt", () => {
   const prompt = buildPlanPrompt({
     jobDescription: JOB,
