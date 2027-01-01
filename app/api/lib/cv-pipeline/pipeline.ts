@@ -102,23 +102,31 @@ const STEP_DEFAULTS: Record<ModelStep, { maxTokens: number; temperature: number 
   verify: { maxTokens: 8000, temperature: 0 },
 };
 
-function csv(raw: string | undefined): string[] {
-  return (raw ?? "")
+/**
+ * The entries of a comma-separated setting, or `undefined` when the variable
+ * is absent (the caller then uses its default). A variable that is there but
+ * blank, or holds only commas, throws and names the variable: a setting
+ * someone wrote down never quietly becomes the default.
+ */
+function listSetting(key: string): string[] | undefined {
+  const raw: string | undefined = process.env[key];
+  if (raw === undefined) return undefined;
+  const entries = raw
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "");
+  if (entries.length === 0) throw new Error(`${key} is set but empty: list at least one entry, or remove the variable to use its default`);
+  return entries;
 }
 
 /**
- * A step's model chain. Unset or blank: `TAILOR_MODEL`. A chain that is set
- * must name only usable `provider/model` strings; it never falls back, so a
- * typo cannot send the pack to a model nobody chose.
+ * A step's model chain. Absent: `TAILOR_MODEL`. A chain that is set must name
+ * only usable `provider/model` strings; blank or mistyped, it never falls
+ * back, so the pack is not sent to a model nobody chose.
  */
 function modelChain(key: string): string[] {
-  const raw = getEnvString(key);
-  if (raw === undefined) return [getTailorModel()];
-  const models = csv(raw);
-  if (models.length === 0) throw new Error(`${key} is set but names no model`);
+  const models = listSetting(key);
+  if (models === undefined) return [getTailorModel()];
   for (const model of models) {
     try {
       parseNamespacedProvider(model);
@@ -147,13 +155,13 @@ function stepSettings(step: ModelStep): StepSettings {
 const BLOCKING_REVIEW_KINDS_KEY = "CV_PIPELINE_BLOCKING_REVIEW_KINDS";
 const DEFAULT_BLOCKING_REVIEW_KINDS: ReviewProblemKind[] = ["overclaim", "avoid_list", "mismatch"];
 
-/** A misspelt kind would quietly stop blocking, so an unknown or empty configured list throws. */
+/** Absent: the default. A misspelt kind would quietly stop blocking, so an unknown kind, or a list that is there but blank, throws. */
 function blockingReviewKinds(): ReviewProblemKind[] {
-  const raw = getEnvString(BLOCKING_REVIEW_KINDS_KEY);
-  if (raw === undefined) return DEFAULT_BLOCKING_REVIEW_KINDS;
-  const kinds = csv(raw).map((entry) => REVIEW_PROBLEM_KINDS.find((kind) => kind === entry));
+  const entries = listSetting(BLOCKING_REVIEW_KINDS_KEY);
+  if (entries === undefined) return DEFAULT_BLOCKING_REVIEW_KINDS;
+  const kinds = entries.map((entry) => REVIEW_PROBLEM_KINDS.find((kind) => kind === entry));
   const known = kinds.filter((kind) => kind !== undefined);
-  if (known.length === 0 || known.length !== kinds.length) {
+  if (known.length !== kinds.length) {
     throw new Error(`${BLOCKING_REVIEW_KINDS_KEY} must list one or more of: ${REVIEW_PROBLEM_KINDS.join(", ")}`);
   }
   return known;

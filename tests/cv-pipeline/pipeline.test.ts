@@ -1167,7 +1167,10 @@ describe("runCvPipeline: verify each line against its evidence", () => {
 describe("getPipelineConfig", () => {
   const KEYS = [
     "TAILOR_MODEL",
+    "CV_PIPELINE_PLAN_MODELS",
     "CV_PIPELINE_WRITE_MODELS",
+    "CV_PIPELINE_REVIEW_MODELS",
+    "CV_PIPELINE_REVISE_MODELS",
     "CV_PIPELINE_VERIFY_MODELS",
     "CV_PIPELINE_WRITE_EFFORT",
     "CV_PIPELINE_REVIEW_EFFORT",
@@ -1249,7 +1252,37 @@ describe("getPipelineConfig", () => {
       process.env.CV_PIPELINE_VERIFY_MODELS = value;
       assert.throws(() => getPipelineConfig(), /CV_PIPELINE_VERIFY_MODELS/, value);
     }
-    process.env.CV_PIPELINE_VERIFY_MODELS = "   ";
-    assert.deepEqual(getPipelineConfig().steps.verify.models, ["anthropic/fallback-model"], "blank is unset");
+  });
+
+  it("refuses a model chain that is there but blank, for every step, and takes TAILOR_MODEL only when it is absent", () => {
+    process.env.TAILOR_MODEL = "anthropic/fallback-model";
+    for (const step of ["PLAN", "WRITE", "REVIEW", "REVISE", "VERIFY"]) {
+      const key = `CV_PIPELINE_${step}_MODELS`;
+      for (const value of ["", " ", "   ", "\t", "\n", ",", " ,\t, "]) {
+        process.env[key] = value;
+        assert.throws(() => getPipelineConfig(), new RegExp(`^Error: ${key} `), `${key}=${JSON.stringify(value)}`);
+      }
+      delete process.env[key];
+    }
+    const { steps } = getPipelineConfig();
+    assert.deepEqual(Object.values(steps).map((step) => step.models), Array.from({ length: 5 }, () => ["anthropic/fallback-model"]));
+  });
+
+  it("refuses blocking review kinds that are there but blank, and takes the default only when they are absent", () => {
+    for (const value of ["", " ", "\t", "   "]) {
+      process.env.CV_PIPELINE_BLOCKING_REVIEW_KINDS = value;
+      assert.throws(() => getPipelineConfig(), /^Error: CV_PIPELINE_BLOCKING_REVIEW_KINDS /, JSON.stringify(value));
+    }
+    delete process.env.CV_PIPELINE_BLOCKING_REVIEW_KINDS;
+    assert.deepEqual(getPipelineConfig().blockingReviewKinds, ["overclaim", "avoid_list", "mismatch"]);
+  });
+
+  it("still reads a blank count or effort as its default", () => {
+    process.env.CV_PIPELINE_MAX_TRIMS = " ";
+    process.env.CV_PIPELINE_MAX_REVIEW_PROBLEMS = "";
+    process.env.CV_PIPELINE_WRITE_EFFORT = " ";
+    const config = getPipelineConfig();
+    assert.equal(config.maxTrims, 8);
+    assert.equal(config.steps.write.effort, undefined);
   });
 });
