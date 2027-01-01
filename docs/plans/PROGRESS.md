@@ -96,6 +96,8 @@ Do not start the blind comparison during the shift: its judge must be a differen
 - First integrated trial `tmp/eval/astra-wiring/`: 226 s, two CV pages, one letter page, `needs_review` with four project-scope errors and six warnings. The integration checks also found ten CLI log-capture failures after the logging format change and Semgrep findings. `afd0712` fixed the capture, sanitized evaluator failures and addressed the scanner findings; two narrow regex exceptions documented in `docs/test/security-scans.md`.
 - Quality round 1 `4eb71a4..77d35cb`: support sections and links, normal name case, copied punctuation, scoped project evidence, tighter bullets, summary and letter guidance. `tmp/eval/astra-quality1/`: 197 s, **ready**, five successful steps, two CV pages and one letter page. Both experience headings present, no em dashes in either PDF. Two warnings remain: reviewer concern on the opening letter paragraph and one CV orphan. Both trials used Claude Sonnet at high effort on subscription (2 of 3 allowed; $0 incremental API spend). This is one invented JD, not a blind quality verdict.
 - Parent checked `77d35cb`: lint, build, 2,179 tests passed (3 skipped), all local scans and self-test passed. The private pack loads without a manifest; do not assume client-name rules or a reference example are configured. U4 still needs independent review. The live evaluator is wired, not the public route.
+- Draft PRs: [API #103](https://github.com/mikkel250/ccc/pull/103) and [frontend #67](https://github.com/mikkel250/ccc-frontend/pull/67). Both need `review-pr --author-family openai --full --skip grok --background` from the respective checkout after the shift. Do not merge before independent review.
+- Frontend `4fa3c0b`: all seven GitHub checks passed. Parent verified npm ci, Prisma validation, lint, typecheck, 270 tests, build, pinned security scans and self-test. Trivy went from 17 HIGH and one CRITICAL to zero: compatible transitive updates plus scoped overrides under Prisma config and Next. Check those overrides when upstream pins change. Seven historical Gitleaks reports traced to two synthetic fixtures; only those exact historical fingerprints with matching full-line digests are exempt. Seven moderate npm advisories remain. No settings changes.
 - Queue triage: owner authorized safe merges. `review-pr` currently selects Claude as lead, so new mandatory PR reviews must wait until the Codex-only shift ends. Backend #84–86 and #91–94 need base updates; #85 and #86 conflict. #98 fails on an OpenTelemetry peer conflict, #101 on TS2769 in `llm.ts`; #99, #100 and #102 are unreviewed major updates. Frontend #39 and #41 conflict, #60 fails registration tests; no remaining PR had a verified current required review. No settings changes.
 
 **Earlier shift checkpoint (superseded)**
@@ -118,7 +120,7 @@ Do not start the blind comparison during the shift: its judge must be a differen
 | `unit/u1-cli-provider` | `ce44c2a..2155eb2` | Claude only, wrapped echo protection | Yes |
 | `unit/u2-fact-checks` | `9a1637b..ce4dc54` | Seven tracing fixes | Yes |
 | `feature/cv-pipeline` | `35ec418..77d35cb` | Integration fixes, shared display fields, quality prompts | Yes |
-| Frontend `ci/security-scans` | `8df8132..e627ccd` | Scans, pinned CI, compatible lock updates | Separate repo |
+| Frontend `ci/security-scans` | `8df8132..4fa3c0b` | Scans, pinned CI, compatible lock updates, scoped overrides, historical fixture exceptions and self-test | Separate repo, draft #67 |
 
 ## First end-to-end run (2026-12-31)
 
@@ -150,8 +152,8 @@ Order and state:
 1. ccc PR #97: scans and self-test, `security` workflow, hardened `ci.yml`, Dependabot, `AGENTS.md`. Branch `ci/security-scans`, worktree `~/coding/worktrees/CCC/security-scans`. On GitHub the PR is still at `e5a6f2c` (`check` and all six `scan (...)` jobs green there). **State at pause:** the fix worker closed all seven review items locally at `e3bff84`, not pushed: zizmor `--strict-collection`; Trivy with development dependencies (so `cross-spawn` and `js-yaml` were upgraded in the lockfile, no override, no ignore); the gitleaks exception narrowed to one rule and one empty placeholder value; Semgrep with no file-size limit; any symlink in an exported path fails; `update-tools.sh` changes both pin files or neither; a malformed scanner report fails. Each has a self-test case that failed before its fix (worker's report). Next: parent reruns the checks, pushes, answers the three CodeRabbit threads, one Astra recheck on the fix diff, merge. Declined: the Windows `npm.cmd` point on `tests/eslint-config.test.ts` (P3; the repo runs on macOS and Linux only, and `shell: true` was itself a Semgrep finding). Exceptions so far: one, the gitleaks allowlist entry for a placeholder in `.env.example` (verified false positive, no value present). No real secret found in history. Two things to tell the owner: a local untracked, unignored symlink now fails the local scan; gitleaks' default stoplist can skip a few random-looking values. The `review-pr` frontier lead failed to return a review (noted, not retried). Required check names for step 3: `check`, `scan (shellcheck)`, `scan (gitleaks)`, `scan (trivy)`, `scan (semgrep)`, `scan (zizmor)`, `scan (selftest)`.
 2. ccc PR #96 (dependency upgrade): **merged** to `main`. Trivy reported 9 distinct HIGH advisories before it and 0 after. It supersedes #83 (left open for the owner to close): Next 16.5.3, OpenTelemetry on the patched 0.223 line, `ws` 8.23.4, the unused `html-to-text` removed.
 3. ccc ruleset "Protect main" (id 16900270): required checks (CI `check` plus every scan job, strict), admin bypass removed, Dependabot security updates on. One-time owner authorization; the hard stop on settings applies again afterwards. Before and after JSON go in a PR. Proof: a throwaway PR that fails a scan must be refused. State: waiting for 1.
-4. Merge `main` into `feature/cv-pipeline`; fix what the scans find in pipeline code. State: waiting for 1.
-5. ccc-frontend: 1 to 3 again (it has no ruleset yet). State: waiting for the ccc PR to settle the design.
+4. Merged `main` into `feature/cv-pipeline` and addressed the scanner findings. Local checks green.
+5. Frontend scans and remediation: draft #67 green, pending independent review. No repository settings changed.
 
 Rules for this lane: fix findings, never tune a scanner to pass; an ignore entry only for a verified false positive with the reason beside it; a real secret in history is reported for rotation, not printed, allowlisted or rewritten; `review-pr --full` on each PR.
 
@@ -242,5 +244,4 @@ Cap: $25. Spent so far: about $0.10 (OpenRouter: baseline runs and probes). Open
 ## Open PRs from the finish-line plan
 
 - Brought in: #84, #85.
-- #83 (Next 16 and OpenTelemetry upgrade): now in scope for the security lane if Trivy needs it (owner, 2026-12-31).
-- Left for the owner: #86 (docs drift), #91 (CE workflow), #92 and #93 (tests), plus #94 (tests, opened after the plan).
+- #83 superseded by merged #96. See Shift results for the current queue and review blockers.
