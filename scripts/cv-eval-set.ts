@@ -5,8 +5,8 @@
  * The eval set (default: <CV_PACK_DIR>/eval-set.json) is an array of cases.
  * It is private: it names real companies and points at private JD files.
  */
-import { lstatSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /**
  * A refusal raised before any case runs. Its message is fixed text plus, at
@@ -64,6 +64,102 @@ export function pathTaken(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Where a run writes. The invariant the functions below keep: nothing is
+ * written outside the real run folder. No step of the path down to it, and
+ * none down to a case folder, is a link, and every file is created new, so a
+ * link planted at a file's name is refused instead of followed.
+ */
+
+/** The name of a run's summary file, directly in the run's folder. */
+export const SUMMARY_FILE = "summary.json";
+
+/**
+ * The folders from the working folder down to `dir`, outermost first, the
+ * working folder itself left out. For a `dir` outside the working folder,
+ * every folder from the root of its drive down.
+ */
+function stepsDownTo(dir: string): string[] {
+  const target = resolve(dir);
+  const cwd = resolve(process.cwd());
+  const inside = relative(cwd, target);
+  const anchor = inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? cwd : parse(target).root;
+  const steps: string[] = [];
+  let at = anchor;
+  for (const part of relative(anchor, target).split(sep).filter(Boolean)) {
+    at = join(at, part);
+    steps.push(at);
+  }
+  return steps;
+}
+
+/**
+ * Throws when a step of the path down to `dir` is there and is anything but a
+ * real folder: a link (even to a folder, even to nothing) or a file. A step
+ * that is not there yet passes, as do the steps below it. Creates nothing.
+ */
+export function refuseLinkedOutputPath(dir: string, flag: string): void {
+  for (const step of stepsDownTo(dir)) {
+    if (!pathTaken(step)) return;
+    if (!lstatSync(step).isDirectory()) throw new EvalSetupError(`the output path passes through a link or a file; use a new ${flag}`);
+  }
+}
+
+/**
+ * Settles where every case of a run writes, and refuses the run, before
+ * anything is created or any model is called: a link on the way to the run's
+ * folder, a case folder that is already there, or a summary that is a link.
+ * Gives each case's folder by its id. `flag` is the flag that names the run.
+ */
+export function planRunOutput(runDir: string, cases: readonly EvalCase[], flag: string): Map<string, string> {
+  refuseLinkedOutputPath(runDir, flag);
+  const dirOf = new Map(cases.map((evalCase) => [evalCase.id, caseOutputDir(runDir, evalCase.id)]));
+  if ([...dirOf.values()].some(pathTaken)) throw new EvalSetupError(`a case of this run already has an output folder; use a new ${flag}`);
+  const summary = join(runDir, SUMMARY_FILE);
+  // An earlier run of the same name may have left a summary: a plain file is replaced at the end, anything else is refused.
+  if (pathTaken(summary) && !lstatSync(summary).isFile()) throw new EvalSetupError(`the run's summary is a link or a folder; use a new ${flag}`);
+  return dirOf;
+}
+
+/** Creates the run's folder one step at a time, so no step is made through a link, and checks the whole path again. */
+export function makeRunDir(runDir: string, flag: string): void {
+  for (const step of stepsDownTo(runDir)) {
+    // Not recursive: a step that is a link is refused below, not written through.
+    if (!pathTaken(step)) mkdirSync(step);
+    refuseLinkedOutputPath(step, flag);
+  }
+}
+
+/**
+ * Creates the folder of one case and gives its path. It throws when anything
+ * is already at that name, a link included, so two runs never share a folder.
+ */
+export function makeCaseDir(runDir: string, id: string, flag: string): string {
+  const dir = caseOutputDir(runDir, id);
+  refuseLinkedOutputPath(runDir, flag);
+  mkdirSync(dir);
+  return dir;
+}
+
+/**
+ * Writes `data` to a new file `name` directly in `dir`. It throws when a step
+ * of the path to `dir` has become a link, and when anything is already at the
+ * file's name: an exclusive create does not follow a link, even one to nothing.
+ */
+export function writeNewFile(dir: string, name: string, data: string | Uint8Array, flag: string): void {
+  if (!isSafePathComponent(name)) throw new EvalSetupError("an output file's name is not one safe file name");
+  refuseLinkedOutputPath(dir, flag);
+  writeFileSync(join(dir, name), data, { flag: "wx" });
+}
+
+/** Writes the run's summary, in place of one an earlier run of the same name left. */
+export function writeSummary(runDir: string, summary: unknown, flag: string): void {
+  refuseLinkedOutputPath(runDir, flag);
+  // Removes the entry itself: a link that appeared since the run was planned is dropped, not followed.
+  if (pathTaken(join(runDir, SUMMARY_FILE))) unlinkSync(join(runDir, SUMMARY_FILE));
+  writeNewFile(runDir, SUMMARY_FILE, JSON.stringify(summary, null, 2), flag);
 }
 
 /**

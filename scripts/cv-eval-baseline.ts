@@ -13,15 +13,36 @@
  * The console shows case ids, status, mode, model, time and token counts
  * only; an error is shown as a fixed word, since its text can hold a private
  * path or private text. A run never writes into a case folder that is already
- * there: use a new --out. A case that crashes does not stop the others.
+ * there: use a new --out. Nothing is written outside the real --out folder:
+ * a link at any step of the path down to it (from the working folder, or from
+ * the root for a folder elsewhere), at a case folder or at the summary stops
+ * the run before the first case, and every file is created new, never through
+ * a link. A case that crashes does not stop the others.
  * Ctrl-C (or a kill, or a closed terminal) stops the model call in progress,
  * starts no further case and still writes the summary of the cases that
  * finished.
  */
 import { config as loadDotenv } from "dotenv";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { abortOnStopSignals, argValue, caseOutputDir, disableTracing, evalFailureLine, EvalSetupError, parseEvalSet, pathTaken, runCases, type EvalCase } from "./cv-eval-set";
+import {
+  abortOnStopSignals,
+  argValue,
+  disableTracing,
+  evalFailureLine,
+  EvalSetupError,
+  makeCaseDir,
+  makeRunDir,
+  parseEvalSet,
+  planRunOutput,
+  runCases,
+  writeNewFile,
+  writeSummary,
+  type EvalCase,
+} from "./cv-eval-set";
+
+/** The flag that names the run's folder, for a refusal that tells the operator what to change. */
+const RUN_FLAG = "--out";
 
 /**
  * Today's schema rejects the operator keys newer master files carry
@@ -52,8 +73,7 @@ async function main(): Promise<void> {
 
   // Settle where every case writes, and refuse the run, before anything is created or any model is called.
   const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => !only || c.id === only);
-  const dirOf = new Map(cases.map((evalCase) => [evalCase.id, caseOutputDir(outDir, evalCase.id)]));
-  if ([...dirOf.values()].some(pathTaken)) throw new EvalSetupError("a case of this run already has an output folder; use a new --out");
+  planRunOutput(outDir, cases, RUN_FLAG);
 
   process.env.MASTER_CV_JSON = JSON.stringify(
     stripKeys(JSON.parse(readFileSync(join(packDir, "master_cv.json"), "utf8")))
@@ -69,13 +89,13 @@ async function main(): Promise<void> {
   if (!master.ok) throw new EvalSetupError("the career record could not be loaded for the single-call tailor");
 
   const stop = abortOnStopSignals();
-  mkdirSync(outDir, { recursive: true });
+  makeRunDir(outDir, RUN_FLAG);
   const summary: Record<string, unknown>[] = [];
   const runCase = async (evalCase: EvalCase): Promise<void> => {
-    const dir = caseOutputDir(outDir, evalCase.id);
     const jobDescription = readFileSync(resolve(evalCase.jd), "utf8");
-    // Not recursive: it throws if the folder appeared since the check above, so two runs never share one.
-    mkdirSync(dir);
+    // It throws if the folder appeared since the check above, so two runs never share one.
+    const dir = makeCaseDir(outDir, evalCase.id, RUN_FLAG);
+    const write = (file: string, data: string | Uint8Array): void => writeNewFile(dir, file, data, RUN_FLAG);
     const started = Date.now();
     const result = await runTailorCore(tailorCvDeps, { jobDescription, curationMode: evalCase.baselineMode, signal: stop });
     const ms = Date.now() - started;
@@ -85,16 +105,13 @@ async function main(): Promise<void> {
       return;
     }
     const body = result.body;
-    writeFileSync(join(dir, "cv.docx"), Buffer.from(body.cv, "base64"));
-    writeFileSync(join(dir, "curated.json"), JSON.stringify(body.curatedJson, null, 2));
+    write("cv.docx", Buffer.from(body.cv, "base64"));
+    write("curated.json", JSON.stringify(body.curatedJson, null, 2));
     if (body.coverLetter) {
-      writeFileSync(join(dir, "letter.md"), body.coverLetter);
-      writeFileSync(
-        join(dir, "letter.docx"),
-        Buffer.from(await markdownToDocxBase64(body.coverLetter), "base64")
-      );
+      write("letter.md", body.coverLetter);
+      write("letter.docx", Buffer.from(await markdownToDocxBase64(body.coverLetter), "base64"));
     }
-    if (body.replyText) writeFileSync(join(dir, "reply.txt"), body.replyText);
+    if (body.replyText) write("reply.txt", body.replyText);
     const row = {
       id: evalCase.id,
       ok: true,
@@ -119,10 +136,7 @@ async function main(): Promise<void> {
     console.log(`${crashed.id}: CRASHED`);
     summary.push({ id: crashed.id, ok: false, crashed: true });
   });
-  writeFileSync(
-    join(outDir, "summary.json"),
-    JSON.stringify({ configuredModel: getTailorModel(), ...(stop.aborted ? { interrupted: true } : {}), cases: summary }, null, 2)
-  );
+  writeSummary(outDir, { configuredModel: getTailorModel(), ...(stop.aborted ? { interrupted: true } : {}), cases: summary }, RUN_FLAG);
   if (stop.aborted) {
     console.log("EVAL_INTERRUPTED");
     process.exitCode = 1;

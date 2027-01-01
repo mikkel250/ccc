@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { argValue, caseConsoleLine, caseOutputDir, EvalSetupError, isSafePathComponent, parseEvalSet, positiveIntegerArg, refuseUnknownExamples, runCases } from "../scripts/cv-eval-set";
+import {
+  argValue,
+  caseConsoleLine,
+  caseOutputDir,
+  EvalSetupError,
+  isSafePathComponent,
+  makeCaseDir,
+  makeRunDir,
+  parseEvalSet,
+  planRunOutput,
+  positiveIntegerArg,
+  refuseLinkedOutputPath,
+  refuseUnknownExamples,
+  runCases,
+  writeNewFile,
+  writeSummary,
+} from "../scripts/cv-eval-set";
 
 const set = (...entries: unknown[]): string => JSON.stringify(entries);
 
@@ -32,6 +50,130 @@ describe("caseOutputDir", () => {
 
   it("refuses an id that would resolve anywhere else", () => {
     for (const id of ["../other", "..", ".", "a/b", "/abs", ""]) refuses(() => caseOutputDir(run, id), id === "" ? [] : [id]);
+  });
+});
+
+describe("where a run writes", () => {
+  /** A real folder (no link on the way to it) to run in, and one outside it where nothing may be written. */
+  function folders(t: { after: (fn: () => void) => void }): { base: string; outside: string } {
+    const made = [mkdtempSync(join(tmpdir(), "eval-set-")), mkdtempSync(join(tmpdir(), "eval-set-outside-"))];
+    t.after(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+    const [base, outside] = made.map((dir) => realpathSync(dir));
+    return { base, outside };
+  }
+  const cases = parseEvalSet(set({ id: "sample", jd: "a.txt" }));
+  const refusal = (error: unknown): boolean => error instanceof EvalSetupError && error.message.endsWith("use a new --name");
+
+  it("makes the run's folder and a case folder, and writes new files into them", (t) => {
+    const { base } = folders(t);
+    const run = join(base, "tmp/eval/trial");
+    assert.deepEqual([...planRunOutput(run, cases, "--name")], [["sample", join(run, "sample")]]);
+    assert.deepEqual(readdirSync(base), [], "planning creates nothing");
+    makeRunDir(run, "--name");
+    const dir = makeCaseDir(run, "sample", "--name");
+    writeNewFile(dir, "result.json", "{}", "--name");
+    writeSummary(run, { cases: [] }, "--name");
+    assert.deepEqual(readdirSync(run).sort(), ["sample", "summary.json"]);
+    assert.equal(readFileSync(join(dir, "result.json"), "utf8"), "{}");
+  });
+
+  it("refuses a link or a file at any step of the path, before anything is made", (t) => {
+    const plants: ((base: string, outside: string) => void)[] = [
+      (base, outside) => symlinkSync(outside, join(base, "tmp")),
+      (base, outside) => {
+        mkdirSync(join(base, "tmp"));
+        symlinkSync(outside, join(base, "tmp/eval"));
+      },
+      (base, outside) => {
+        mkdirSync(join(base, "tmp/eval"), { recursive: true });
+        symlinkSync(outside, join(base, "tmp/eval/trial"));
+      },
+      (base, outside) => {
+        mkdirSync(join(base, "tmp/eval"), { recursive: true });
+        symlinkSync(join(outside, "later"), join(base, "tmp/eval/trial"));
+      },
+      (base) => {
+        mkdirSync(join(base, "tmp/eval"), { recursive: true });
+        writeFileSync(join(base, "tmp/eval/trial"), "a file");
+      },
+      (base, outside) => {
+        mkdirSync(join(base, "tmp/eval/trial"), { recursive: true });
+        symlinkSync(outside, join(base, "tmp/eval/trial/sample"));
+      },
+      (base, outside) => {
+        mkdirSync(join(base, "tmp/eval/trial"), { recursive: true });
+        symlinkSync(join(outside, "later.json"), join(base, "tmp/eval/trial/summary.json"));
+      },
+      (base) => mkdirSync(join(base, "tmp/eval/trial/summary.json"), { recursive: true }),
+    ];
+    for (const [position, plant] of plants.entries()) {
+      const { base, outside } = folders(t);
+      plant(base, outside);
+      const run = join(base, "tmp/eval/trial");
+      assert.throws(() => planRunOutput(run, cases, "--name"), refusal, `plant ${position}`);
+      assert.deepEqual(readdirSync(outside), [], `plant ${position}`);
+    }
+  });
+
+  it("refuses a path that reaches its folder through a link above the working folder's own", (t) => {
+    const { base, outside } = folders(t);
+    symlinkSync(outside, join(base, "alias"));
+    // Not inside the working folder: every step from the root down is looked at.
+    assert.throws(() => refuseLinkedOutputPath(join(base, "alias/run"), "--name"), refusal);
+    assert.doesNotThrow(() => refuseLinkedOutputPath(join(outside, "run"), "--name"));
+  });
+
+  it("writes nothing through a link that appears after the run was planned", (t) => {
+    const { base, outside } = folders(t);
+    const run = join(base, "tmp/eval/trial");
+    planRunOutput(run, cases, "--name");
+    makeRunDir(run, "--name");
+
+    // A link where the case folder goes.
+    symlinkSync(outside, join(run, "sample"));
+    assert.throws(() => makeCaseDir(run, "sample", "--name"));
+    unlinkSync(join(run, "sample"));
+
+    // A link where a file goes, to a file that is there and to one that is not.
+    const dir = makeCaseDir(run, "sample", "--name");
+    writeSummary(run, { cases: ["earlier"] }, "--name");
+    writeFileSync(join(outside, "kept.json"), "KEPT");
+    symlinkSync(join(outside, "kept.json"), join(dir, "result.json"));
+    symlinkSync(join(outside, "later.json"), join(dir, "steps.json"));
+    assert.throws(() => writeNewFile(dir, "result.json", "PRIVATE", "--name"));
+    assert.throws(() => writeNewFile(dir, "steps.json", "PRIVATE", "--name"));
+
+    // A summary that became a link (to a file, to a folder, to nothing) is dropped and written in the run's folder.
+    for (const target of [join(outside, "kept.json"), outside, join(outside, "later.json")]) {
+      unlinkSync(join(run, "summary.json"));
+      symlinkSync(target, join(run, "summary.json"));
+      writeSummary(run, { cases: [] }, "--name");
+      assert.ok(lstatSync(join(run, "summary.json")).isFile());
+      assert.equal(readFileSync(join(run, "summary.json"), "utf8"), JSON.stringify({ cases: [] }, null, 2));
+    }
+
+    // The run's folder itself swapped for a link.
+    rmSync(run, { recursive: true });
+    symlinkSync(outside, run);
+    assert.throws(() => writeSummary(run, { cases: [] }, "--name"), refusal);
+    assert.throws(() => writeNewFile(join(run, "sample"), "result.json", "PRIVATE", "--name"), refusal);
+    assert.throws(() => makeCaseDir(run, "sample", "--name"), refusal);
+    assert.throws(() => makeRunDir(run, "--name"), refusal);
+
+    assert.deepEqual(readdirSync(outside), ["kept.json"], "nothing was added outside");
+    assert.equal(readFileSync(join(outside, "kept.json"), "utf8"), "KEPT");
+  });
+
+  it("does not write over a file that is already there, and takes only a plain file name", (t) => {
+    const { base } = folders(t);
+    const run = join(base, "tmp/eval/trial");
+    makeRunDir(run, "--name");
+    const dir = makeCaseDir(run, "sample", "--name");
+    writeNewFile(dir, "result.json", "FIRST", "--name");
+    assert.throws(() => writeNewFile(dir, "result.json", "SECOND", "--name"));
+    assert.equal(readFileSync(join(dir, "result.json"), "utf8"), "FIRST");
+    for (const name of ["../summary.json", "a/b.json", "..", ""]) assert.throws(() => writeNewFile(dir, name, "x", "--name"), EvalSetupError, name);
+    assert.deepEqual(readdirSync(run), ["sample"]);
   });
 });
 

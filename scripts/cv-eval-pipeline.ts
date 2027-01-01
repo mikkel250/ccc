@@ -20,26 +20,37 @@
  * every case id must each be one safe folder name, and if any case of the run
  * already has a folder the run stops before the first case starts. Use a new
  * --name for a new run.
+ *
+ * Nothing is written outside the real tmp/eval/<name>/: a link at tmp, at
+ * tmp/eval, at the run's folder, at a case folder or at the summary stops the
+ * run before the first case, and every file is created new, never through a
+ * link.
  */
 import { config as loadDotenv } from "dotenv";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   abortOnStopSignals,
   argValue,
   caseConsoleLine,
-  caseOutputDir,
   disableTracing,
   evalFailureLine,
   EvalSetupError,
   isSafePathComponent,
+  makeCaseDir,
+  makeRunDir,
   parseEvalSet,
-  pathTaken,
+  planRunOutput,
   positiveIntegerArg,
   refuseUnknownExamples,
   runCases,
+  writeNewFile,
+  writeSummary,
   type EvalCase,
 } from "./cv-eval-set";
+
+/** The flag that names the run, for a refusal that tells the operator what to change. */
+const RUN_FLAG = "--name";
 
 async function main(): Promise<void> {
   loadDotenv({ quiet: true });
@@ -58,8 +69,7 @@ async function main(): Promise<void> {
 
   // Settle where every case writes, and refuse the run, before anything is created or any model is called.
   const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => only.size === 0 || only.has(c.id));
-  const dirOf = new Map(cases.map((evalCase) => [evalCase.id, caseOutputDir(outDir, evalCase.id)]));
-  if ([...dirOf.values()].some(pathTaken)) throw new EvalSetupError("a case of this run already has an output folder; use a new --name");
+  const dirOf = planRunOutput(outDir, cases, RUN_FLAG);
 
   const { createLivePipelineDeps } = await import("../app/api/lib/cv-pipeline/live");
   const { runCvPipeline } = await import("../app/api/lib/cv-pipeline/pipeline");
@@ -67,17 +77,17 @@ async function main(): Promise<void> {
   const deps = await createLivePipelineDeps({ packDir });
   refuseUnknownExamples(cases, deps.pack.examples.map((example) => example.name));
   const stop = abortOnStopSignals();
-  mkdirSync(outDir, { recursive: true });
+  makeRunDir(outDir, RUN_FLAG);
   const models = Object.fromEntries(Object.entries(deps.config.steps).map(([step, s]) => [step, { models: s.models, effort: s.effort ?? null }]));
   const summary: Record<string, unknown>[] = [];
 
   /** Folders this run made. Only these are written to. */
   const made = new Set<string>();
   const runCase = async (evalCase: EvalCase): Promise<void> => {
-    const dir = caseOutputDir(outDir, evalCase.id);
-    // Not recursive: it throws if the folder appeared since the check above, so two runs never share one.
-    mkdirSync(dir);
+    // It throws if the folder appeared since the check above, so two runs never share one.
+    const dir = makeCaseDir(outDir, evalCase.id, RUN_FLAG);
     made.add(dir);
+    const write = (file: string, data: string | Uint8Array): void => writeNewFile(dir, file, data, RUN_FLAG);
     const started = Date.now();
     const result = await runCvPipeline(deps, {
       jobDescription: readFileSync(resolve(evalCase.jd), "utf8"),
@@ -91,23 +101,23 @@ async function main(): Promise<void> {
       signal: stop,
     });
     const ms = Date.now() - started;
-    writeFileSync(join(dir, "steps.json"), JSON.stringify(result.steps, null, 2));
+    write("steps.json", JSON.stringify(result.steps, null, 2));
     if (!result.ok) {
       console.log(`${evalCase.id}: FAILED ${result.status} (${ms} ms)`);
       summary.push({ id: evalCase.id, ok: false, status: result.status, error: result.error, ms });
       return;
     }
     const save = (file: string, base64: string | undefined): void => {
-      if (base64) writeFileSync(join(dir, file), Buffer.from(base64, "base64"));
+      if (base64) write(file, Buffer.from(base64, "base64"));
     };
     save("cv.docx", result.cv.docxBase64);
     save("cv.pdf", result.cv.pdfBase64);
     save("letter.docx", result.letter?.docxBase64);
     save("letter.pdf", result.letter?.pdfBase64);
-    if (result.letterText) writeFileSync(join(dir, "letter.txt"), result.letterText);
-    writeFileSync(join(dir, "curated.json"), JSON.stringify(result.curatedJson, null, 2));
-    writeFileSync(
-      join(dir, "result.json"),
+    if (result.letterText) write("letter.txt", result.letterText);
+    write("curated.json", JSON.stringify(result.curatedJson, null, 2));
+    write(
+      "result.json",
       JSON.stringify(
         {
           status: result.status,
@@ -145,10 +155,10 @@ async function main(): Promise<void> {
     console.log(`${crashed.id}: CRASHED`);
     summary.push({ id: crashed.id, ok: false, crashed: true });
     const dir = dirOf.get(crashed.id);
-    if (dir !== undefined && made.has(dir)) writeFileSync(join(dir, "crash.txt"), "CRASHED\n");
+    if (dir !== undefined && made.has(dir)) writeNewFile(dir, "crash.txt", "CRASHED\n", RUN_FLAG);
   });
   // An interrupted run keeps what it finished: the summary lists those cases and says it was cut short.
-  writeFileSync(join(outDir, "summary.json"), JSON.stringify({ models, ...(stop.aborted ? { interrupted: true } : {}), cases: summary }, null, 2));
+  writeSummary(outDir, { models, ...(stop.aborted ? { interrupted: true } : {}), cases: summary }, RUN_FLAG);
   if (stop.aborted) {
     console.log("EVAL_INTERRUPTED");
     process.exitCode = 1;

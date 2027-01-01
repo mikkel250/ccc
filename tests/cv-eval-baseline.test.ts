@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
@@ -73,6 +73,49 @@ it("stops before any case starts when one case already has a folder, and leaves 
   assert.equal(refused.stdout + refused.stderr, "EVAL_FAILED: a case of this run already has an output folder; use a new --out\n");
   assert.equal(readFileSync(join(earlier, "curated.json"), "utf8"), "EARLIER-RUN");
   assert.deepEqual(readdirSync(join(dir, "tmp/eval/baseline")), ["sample"], "no other case ran and no summary was written");
+});
+
+it("refuses the run and writes nothing anywhere when a step of the output path is a link", (t) => {
+  const plants: ((dir: string, outside: string) => string[])[] = [
+    (dir, outside) => {
+      symlinkSync(outside, join(dir, "tmp"));
+      return [];
+    },
+    (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval"), { recursive: true });
+      symlinkSync(outside, join(dir, "tmp/eval/baseline"));
+      return [];
+    },
+    (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval/baseline"), { recursive: true });
+      writeFileSync(join(outside, "kept.json"), "KEPT");
+      symlinkSync(join(outside, "kept.json"), join(dir, "tmp/eval/baseline/summary.json"));
+      return [];
+    },
+    // The same, with the folder named by --out.
+    (dir, outside) => {
+      symlinkSync(outside, join(dir, "elsewhere"));
+      return ["--out", "elsewhere/run"];
+    },
+    (dir, outside) => {
+      symlinkSync(outside, join(dir, "elsewhere"));
+      return ["--out", "elsewhere"];
+    },
+  ];
+  for (const [position, plant] of plants.entries()) {
+    const dir = workDir(t);
+    const outside = mkdtempSync(join(tmpdir(), "eval-outside-"));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "sample", jd: "PRIVATE-jd.txt" }]));
+    const extraArgs = plant(dir, outside);
+    const before = readdirSync(outside);
+    // Left to run, the case would crash on its missing posting and the summary would be written.
+    const refused = runBaseline(dir, extraArgs);
+    assert.equal(refused.status, 1, `plant ${position}`);
+    assert.match(refused.stdout + refused.stderr, /^EVAL_FAILED: [^\n]*use a new --out\n$/, `plant ${position}`);
+    assert.deepEqual(readdirSync(outside), before, `plant ${position}: nothing is added outside the working folder`);
+    if (before.includes("kept.json")) assert.equal(readFileSync(join(outside, "kept.json"), "utf8"), "KEPT");
+  }
 });
 
 it("refuses a flag with no value, and starts no case", (t) => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
@@ -61,6 +61,96 @@ it("stops the whole run before any case starts when one case already has a folde
   assert.deepEqual(readdirSync(earlier), ["result.json"], "nothing is added beside the earlier documents");
   assert.equal(readFileSync(join(earlier, "result.json"), "utf8"), "EARLIER-RUN");
   assert.deepEqual(readdirSync(join(dir, "tmp/eval/trial")), ["sample"], "no other case ran and no summary was written");
+});
+
+/** A folder outside the run's working folder, where nothing may ever be written. Removed after the test. */
+function outsideDir(t: { after: (fn: () => void) => void }): string {
+  const dir = mkdtempSync(join(tmpdir(), "eval-outside-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** Each entry puts a link (or a file) at one step of the output path, pointing outside the working folder. */
+const LINKED_STEPS: { what: string; plant: (dir: string, outside: string) => void }[] = [
+  { what: "tmp is a link", plant: (dir, outside) => symlinkSync(outside, join(dir, "tmp")) },
+  {
+    what: "tmp/eval is a link",
+    plant: (dir, outside) => {
+      mkdirSync(join(dir, "tmp"));
+      symlinkSync(outside, join(dir, "tmp/eval"));
+    },
+  },
+  {
+    what: "the run's folder is a link",
+    plant: (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval"), { recursive: true });
+      symlinkSync(outside, join(dir, "tmp/eval/trial"));
+    },
+  },
+  {
+    what: "the run's folder is a link to a folder that is not there",
+    plant: (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval"), { recursive: true });
+      symlinkSync(join(outside, "later"), join(dir, "tmp/eval/trial"));
+    },
+  },
+  {
+    what: "the case folder is a link to a folder that is not there",
+    plant: (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval/trial"), { recursive: true });
+      symlinkSync(join(outside, "later"), join(dir, "tmp/eval/trial/sample"));
+    },
+  },
+  {
+    what: "the summary is a link to a file outside",
+    plant: (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval/trial"), { recursive: true });
+      writeFileSync(join(outside, "kept.json"), "KEPT");
+      symlinkSync(join(outside, "kept.json"), join(dir, "tmp/eval/trial/summary.json"));
+    },
+  },
+  {
+    what: "the summary is a link to a file that is not there",
+    plant: (dir, outside) => {
+      mkdirSync(join(dir, "tmp/eval/trial"), { recursive: true });
+      symlinkSync(join(outside, "later.json"), join(dir, "tmp/eval/trial/summary.json"));
+    },
+  },
+  {
+    what: "tmp/eval is a file",
+    plant: (dir) => {
+      mkdirSync(join(dir, "tmp"));
+      writeFileSync(join(dir, "tmp/eval"), "a file");
+    },
+  },
+];
+
+for (const { what, plant } of LINKED_STEPS) {
+  it(`refuses the run and writes nothing anywhere when ${what}`, (t) => {
+    const dir = workDir(t);
+    const outside = outsideDir(t);
+    writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "sample", jd: "private-jd.txt" }]));
+    plant(dir, outside);
+    const before = readdirSync(outside);
+    // Left to run, the case would crash on its missing posting and write crash.txt and the summary.
+    const refused = runEval(dir, "trial");
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout + refused.stderr, /^EVAL_FAILED: [^\n]*use a new --name\n$/);
+    assert.deepEqual(readdirSync(outside), before, "nothing is added outside the working folder");
+    if (before.includes("kept.json")) assert.equal(readFileSync(join(outside, "kept.json"), "utf8"), "KEPT");
+  });
+}
+
+it("writes a second run of the same name beside the first, and replaces only the summary", (t) => {
+  const dir = workDir(t);
+  writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "first", jd: "private-jd.txt" }, { id: "second", jd: "private-jd.txt" }]));
+  assert.equal(runEval(dir, "trial", ["--only", "first"]).status, 0);
+  const again = runEval(dir, "trial", ["--only", "second"]);
+  assert.equal(again.stdout + again.stderr, "second: CRASHED\n");
+  assert.deepEqual(readdirSync(join(dir, "tmp/eval/trial")).sort(), ["first", "second", "summary.json"]);
+  const summary: unknown = JSON.parse(readFileSync(join(dir, "tmp/eval/trial/summary.json"), "utf8"));
+  assert.ok(typeof summary === "object" && summary !== null && "cases" in summary);
+  assert.deepEqual(summary.cases, [{ id: "second", ok: false, crashed: true }]);
 });
 
 it("reports only fixed codes for eval setup and case crashes, even when errors contain private paths", (t) => {

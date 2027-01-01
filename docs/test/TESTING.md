@@ -146,9 +146,9 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 | `tests/cli-provider.test.ts` | `cli` provider: enable flag, hosted and CI refusal, login check, allowlisted environment, prompt on stdin only, error kinds; runs a stand-in CLI (`tests/helpers/fake-cli.ts`) |
 | `tests/cli-process.test.ts` | Spawning one CLI without a shell: stdin, output limits, and the process tree gone on timeout or abort |
 | `tests/cli-tools.test.ts` | How Claude Code's stdout and login status are read |
-| `tests/cv-eval-pipeline.test.ts` | `scripts/cv-eval-pipeline.ts` as a child process: output only under `tmp/eval/<name>/`, no reuse of a case folder, flag and eval-set refusals, stop on SIGINT/SIGTERM/SIGHUP with a summary, nothing private on the console |
-| `tests/cv-eval-baseline.test.ts` | `scripts/cv-eval-baseline.ts` as a child process: a fixed word instead of the error's text, a case that crashes does not lose the summary, an existing case folder is refused, stop on SIGINT |
-| `tests/cv-eval-set.test.ts` | Eval set reading and the helpers both eval scripts share (flags, case queue, unknown withheld examples) |
+| `tests/cv-eval-pipeline.test.ts` | `scripts/cv-eval-pipeline.ts` as a child process: output only under the real `tmp/eval/<name>/` (a link at any step of the path or at the summary is refused), no reuse of a case folder, flag and eval-set refusals, stop on SIGINT/SIGTERM/SIGHUP with a summary, nothing private on the console |
+| `tests/cv-eval-baseline.test.ts` | `scripts/cv-eval-baseline.ts` as a child process: a fixed word instead of the error's text, a case that crashes does not lose the summary, an existing case folder is refused, a link at any step of the output path is refused, stop on SIGINT |
+| `tests/cv-eval-set.test.ts` | Eval set reading and the helpers both eval scripts share (flags, case queue, unknown withheld examples, where a run writes: no link followed, every file created new) |
 
 ---
 
