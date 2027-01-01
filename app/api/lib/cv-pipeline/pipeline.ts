@@ -218,7 +218,7 @@ export interface CvPipelineDeps {
   build: (draft: Draft, plan: Plan, roleKind: RoleKind) => Promise<BuiltDocuments>;
   /** Word file to PDF, plus what the pages look like. `error` is fixed, safe text. */
   layout: (docx: Buffer) => Promise<LayoutResult>;
-  /** Random per run; fences untrusted text in prompts. */
+  /** A fresh random marker on every call. Called once per prompt, when the text the prompt will fence already exists. */
   nonce: () => string;
   now: () => number;
 }
@@ -374,7 +374,6 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   const { pack, config } = deps;
   const started = deps.now();
   const steps: StepTelemetry[] = [];
-  const nonce = deps.nonce();
   const notes: string[] = [];
   const stepIssues: Issue[] = [];
 
@@ -423,7 +422,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       roleKinds: deps.roleKinds,
       forcedRoleKind: input.roleKind,
       examples,
-      nonce,
+      nonce: deps.nonce(),
     }),
     (answer) => parsePlan(answer, planContext)
   );
@@ -452,7 +451,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       examples: example ? [example] : [],
       exampleIsClose,
       ...wants,
-      nonce,
+      nonce: deps.nonce(),
     }),
     (answer) => parseDraft(answer, wants)
   );
@@ -497,7 +496,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   const reviewed = await run(
     "review",
     "review",
-    buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, factIds: plan.factIds, nonce }),
+    buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, factIds: plan.factIds, nonce: deps.nonce() }),
     (answer) =>
       parseReview(answer, {
         max: getMaxReviewProblems(),
@@ -520,7 +519,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     const revised = await run(
       "revise",
       "revise",
-      buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: firstIssues, problems, ...wants, nonce }),
+      buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: firstIssues, problems, ...wants, nonce: deps.nonce() }),
       (answer) => parseDraft(answer, wants)
     );
     const revision = revised.ok ? inClosedForm(revised.data) : undefined;
@@ -581,7 +580,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         const trimmed = await run(
           "trim",
           "revise",
-          buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: [overrun], problems: [], ...wants, nonce }),
+          buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: [overrun], problems: [], ...wants, nonce: deps.nonce() }),
           (answer) => parseDraft(answer, wants)
         );
         if (!trimmed.ok && trimmed.reason === "aborted") return failure("trim", trimmed.reason, steps);
@@ -639,7 +638,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   const verified = await run(
     "verify",
     "verify",
-    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, nonce }),
+    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, nonce: deps.nonce() }),
     (answer) => parseVerify(answer, claimLines.map((line) => line.where))
   );
   const verifyIssues: Issue[] = [];

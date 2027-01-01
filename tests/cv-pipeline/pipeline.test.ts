@@ -215,6 +215,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
   const perPage = options.bulletsPerPage ?? 4;
   const lettersPerPage = options.letterWordsPerPage ?? 50;
   let clock = 0;
+  let markers = 0;
 
   const runStep = async <T>(request: StepRequest<T>): Promise<StepResult<T>> => {
     requests.push({ step: request.step, models: request.models, effort: request.effort, prompt: request.prompt });
@@ -260,7 +261,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
     check: (draft) => (options.check ?? markerCheck)(draft),
     build,
     layout,
-    nonce: () => "n7q2",
+    nonce: () => `n7q${(markers += 1)}`,
     now: () => clock,
   };
   return { deps, requests, layouts, script };
@@ -786,6 +787,21 @@ describe("runCvPipeline: layout", () => {
       assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
       assert.equal(result.letterText, long.join("\n\n"));
     }
+  });
+});
+
+describe("runCvPipeline: prompt boundaries", () => {
+  it("fences each prompt with a marker of its own, made after the text it wraps, so no earlier answer can hold it", async () => {
+    const long = ["one two three four WARNME", "five six seven eight"];
+    const { deps, requests } = harness(
+      { plan: [planJson()], write: [draftJson({ letter: long })], review: [reviewJson()], revise: [draftJson({ letter: long })], trim: [draftJson({ letter: ["one two three"] })] },
+      { letterWordsPerPage: 5 }
+    );
+    succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "revise", "trim", "verify"]);
+    const used = requests.map((request) => [...new Set([...`${request.prompt.system}\n${request.prompt.user}`.matchAll(/<<<[A-Z_]+_(n7q\d+)\n/g)].map((match) => match[1]))]);
+    for (const [i, own] of used.entries()) assert.equal(own.length, 1, `${requests[i].step} uses one marker`);
+    assert.equal(new Set(used.flat()).size, requests.length, "no two prompts share a marker");
   });
 });
 
