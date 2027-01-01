@@ -731,8 +731,9 @@ describe("runCvPipeline: step failures", () => {
 
   it("stops cutting to fit the page once the caller has aborted during a layout", async () => {
     const controller = new AbortController();
-    const bullets: Bullet[] = [["A5", 5], ["B1", 1], ["C4", 4], ["D2", 2], ["E3", 3], ["F3", 3], ["G5", 5]];
-    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson({ bullets })], review: [reviewJson()] });
+    // 7 + 3 = 10 bullets at 4 a page is 3 pages: without the abort, a cut and a second layout would follow.
+    const e0: Bullet[] = [["A5", 5], ["B1", 1], ["C4", 4], ["D2", 2], ["E3", 3], ["F3", 3], ["G5", 5]];
+    const { deps, layouts } = harness({ plan: [planJson()], write: [draftJson({ e0, e1: [["H2", 2], ["I4", 4], ["J1", 1]] })], review: [reviewJson()] });
     const layout = deps.layout;
     deps.layout = async (docx) => {
       const result = await layout(docx);
@@ -742,7 +743,7 @@ describe("runCvPipeline: step failures", () => {
     const result = await runCvPipeline(deps, { ...INPUT, signal: controller.signal });
     assert.ok(!result.ok);
     assert.equal(result.status, 503);
-    assert.equal(layouts.length, 1, "no second layout after the abort");
+    assert.deepEqual(layouts, ["cv:10"], "no second layout after the abort");
   });
 
   it("fails with 422 when the documents cannot be built", async () => {
