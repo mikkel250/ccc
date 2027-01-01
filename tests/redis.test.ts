@@ -204,18 +204,19 @@ describe("redis helpers through the Upstash REST client", () => {
         const path = req.url ?? "/";
         const isPipeline =
           path.includes("pipeline") || (Array.isArray(parsed) && Array.isArray(parsed[0]));
+        const encodeResult = req.headers["upstash-encoding"] === "base64"
+          ? encodeUpstashResult
+          : (result: unknown) => result;
         try {
           if (isPipeline && Array.isArray(parsed)) {
             const results = parsed.map((cmd) => ({
-              result: encodeUpstashResult(runUpstashCommand(store, cmd as unknown[])),
+              result: encodeResult(runUpstashCommand(store, cmd as unknown[])),
             }));
             res.writeHead(200, { "content-type": "application/json" });
             res.end(JSON.stringify(results));
             return;
           }
-          const result = encodeUpstashResult(
-            runUpstashCommand(store, parsed as unknown[])
-          );
+          const result = encodeResult(runUpstashCommand(store, parsed as unknown[]));
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ result }));
         } catch (error) {
