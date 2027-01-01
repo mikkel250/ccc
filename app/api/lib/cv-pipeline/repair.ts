@@ -308,7 +308,7 @@ export interface RepairContext {
   skillEvidence: (printed: Draft) => SkillEvidence[];
   /** Whether a line reworded to be shorter still has every number, hedge, status and absolute of the original. */
   keepsNumbersAndQualifiers: (original: string, shortened: string) => boolean;
-  /** Builds a draft's documents and lays them out. Undefined when they cannot be built. */
+  /** Builds a draft's documents and lays them out. Undefined when they cannot be built, or when the run was cancelled meanwhile. */
   render: (draft: Draft) => Promise<Rendering | undefined>;
   /** One model step, recorded in the run's telemetry. */
   run: <T>(step: "repair" | "verify", prompt: StepPrompt, parse: (answer: string) => ParseResult<T>) => Promise<StepResult<T>>;
@@ -409,6 +409,8 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
   };
   if (ctx.cancelled()) return { ok: false, step: "repair" };
   const repaired = await rendered(applied.draft);
+  // Read after every await and before its result is used: a cancelled run neither keeps a repair nor falls back to `first`.
+  if (ctx.cancelled()) return { ok: false, step: "repair" };
   if (!repaired) return unchanged([notFitting]);
 
   const repairedLines = claimLines(repaired.draft);
@@ -429,10 +431,8 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
       }),
       (answer) => parseVerify(answer, asked)
     );
-    if (!verified.ok) {
-      if (verified.reason === "aborted") return { ok: false, step: "verify" };
-      return unchanged([], [notCompleted("The lines the repair step changed could not be verified, so the repair was not kept.")]);
-    }
+    if (ctx.cancelled() || (!verified.ok && verified.reason === "aborted")) return { ok: false, step: "verify" };
+    if (!verified.ok) return unchanged([], [notCompleted("The lines the repair step changed could not be verified, so the repair was not kept.")]);
     recordVerdicts(verdicts, repairedLines, new Set(asked), verified.data);
   }
 
@@ -455,6 +455,7 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     if (!ctx.acceptable(restored)) return unchanged(["The repair was not kept: with a shortened line put back, the draft no longer kept its limits."]);
     if (ctx.cancelled()) return { ok: false, step: "repair" };
     const again = await rendered(restored);
+    if (ctx.cancelled()) return { ok: false, step: "repair" };
     if (!again) return unchanged([notFitting]);
     kept = again;
   }

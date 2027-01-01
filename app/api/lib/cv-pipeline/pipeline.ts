@@ -737,8 +737,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         keepsNumbersAndQualifiers: deps.keepsNumbersAndQualifiers,
         render: async (candidate) => {
           try {
+            // A cancelled run builds and lays out nothing more; the repair reads the signal before it uses the result.
             const rebuilt = await deps.build(candidate, plan, roleKind);
+            if (cancelled()) return undefined;
             const cv = await deps.layout(rebuilt.cvDocx);
+            if (cancelled()) return undefined;
             const letter = rebuilt.letterDocx ? await deps.layout(rebuilt.letterDocx) : undefined;
             return { draft: candidate, built: rebuilt, cvLayout: cv, ...(letter ? { letterLayout: letter } : {}) };
           } catch {

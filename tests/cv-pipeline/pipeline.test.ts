@@ -1532,6 +1532,20 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     const third = await runCvPipeline(after.deps, INPUT);
     assert.ok(!third.ok);
     assert.equal(third.status, 503);
+
+    // The second verify answers in full, and the caller has gone by the time it does.
+    const gone = new AbortController();
+    const late = harness(script(replacement), REPAIR_ON);
+    const answered = late.deps.runStep;
+    let asked = 0;
+    late.deps.runStep = async (request) => {
+      const result = await answered(request);
+      if (request.step === "verify" && (asked += 1) === 2) gone.abort();
+      return result;
+    };
+    const fourth = await runCvPipeline(late.deps, { ...INPUT, signal: gone.signal });
+    assert.ok(!fourth.ok, "a repair verified for a caller who has gone is not returned");
+    assert.equal(fourth.status, 503);
   });
 
   it("verifies the headline again when a replacement changes the facts the draft cites", async () => {
@@ -1748,6 +1762,62 @@ describe("runCvPipeline: lines that end in a single word are shortened in the on
       keepsNumbersAndQualifiers: (original, replacement) => keepsNumbersAndQualifiers(original, replacement, config),
     });
     assert.deepEqual(bulletsOf(succeeded(await runCvPipeline(deps, INPUT))), ["Cut export time from about 40 minutes to 6 on the tail", "E0-B", "E1-A"], "one that keeps them all is taken");
+  });
+
+  describe("a caller who aborts while the repaired documents are built or laid out", () => {
+    type Call = "build" | "cv" | "letter";
+    /** Runs `script` and aborts as the `nth` build, CV layout or letter layout of the run finishes. `pages`: what that layout then reports. */
+    const abortedDuring = async (script: Script, call: Call, nth: number, pages?: number) => {
+      const controller = new AbortController();
+      const { deps } = harness(script, on(3));
+      const seen: Record<Call, number> = { build: 0, cv: 0, letter: 0 };
+      const { build, layout } = deps;
+      deps.build = async (...args) => {
+        const built = await build(...args);
+        if ((seen.build += 1) === nth && call === "build") controller.abort();
+        return built;
+      };
+      deps.layout = async (docx) => {
+        const laid = await layout(docx);
+        const kind = docx.toString().startsWith("cv:") ? "cv" : "letter";
+        const hit = (seen[kind] += 1) === nth && call === kind;
+        if (hit) controller.abort();
+        return hit && pages !== undefined && laid.ok ? { ...laid, inspection: { ...laid.inspection, pages } } : laid;
+      };
+      return { result: await runCvPipeline(deps, { ...INPUT, signal: controller.signal }), seen };
+    };
+    const cancelled = (result: Awaited<ReturnType<typeof runCvPipeline>>, when: string) => {
+      assert.ok(!result.ok, `${when}: a cancelled run returns no documents`);
+      assert.equal(result.status, 503, when);
+    };
+    // Every line is sound, so without the abort each of these runs ends `ready`.
+    const shortenedAll = () => scripted(ragged(), TIGHT);
+    const onePutBack = (): Script => ({ ...scripted(ragged(), [{ where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }, TIGHT[1], TIGHT[2]]), unsupportedText: { OVERSTATED: "REASON" } });
+
+    it("fails the run and starts nothing more: during the build, the CV layout or the letter layout of the repaired draft", async () => {
+      const build = await abortedDuring(shortenedAll(), "build", 2);
+      cancelled(build.result, "build");
+      assert.deepEqual(build.seen, { build: 2, cv: 1, letter: 1 }, "no layout starts after the build");
+
+      const cv = await abortedDuring(shortenedAll(), "cv", 2);
+      cancelled(cv.result, "CV layout");
+      assert.deepEqual(cv.seen, { build: 2, cv: 2, letter: 1 }, "the letter layout does not start");
+
+      cancelled((await abortedDuring(shortenedAll(), "letter", 2)).result, "letter layout");
+    });
+
+    it("fails the run and starts nothing more: while the draft with an original put back is laid out", async () => {
+      const cv = await abortedDuring(onePutBack(), "cv", 3);
+      cancelled(cv.result, "CV layout");
+      assert.deepEqual(cv.seen, { build: 3, cv: 3, letter: 2 }, "the letter layout does not start");
+
+      cancelled((await abortedDuring(onePutBack(), "letter", 3)).result, "letter layout");
+    });
+
+    it("fails the run instead of falling back to the sound draft from before the repair", async () => {
+      cancelled((await abortedDuring(shortenedAll(), "cv", 2, 3)).result, "a repaired CV that no longer fits");
+      cancelled((await abortedDuring(onePutBack(), "cv", 3, 3)).result, "a restored CV that no longer fits");
+    });
   });
 
   it("goes back to the draft as it was when an original put back takes the draft over a limit its shortened form made room under", async (t) => {
