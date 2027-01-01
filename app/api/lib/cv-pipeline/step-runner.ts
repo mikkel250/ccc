@@ -8,7 +8,7 @@
  * `CV_PIPELINE_ATTEMPTS_PER_MODEL` tries on the same model first. A caller's
  * abort stops the step at once.
  */
-import { getEnvNumber, getEnvString, type ReasoningEffort } from "../../../../lib/env";
+import { getEnvBoundedInt, getEnvString, type ReasoningEffort } from "../../../../lib/env";
 import type { ParseResult } from "./parse";
 import type { StepPrompt } from "./prompts";
 import type { PipelineStepName, StepTelemetry } from "./types";
@@ -71,8 +71,11 @@ export type StepResult<T> =
   | { ok: true; data: T; model: string; telemetry: StepTelemetry[] }
   | { ok: false; reason: StepFailureReason; telemetry: StepTelemetry[] };
 
+const MAX_ATTEMPTS_PER_MODEL = 10;
+
+/** Calls per model before the next one is tried. A value that is not a whole number from 1 to 10 throws. */
 export function getAttemptsPerModel(): number {
-  return Math.max(1, getEnvNumber("CV_PIPELINE_ATTEMPTS_PER_MODEL", 2));
+  return getEnvBoundedInt("CV_PIPELINE_ATTEMPTS_PER_MODEL", 2, 1, MAX_ATTEMPTS_PER_MODEL);
 }
 
 // ---------------------------------------------------------------------------

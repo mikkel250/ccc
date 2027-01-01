@@ -7,7 +7,7 @@
  * only; its traces carry no prompt or answer text.
  */
 import { randomBytes } from "node:crypto";
-import { getEnvNumber } from "../../../../lib/env";
+import { getEnvBoundedInt } from "../../../../lib/env";
 import { getCliErrorKind, type CliErrorKind } from "../cli-provider";
 import { RateLimitError } from "../errors";
 import { chat, type ChatMessage, type ChatOptions, type ChatResponse } from "../llm";
@@ -111,6 +111,8 @@ export function layoutWith(render: Render = renderPdf, inspect: Inspect = inspec
 // ---------------------------------------------------------------------------
 
 const DEFAULT_NONCE_BYTES = 8;
+const MIN_NONCE_BYTES = 4;
+const MAX_NONCE_BYTES = 64;
 
 export interface LiveDepsOptions {
   /** Defaults: CV_PACK_DIR, CV_ROLE_KINDS_DIR, CV_CHECK_CONFIG_DIR. */
@@ -153,7 +155,7 @@ export async function createLivePipelineDeps(options: LiveDepsOptions = {}): Pro
       };
     },
     layout: layoutWith(),
-    nonce: () => randomBytes(Math.max(4, getEnvNumber("CV_PIPELINE_NONCE_BYTES", DEFAULT_NONCE_BYTES))).toString("hex"),
+    nonce: () => randomBytes(getEnvBoundedInt("CV_PIPELINE_NONCE_BYTES", DEFAULT_NONCE_BYTES, MIN_NONCE_BYTES, MAX_NONCE_BYTES)).toString("hex"),
     now,
   };
 }

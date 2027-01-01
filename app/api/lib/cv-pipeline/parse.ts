@@ -7,6 +7,7 @@
  * answer, so it is safe to log.
  */
 import { extractStructuredJson } from "../eval-parse";
+import { REVIEW_PROBLEM_KINDS } from "./types";
 import type {
   Draft,
   DraftCv,
@@ -316,10 +317,8 @@ export function parseDraft(answer: string, wants: DraftWants): ParseResult<Draft
 // Review
 // ---------------------------------------------------------------------------
 
-const PROBLEM_KINDS: readonly ReviewProblem["kind"][] = ["overclaim", "generic", "weak_top", "mismatch", "avoid_list", "voice", "other"];
-
 function problemKind(value: unknown): ReviewProblem["kind"] {
-  return PROBLEM_KINDS.find((kind) => kind === value) ?? "other";
+  return REVIEW_PROBLEM_KINDS.find((kind) => kind === value) ?? "other";
 }
 
 /**

@@ -302,9 +302,12 @@ export interface Issue {
   message: string;
 }
 
+export const REVIEW_PROBLEM_KINDS = ["overclaim", "generic", "weak_top", "mismatch", "avoid_list", "voice", "other"] as const;
+export type ReviewProblemKind = (typeof REVIEW_PROBLEM_KINDS)[number];
+
 export interface ReviewProblem {
   where: string;
-  kind: "overclaim" | "generic" | "weak_top" | "mismatch" | "avoid_list" | "voice" | "other";
+  kind: ReviewProblemKind;
   /** The exact words at fault. */
   quote: string;
   problem: string;

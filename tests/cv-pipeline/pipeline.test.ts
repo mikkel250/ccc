@@ -161,6 +161,7 @@ const CONFIG: PipelineConfig = {
   },
   maxTrims: 8,
   trimBatch: 3,
+  trimLinesPerBullet: 2,
   requireLayout: true,
   craftExample: "birch",
   blockingReviewKinds: ["overclaim", "avoid_list", "mismatch"],
@@ -548,6 +549,16 @@ describe("runCvPipeline: layout", () => {
     assert.deepEqual(layouts.filter((entry) => entry.startsWith("cv")), ["cv:14", "cv:11", "cv:8"]);
   });
 
+  it("sizes the cut for the last page from the configured lines per bullet", async () => {
+    // 10 bullets at 4 a page: the last page holds 2 bullets, which the fake layout reports as 4 lines.
+    const { deps, layouts } = harness(
+      { plan: [planJson()], write: [draftJson({ e0: ten, e1: [["H2", 2], ["I4", 4], ["J1", 1]] })], review: [reviewJson()] },
+      { config: { trimLinesPerBullet: 1 } }
+    );
+    succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(layouts.filter((entry) => entry.startsWith("cv")), ["cv:10", "cv:6"]);
+  });
+
   it("never removes a role's only bullet; a CV that cannot be cut further needs review", async () => {
     const { deps } = harness(
       { plan: [planJson({ roleKind: "field-hourly" })], write: [draftJson({ e0: [["ONLY-0", 1]], e1: [["ONLY-1", 1]] })], review: [reviewJson()] },
@@ -692,7 +703,20 @@ describe("runCvPipeline: verify each line against its evidence", () => {
 });
 
 describe("getPipelineConfig", () => {
-  const KEYS = ["TAILOR_MODEL", "CV_PIPELINE_WRITE_MODELS", "CV_PIPELINE_WRITE_EFFORT", "CV_PIPELINE_REVIEW_EFFORT", "CV_PIPELINE_MAX_TRIMS", "CV_PIPELINE_BLOCKING_REVIEW_KINDS"];
+  const KEYS = [
+    "TAILOR_MODEL",
+    "CV_PIPELINE_WRITE_MODELS",
+    "CV_PIPELINE_VERIFY_MODELS",
+    "CV_PIPELINE_WRITE_EFFORT",
+    "CV_PIPELINE_REVIEW_EFFORT",
+    "CV_PIPELINE_MAX_TRIMS",
+    "CV_PIPELINE_TRIM_BATCH",
+    "CV_PIPELINE_TRIM_LINES_PER_BULLET",
+    "CV_PIPELINE_BLOCKING_REVIEW_KINDS",
+    "CV_PIPELINE_MAX_REVIEW_PROBLEMS",
+    "CV_PIPELINE_ATTEMPTS_PER_MODEL",
+    "CV_LETTER_MAX_PAGES",
+  ];
   const saved = new Map(KEYS.map((key) => [key, process.env[key]]));
 
   afterEach(() => {
@@ -721,5 +745,49 @@ describe("getPipelineConfig", () => {
   it("refuses an effort it does not know", () => {
     process.env.CV_PIPELINE_REVIEW_EFFORT = "enormous";
     assert.throws(() => getPipelineConfig(), /CV_PIPELINE_REVIEW_EFFORT/);
+  });
+
+  it("refuses a blocking review kind it does not know, and a list that names none", () => {
+    for (const value of ["overclaims,avoid-list,mismtach", "overclaim,mismtach", ",", " , ,"]) {
+      process.env.CV_PIPELINE_BLOCKING_REVIEW_KINDS = value;
+      assert.throws(() => getPipelineConfig(), /CV_PIPELINE_BLOCKING_REVIEW_KINDS/, value);
+    }
+    delete process.env.CV_PIPELINE_BLOCKING_REVIEW_KINDS;
+    assert.deepEqual(getPipelineConfig().blockingReviewKinds, ["overclaim", "avoid_list", "mismatch"]);
+  });
+
+  it("refuses a count that is not a whole number in range, instead of guessing", () => {
+    const cases: [string, string][] = [
+      ["CV_PIPELINE_MAX_REVIEW_PROBLEMS", "0.5"],
+      ["CV_PIPELINE_MAX_REVIEW_PROBLEMS", "0"],
+      ["CV_PIPELINE_ATTEMPTS_PER_MODEL", "9999999999999999"],
+      ["CV_PIPELINE_ATTEMPTS_PER_MODEL", "two"],
+      ["CV_PIPELINE_MAX_TRIMS", "3abc"],
+      ["CV_PIPELINE_MAX_TRIMS", "-1"],
+      ["CV_PIPELINE_TRIM_BATCH", "1e3"],
+      ["CV_PIPELINE_TRIM_LINES_PER_BULLET", "0"],
+      ["CV_LETTER_MAX_PAGES", "1.5"],
+    ];
+    for (const [key, value] of cases) {
+      process.env[key] = value;
+      assert.throws(() => getPipelineConfig(), new RegExp(key), `${key}=${value}`);
+      delete process.env[key];
+    }
+  });
+
+  it("reads the lines-per-bullet estimate, 2 unless set", () => {
+    assert.equal(getPipelineConfig().trimLinesPerBullet, 2);
+    process.env.CV_PIPELINE_TRIM_LINES_PER_BULLET = "3";
+    assert.equal(getPipelineConfig().trimLinesPerBullet, 3);
+  });
+
+  it("refuses a model chain that is set but names no usable model, instead of falling back", () => {
+    process.env.TAILOR_MODEL = "anthropic/fallback-model";
+    for (const value of [",", " , ,", "sonnet", "cli/claude/one,nonesuch/model", "anthropic/"]) {
+      process.env.CV_PIPELINE_VERIFY_MODELS = value;
+      assert.throws(() => getPipelineConfig(), /CV_PIPELINE_VERIFY_MODELS/, value);
+    }
+    process.env.CV_PIPELINE_VERIFY_MODELS = "   ";
+    assert.deepEqual(getPipelineConfig().steps.verify.models, ["anthropic/fallback-model"], "blank is unset");
   });
 });

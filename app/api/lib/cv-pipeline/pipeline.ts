@@ -11,6 +11,7 @@
  */
 import {
   getEnvBoolean,
+  getEnvBoundedInt,
   getEnvFloat,
   getEnvNumber,
   getEnvString,
@@ -18,6 +19,7 @@ import {
   REASONING_EFFORTS,
   type ReasoningEffort,
 } from "../../../../lib/env";
+import { parseNamespacedProvider } from "../../../../lib/providers";
 import { parseDraft, parsePlan, parseReview, parseVerify, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
@@ -31,7 +33,11 @@ import {
   listDraftLines,
   type StepPrompt,
 } from "./prompts";
-import type { StepFailureReason, StepRequest, StepResult } from "./step-runner";
+import { getAttemptsPerModel, type StepFailureReason, type StepRequest, type StepResult } from "./step-runner";
+import {
+  REVIEW_PROBLEM_KINDS,
+  type ReviewProblemKind,
+} from "./types";
 import type {
   CvPipelineFailure,
   CvPipelineInput,
@@ -69,12 +75,14 @@ export interface PipelineConfig {
   maxTrims: number;
   /** Bullets cut per round while the CV is more than a page over. */
   trimBatch: number;
+  /** Printed lines one bullet is taken to fill, used to size the cut when the CV is under a page over. */
+  trimLinesPerBullet: number;
   /** When true, a layout that could not be checked is an error, not a warning. */
   requireLayout: boolean;
   /** Example used for craft only when the planner finds none close to the job. Empty: none. */
   craftExample: string;
   /** Reviewer problem kinds that block `ready` when their words survive the revision. */
-  blockingReviewKinds: string[];
+  blockingReviewKinds: ReviewProblemKind[];
   maxLetterPages: number;
 }
 
@@ -93,23 +101,70 @@ function csv(raw: string | undefined): string[] {
     .filter((entry) => entry !== "");
 }
 
+/**
+ * A step's model chain. Unset or blank: `TAILOR_MODEL`. A chain that is set
+ * must name only usable `provider/model` strings; it never falls back, so a
+ * typo cannot send the pack to a model nobody chose.
+ */
+function modelChain(key: string): string[] {
+  const raw = getEnvString(key);
+  if (raw === undefined) return [getTailorModel()];
+  const models = csv(raw);
+  if (models.length === 0) throw new Error(`${key} is set but names no model`);
+  for (const model of models) {
+    try {
+      parseNamespacedProvider(model);
+    } catch {
+      throw new Error(`${key} must list provider/model strings with a known provider`);
+    }
+  }
+  return models;
+}
+
 function stepSettings(step: ModelStep): StepSettings {
   const prefix = `CV_PIPELINE_${step.toUpperCase()}`;
-  const models = csv(getEnvString(`${prefix}_MODELS`));
   const rawEffort = getEnvString(`${prefix}_EFFORT`)?.trim().toLowerCase();
   const effort = REASONING_EFFORTS.find((candidate) => candidate === rawEffort);
   if (rawEffort && effort === undefined) {
     throw new Error(`${prefix}_EFFORT must be one of: ${REASONING_EFFORTS.join(", ")}`);
   }
   return {
-    models: models.length ? models : [getTailorModel()],
+    models: modelChain(`${prefix}_MODELS`),
     ...(effort ? { effort } : {}),
     maxTokens: Math.max(1, getEnvNumber(`${prefix}_MAX_TOKENS`, STEP_DEFAULTS[step].maxTokens)),
     temperature: getEnvFloat(`${prefix}_TEMPERATURE`, STEP_DEFAULTS[step].temperature),
   };
 }
 
+const BLOCKING_REVIEW_KINDS_KEY = "CV_PIPELINE_BLOCKING_REVIEW_KINDS";
+const DEFAULT_BLOCKING_REVIEW_KINDS: ReviewProblemKind[] = ["overclaim", "avoid_list", "mismatch"];
+
+/** A misspelt kind would quietly stop blocking, so an unknown or empty configured list throws. */
+function blockingReviewKinds(): ReviewProblemKind[] {
+  const raw = getEnvString(BLOCKING_REVIEW_KINDS_KEY);
+  if (raw === undefined) return DEFAULT_BLOCKING_REVIEW_KINDS;
+  const kinds = csv(raw).map((entry) => REVIEW_PROBLEM_KINDS.find((kind) => kind === entry));
+  const known = kinds.filter((kind) => kind !== undefined);
+  if (known.length === 0 || known.length !== kinds.length) {
+    throw new Error(`${BLOCKING_REVIEW_KINDS_KEY} must list one or more of: ${REVIEW_PROBLEM_KINDS.join(", ")}`);
+  }
+  return known;
+}
+
+const MAX_TRIMS_LIMIT = 50;
+const MAX_TRIM_BATCH = 50;
+const MAX_TRIM_LINES_PER_BULLET = 10;
+const MAX_LETTER_PAGES_LIMIT = 10;
+
+/**
+ * Reads every setting the pipeline uses. Throws on a setting it cannot use,
+ * including the counts other modules read per call, so a bad value stops the
+ * run before the first model call.
+ */
 export function getPipelineConfig(): PipelineConfig {
+  getMaxPlanFacts();
+  getMaxReviewProblems();
+  getAttemptsPerModel();
   return {
     steps: {
       plan: stepSettings("plan"),
@@ -118,12 +173,13 @@ export function getPipelineConfig(): PipelineConfig {
       revise: stepSettings("revise"),
       verify: stepSettings("verify"),
     },
-    maxTrims: Math.max(0, getEnvNumber("CV_PIPELINE_MAX_TRIMS", 8)),
-    trimBatch: Math.max(1, getEnvNumber("CV_PIPELINE_TRIM_BATCH", 6)),
+    maxTrims: getEnvBoundedInt("CV_PIPELINE_MAX_TRIMS", 8, 0, MAX_TRIMS_LIMIT),
+    trimBatch: getEnvBoundedInt("CV_PIPELINE_TRIM_BATCH", 6, 1, MAX_TRIM_BATCH),
+    trimLinesPerBullet: getEnvBoundedInt("CV_PIPELINE_TRIM_LINES_PER_BULLET", 2, 1, MAX_TRIM_LINES_PER_BULLET),
     requireLayout: getEnvBoolean("CV_PIPELINE_REQUIRE_LAYOUT", true),
     craftExample: getEnvString("CV_PIPELINE_CRAFT_EXAMPLE", "")!.trim(),
-    blockingReviewKinds: csv(getEnvString("CV_PIPELINE_BLOCKING_REVIEW_KINDS", "overclaim,avoid_list,mismatch")),
-    maxLetterPages: Math.max(1, getEnvNumber("CV_LETTER_MAX_PAGES", 1)),
+    blockingReviewKinds: blockingReviewKinds(),
+    maxLetterPages: getEnvBoundedInt("CV_LETTER_MAX_PAGES", 1, 1, MAX_LETTER_PAGES_LIMIT),
   };
 }
 
@@ -402,7 +458,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     cvLayout = await deps.layout(built.cvDocx);
     for (let trims = 0; trims < config.maxTrims && cvLayout.ok && cvLayout.inspection.pages > roleKind.maxCvPages; trims += 1) {
       const { pages, lastPageLines } = cvLayout.inspection;
-      const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / 2));
+      const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / config.trimLinesPerBullet));
       const shorter = dropWeakest(draft, count, check);
       if (!shorter) break;
       draft = shorter;

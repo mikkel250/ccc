@@ -155,6 +155,15 @@ describe("runStep", () => {
     assert.deepEqual(calls.map((call) => call.model), ["a/one", "b/two"]);
   });
 
+  it("refuses an attempt count that is not a whole number from 1 to the cap, before calling anything", async () => {
+    for (const value of ["9999999999999999", "0", "1.5", "lots"]) {
+      process.env.CV_PIPELINE_ATTEMPTS_PER_MODEL = value;
+      const { deps, calls } = harness([answer("1")]);
+      await assert.rejects(() => runStep(deps, request(["a/one"])), /CV_PIPELINE_ATTEMPTS_PER_MODEL/, value);
+      assert.equal(calls.length, 0);
+    }
+  });
+
   it("fails without calling anything when no model is configured", async () => {
     const { deps, calls } = harness([]);
     const result = await runStep(deps, request([]));

@@ -12,7 +12,7 @@
  * The stable part (rules, guides, the full fact list) goes in `system` so API
  * routes can cache it; the part that changes per job goes in `user`.
  */
-import { getEnvNumber } from "../../../../lib/env";
+import { getEnvBoundedInt, getEnvNumber } from "../../../../lib/env";
 import type { Draft, DraftLine, Fact, Issue, Pack, PackExample, Plan, ReviewProblem, RoleKind } from "./types";
 
 export interface StepPrompt {
@@ -20,14 +20,17 @@ export interface StepPrompt {
   user: string;
 }
 
-/** Most facts the planner may hand to the writer. */
+const MAX_PLAN_FACTS_LIMIT = 1000;
+const MAX_REVIEW_PROBLEMS_LIMIT = 50;
+
+/** Most facts the planner may hand to the writer. A value that is not a whole number in range throws. */
 export function getMaxPlanFacts(): number {
-  return getEnvNumber("CV_PIPELINE_MAX_PLAN_FACTS", 90);
+  return getEnvBoundedInt("CV_PIPELINE_MAX_PLAN_FACTS", 90, 1, MAX_PLAN_FACTS_LIMIT);
 }
 
-/** Most problems the reviewer may return. */
+/** Most problems the reviewer may return. A value that is not a whole number in range throws. */
 export function getMaxReviewProblems(): number {
-  return getEnvNumber("CV_PIPELINE_MAX_REVIEW_PROBLEMS", 12);
+  return getEnvBoundedInt("CV_PIPELINE_MAX_REVIEW_PROBLEMS", 12, 1, MAX_REVIEW_PROBLEMS_LIMIT);
 }
 
 /** Longest slice of one example document shown to a model. */

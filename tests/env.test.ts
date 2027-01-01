@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   getDeepSeekBaseUrl,
+  getEnvBoundedInt,
   getEnvFloat,
   getEnvNumber,
   getEnvString,
@@ -47,6 +48,29 @@ describe("getEnvFloat", () => {
   it("returns default for partially numeric junk (rejects parseFloat prefix)", () => {
     process.env[key] = "0.7junk";
     assert.equal(getEnvFloat(key, 0.5), 0.5);
+  });
+});
+
+describe("getEnvBoundedInt", () => {
+  const key = "TEST_ENV_BOUNDED_INT_KEY";
+
+  afterEach(() => {
+    delete process.env[key];
+  });
+
+  it("returns the default when unset or blank, and a whole number in range when set", () => {
+    assert.equal(getEnvBoundedInt(key, 4, 1, 10), 4);
+    process.env[key] = "  ";
+    assert.equal(getEnvBoundedInt(key, 4, 1, 10), 4);
+    process.env[key] = " 10 ";
+    assert.equal(getEnvBoundedInt(key, 4, 1, 10), 10);
+  });
+
+  it("throws, naming the variable, for anything that is not a whole number in range", () => {
+    for (const value of ["0", "11", "0.5", "3abc", "-2", "1e1", "9999999999999999", "two"]) {
+      process.env[key] = value;
+      assert.throws(() => getEnvBoundedInt(key, 4, 1, 10), /TEST_ENV_BOUNDED_INT_KEY must be a whole number from 1 to 10/, value);
+    }
   });
 });
 
