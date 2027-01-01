@@ -1,9 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { assembleDocuments, printedDraft } from "../../app/api/lib/cv-pipeline/assemble";
+import { assembleDocuments, copiedFields, printedDraft } from "../../app/api/lib/cv-pipeline/assemble";
 import { buildCvDocx } from "../../app/api/lib/cv-pipeline/cv-docx";
 import { docxToText } from "../../app/api/lib/cv-pipeline/docx-text";
 import { buildLetterDocx } from "../../app/api/lib/cv-pipeline/letter-docx";
+import { closeLetterForms, getLetterForms } from "../../app/api/lib/cv-pipeline/letter-forms";
+import { listClaimLines } from "../../app/api/lib/cv-pipeline/prompts";
 import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import type { Draft, Fact, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
 
@@ -277,6 +279,56 @@ describe("printedDraft", () => {
     assert.equal(printed.cv.roles[0].bullets, source.cv.roles[1].bullets);
     assert.equal(printed.cv.roles[0].projects?.[0].bullets, source.cv.roles[1].projects?.[0].bullets);
     assert.equal(printed.cv.sideProjects[0].bullets, source.cv.sideProjects[0].bullets);
+  });
+});
+
+describe("assembleDocuments: where each printed string comes from", () => {
+  /** Every string in a value, with the path to it. Section `kind` tags are not printed. */
+  function strings(value: unknown, path = ""): [string, string][] {
+    if (typeof value === "string") return [[path, value]];
+    if (Array.isArray(value)) return value.flatMap((entry, i) => strings(entry, `${path}[${i}]`));
+    if (value === null || typeof value !== "object") return [];
+    return Object.entries(value).flatMap(([key, entry]) => (key === "kind" ? [] : strings(entry, `${path}.${key}`)));
+  }
+
+  it("prints only lines the verifier judges, the letter's two closed forms, and fields copied from the pack or the role kind", () => {
+    const kind: RoleKind = { ...KIND, experienceHeading: "Relevant Experience", additionalExperienceHeading: "Additional Experience" };
+    const source = draft();
+    const { cv, letter } = assembleDocuments(source, PLAN, PACK, kind);
+    assert.ok(letter);
+
+    const judged = listClaimLines(printedDraft(source, PLAN, PACK, kind), PACK);
+    const judgedTexts = new Set(judged.map((entry) => entry.text));
+    // A skill group is judged as one line, `Category: item, item`, and printed in its parts.
+    const skillParts = new Set(
+      source.cv.skills.filter((group) => judgedTexts.has(`${group.category}: ${group.items.join(", ")}`)).flatMap((group) => [group.category, ...group.items])
+    );
+    // The greeting and the closing are judged by no model: they print only in the closed form.
+    const closed = closeLetterForms(source.letter!, { jobDescription: "", company: "Fernhollow" }, getLetterForms());
+    assert.deepEqual(closed.replaced, [], "the fixture letter is already in the closed form");
+    const closedForms = new Set([closed.letter.greeting, closed.letter.closing]);
+    // The copied fields, named one by one: an id, a source date or a fact's text is not among them.
+    const fields = copiedFields(PACK, PLAN, kind);
+    const copied = new Set([
+      fields.name, fields.contact.location, fields.contact.phone, fields.contact.email,
+      ...fields.contact.links.flatMap((link) => [link.label, link.url]),
+      ...fields.roles.flatMap((role) => [role.title, role.years]),
+      ...fields.sideProjects.flatMap((project) => [project.name, project.linkLabel, project.linkUrl]),
+      ...fields.education.map((entry) => entry.text),
+      ...fields.certifications.map((entry) => entry.text),
+      kind.experienceHeading,
+      kind.additionalExperienceHeading,
+    ]);
+    // The contact line is copied parts joined by a separator.
+    const copiedParts = (text: string): boolean => text.split(" | ").every((part) => copied.has(part));
+
+    const unaccounted = strings({ cv, letter })
+      .filter(([, text]) => text !== "")
+      .filter(([, text]) => !judgedTexts.has(text) && !skillParts.has(text) && !closedForms.has(text) && !copied.has(text) && !copiedParts(text))
+      .map(([path]) => path);
+    assert.deepEqual(unaccounted, [], "a printed field that no step judges and that is not copied");
+    // The test reads every kind of section, so none is skipped for being empty.
+    assert.deepEqual(cv.sections.map((section) => section.kind), ["experience", "experience", "projects", "skills", "education", "certifications"]);
   });
 });
 
