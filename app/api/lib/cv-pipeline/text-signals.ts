@@ -618,7 +618,8 @@ function scanWords(text: string, taken: NumberSignal[]): NumberSignal[] {
 
   for (let i = 0; i < words.length; i++) {
     const { text: word, start } = words[i];
-    if (taken.some((t) => start >= t.start && start < t.unitEnd)) continue;
+    // Already read: as digits, or as the unit of a number in words (the `second` of `one second` is no ordinal).
+    if ([...taken, ...found].some((t) => start >= t.start && start < t.unitEnd)) continue;
     // Part of a name such as `One2Many`.
     if (/[\p{N}_]/u.test(text[start - 1] ?? "") || /[\p{N}_]/u.test(text[words[i].end] ?? "")) continue;
     const next = words[i + 1]?.text ?? "";

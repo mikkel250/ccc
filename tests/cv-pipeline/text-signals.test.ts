@@ -210,6 +210,14 @@ describe("number extraction and matching", () => {
     }
   });
 
+  it("reads a unit once: the second in `one second` is not also an ordinal", () => {
+    for (const text of ["answers in one second", "answers in two seconds flat", "a delay of three seconds"]) {
+      assert.deepEqual(extractNumbers(text).map((n) => n.readings[0].unit === "ordinal"), [false], text);
+    }
+    assert.deepEqual(extractNumbers("one second hire").map((n) => [n.raw, n.readings[0].value]), [["one", 1]]);
+    assert.deepEqual(extractNumbers("the second hire in one second").map((n) => n.readings[0].unit === "ordinal"), [true, false]);
+  });
+
   it("separates word ordinals so the checker can ignore them", () => {
     const [first, digit] = extractNumbers("the second hire, 10th overall");
     assert.equal(first.wordOrdinal, true);
