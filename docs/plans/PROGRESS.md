@@ -121,6 +121,8 @@ Do not start the blind comparison during the shift: its judge must be a differen
 | `unit/u2-fact-checks` | `9a1637b..ce4dc54` | Seven tracing fixes | Yes |
 | `feature/cv-pipeline` | `35ec418..77d35cb` | Integration fixes, shared display fields, quality prompts | Yes |
 | `feature/cv-pipeline` | `1510476..1e9e6c2` | Linux CI caught a fast exit with empty stdin before pipe finish. Only a successfully spawned process with zero input bytes is exempt from the flush check. | Yes |
+| Frontend #38 | `3ba5c4a..7ec1292` | Test parsed Postgres service and active ordered workflow commands; use patched js-yaml | Separate repo, pushed |
+| Frontend #40 | `d263c92..9d35241` | Exercise configured registration gate in memory and quote recursive test glob | Separate repo, pushed |
 | Frontend `ci/security-scans` | `8df8132..4fa3c0b` | Scans, pinned CI, compatible lock updates, scoped overrides, historical fixture exceptions and self-test | Separate repo, draft #67 |
 
 ## First end-to-end run (2026-12-31)
@@ -236,7 +238,7 @@ Collected here as they come up; none of them blocks the build.
 | U2 `ac0cd41..9a1637b` | Astra review and adversarial | Combined 1 P0 (exact dotted-I client name), 5 P1 (monthly savings colon label, C++ vs C# role masks, semicolon followed by explicit ban, company Nine masks nine million, coordinated no outages or data loss), 1 P2 (fact ID range joined by dash) | All 7 reproduced and fixed in `ce4dc54`; none deferred to semantic verify |
 | PR #97 `e5a6f2c..e3bff84` | Astra recheck and whole-PR privacy pass | All seven fixes verified, no new issues | Merged at `db042c9` |
 | PR #97 security scans | `review-pr --full`: Astra adversarial, CodeRabbit (local pass and on GitHub), frontier lead | Adversarial: 4 P2, 1 P3. CodeRabbit: 1 major, 3 minor (two repeat a P2). Frontier lead: failed to return a review, not retried | 7 items fixed locally at `e3bff84`, not pushed; recheck not run yet; declined: 1 P3 (see side lane, step 1) |
-| Frontend #38 `f91b29ce` and #40 `6355d3b` (Claude Sonnet authorship recorded in PR bodies) | Astra, static review against frontend `8df8132` | #38: 2 P2, service and active-step matching can pass incorrect CI. #40: 1 P2, plugin ID alone cannot detect registration forced open. No current root-test discovery regression shown. | 0 fixed; both 18 commits behind main, pending thread resolution, fresh checks and required PR review. Neither merged. |
+| Frontend #38 `f91b29ce` and #40 `6355d3b` (Claude Sonnet authorship recorded in PR bodies) | Astra, static review against frontend `8df8132` | #38: 2 P2, service and active-step matching can pass incorrect CI. #40: 1 P2, plugin ID alone cannot detect registration forced open. No current root-test discovery regression shown. | All 3 fixed; also reproduced and fixed nested test discovery. Both branches updated with `8df8132`, pushed, all four CodeRabbit replies verified and threads resolved. Lint, typecheck, build and GitHub CI green on both. #38: 226 unit tests, 2 Postgres 16 integration tests, migration replay and drift check passed. #40: 227 tests passed. Opus review of new fixes pending before merge. |
 | PR #96 dependency upgrade | `review-pr --full`: Astra adversarial, CodeRabbit, frontier lead | Adversarial: 2 P3 (test strength). CodeRabbit: 1 question. Frontier: 3 findings, none P0 or P1 | all fixed in the branch; CI green on the final head; merged |
 
 ## API spend
