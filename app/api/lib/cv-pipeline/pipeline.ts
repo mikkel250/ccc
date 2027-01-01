@@ -21,6 +21,7 @@ import {
 } from "../../../../lib/env";
 import { parseNamespacedProvider } from "../../../../lib/providers";
 import { assembleDocuments, printedDraft } from "./assemble";
+import { closeLetterForms, getLetterForms, type LetterForms } from "./letter-forms";
 import { toPrintableText } from "./printable";
 import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
 import {
@@ -88,6 +89,8 @@ export interface PipelineConfig {
   /** Reviewer problem kinds that block `ready` when their words survive the revision. */
   blockingReviewKinds: ReviewProblemKind[];
   maxLetterPages: number;
+  /** The closed forms the letter's greeting and closing are held to. */
+  letterForms: LetterForms;
 }
 
 const STEP_DEFAULTS: Record<ModelStep, { maxTokens: number; temperature: number }> = {
@@ -185,6 +188,7 @@ export function getPipelineConfig(): PipelineConfig {
     craftExample: getEnvString("CV_PIPELINE_CRAFT_EXAMPLE", "")!.trim(),
     blockingReviewKinds: blockingReviewKinds(),
     maxLetterPages: getEnvBoundedInt("CV_LETTER_MAX_PAGES", 1, 1, MAX_LETTER_PAGES_LIMIT),
+    letterForms: getLetterForms(),
   };
 }
 
@@ -453,7 +457,21 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     (answer) => parseDraft(answer, wants)
   );
   if (!written.ok) return failure("write", written.reason, steps);
-  let draft = written.data;
+  /**
+   * Every draft a model returns passes through here before anything reads it:
+   * the letter's greeting and closing cite no fact and are not verified, so
+   * they are put in closed form.
+   */
+  const inClosedForm = (answered: Draft): Draft => {
+    if (!answered.letter) return answered;
+    const { letter, replaced } = closeLetterForms(answered.letter, input, config.letterForms);
+    for (const field of replaced) {
+      const note = `The letter's ${field} was not in an allowed form, so the default ${field} was used.`;
+      if (!notes.includes(note)) notes.push(note);
+    }
+    return { ...answered, letter };
+  };
+  let draft = inClosedForm(written.data);
 
   // 3. Check in code.
   const check = (candidate: Draft): Issue[] => deps.check(candidate, plan, roleKind, input);
@@ -505,16 +523,17 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       buildRevisePrompt({ jobDescription: input.jobDescription, research: input.research, plan, pack, roleKind, draft, issues: firstIssues, problems, ...wants, nonce }),
       (answer) => parseDraft(answer, wants)
     );
-    if (revised.ok) {
-      if (!canPrint(revised.data)) {
+    const revision = revised.ok ? inClosedForm(revised.data) : undefined;
+    if (revision) {
+      if (!canPrint(revision)) {
         stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision held text that cannot be printed, so it was not kept and the problems found were not fixed." });
-      } else if (errorCount(check(revised.data)) <= errorCount(firstIssues)) {
-        draft = revised.data;
+      } else if (errorCount(check(revision)) <= errorCount(firstIssues)) {
+        draft = revision;
         revisionKept = true;
       } else {
         notes.push("The revision was not kept: it failed more checks than the first draft.");
       }
-    } else if (revised.reason === "aborted") {
+    } else if (!revised.ok && revised.reason === "aborted") {
       return failure("revise", revised.reason, steps);
     } else {
       stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision step did not complete, so the problems found were not fixed." });
@@ -566,9 +585,10 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
           (answer) => parseDraft(answer, wants)
         );
         if (!trimmed.ok && trimmed.reason === "aborted") return failure("trim", trimmed.reason, steps);
-        if (trimmed.ok && trimmed.data.letter) {
+        const shortened = trimmed.ok ? inClosedForm(trimmed.data).letter : undefined;
+        if (shortened) {
           // Only the letter is taken: the CV already fits and has been checked.
-          const candidate: Draft = { ...draft, letter: trimmed.data.letter };
+          const candidate: Draft = { ...draft, letter: shortened };
           // A letter that could not be printed is not taken either: the overrun stays and is reported.
           if (canPrint(candidate) && errorCount(check(candidate)) <= errorCount(check(draft))) {
             const rebuilt = await deps.build(candidate, plan, roleKind);

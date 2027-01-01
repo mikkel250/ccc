@@ -173,6 +173,7 @@ const CONFIG: PipelineConfig = {
   craftExample: "birch",
   blockingReviewKinds: ["overclaim", "avoid_list", "mismatch"],
   maxLetterPages: 1,
+  letterForms: { closings: ["Sincerely,", "Regards,"], openings: ["Dear"], addressees: ["Hiring Team", "Team"], titles: [] },
 };
 
 function bulletTexts(draft: Draft): string[] {
@@ -785,6 +786,52 @@ describe("runCvPipeline: layout", () => {
       assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
       assert.equal(result.letterText, long.join("\n\n"));
     }
+  });
+});
+
+describe("runCvPipeline: the letter's greeting and closing", () => {
+  /** A written draft whose letter opens and closes with these words. */
+  const framed = (json: string, greeting: string, closing: string): string => {
+    const draft = JSON.parse(json);
+    Object.assign(draft.letter, { greeting, closing });
+    return JSON.stringify(draft);
+  };
+  const CLAIM = "I managed a department";
+
+  it("never checks, reviews or builds a greeting or closing that is not in a closed form: written, revised or shortened", async () => {
+    const long = ["one two three four WARNME", "five six seven eight"];
+    const seen: string[] = [];
+    const check = (draft: Draft): Issue[] => {
+      if (draft.letter) seen.push(draft.letter.greeting, draft.letter.closing);
+      return markerCheck(draft);
+    };
+    const { deps } = harness(
+      {
+        plan: [planJson()],
+        write: [framed(draftJson({ letter: long }), `Dear team, ${CLAIM},`, CLAIM)],
+        review: [reviewJson()],
+        revise: [framed(draftJson({ letter: long }), "Dear Fernhollow Freight team,", `Regards, ${CLAIM}`)],
+        trim: [framed(draftJson({ letter: ["one two three"] }), CLAIM, "regards")],
+      },
+      { letterWordsPerPage: 5, check }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.letterText, "one two three", "the shorter letter was taken");
+    assert.deepEqual([...new Set(seen)].sort(), ["Dear Fernhollow Freight team,", "Dear Hiring Team,", "Regards,", "Sincerely,"]);
+    assert.deepEqual(
+      result.reviewerNotes.filter((note) => note.includes("greeting") || note.includes("closing")),
+      [
+        "The letter's greeting was not in an allowed form, so the default greeting was used.",
+        "The letter's closing was not in an allowed form, so the default closing was used.",
+      ]
+    );
+    assert.ok(!JSON.stringify(result.reviewerNotes).includes(CLAIM));
+  });
+
+  it("says nothing when the writer's greeting and closing are in form", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(result.reviewerNotes, []);
   });
 });
 
