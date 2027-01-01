@@ -692,13 +692,17 @@ describe("POST /api/tailor-cv — request ids", () => {
       logs.push(args);
     };
     try {
-      await POST(buildPostRequest(VALID_BODY, XFF));
+      const response = await POST(buildPostRequest(VALID_BODY, XFF));
+      assert.equal(response.status, 500);
+      const requestId = response.headers.get("x-request-id");
+      assert.ok(requestId);
       const logged = logs.find(
         (args) =>
           typeof args[0] === "string" && args[0].includes("Tailor CV API error")
       );
       assert.ok(logged);
-      const meta = logged![1] as { stack?: string; message?: string };
+      const meta = logged[1] as { stack?: string; message?: string; requestId?: string };
+      assert.equal(meta.requestId, requestId);
       assert.equal(meta.message, "leak-stack");
       assert.equal(meta.stack, undefined);
     } finally {

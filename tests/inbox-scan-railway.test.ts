@@ -30,7 +30,7 @@ describe("Railway inbox-scan cron config", () => {
     };
     const toml = uncommentedToml(read("railway.inbox-scan.toml"));
     const start = toml.match(/startCommand\s*=\s*"npm run ([^"]+)"/);
-    assert.ok(start, "inbox cron startCommand must be npm run <script>");
+    assert.ok(start, "inbox cron startCommand must run an npm script");
     const scriptName = start[1]!;
     assert.equal(scriptName, "inbox:scan");
     assert.equal(typeof pkg.scripts?.[scriptName], "string");
