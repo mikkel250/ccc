@@ -543,6 +543,43 @@ function restoreEnv(key: string, value: string | undefined): void {
 }
 
 describe("createUpstashRestMock handle", () => {
+  it("supports the hosted rate limiter's EVALSHA fallback without a network call", async (t) => {
+    const restMock = createUpstashRestMock({ token: "tok" });
+    const commands: string[] = [];
+    t.mock.method(Date, "now", () => 1_800_000_000_000);
+    t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+      const target = new URL(url);
+      assert.equal(target.hostname, "mock.upstash.io");
+      assert.equal(typeof init?.body, "string");
+      const command: unknown = JSON.parse(String(init?.body));
+      assert.ok(Array.isArray(command));
+      for (const entry of Array.isArray(command[0]) ? command : [command]) {
+        assert.ok(Array.isArray(entry));
+        const name = String(entry[0]).toLowerCase();
+        commands.push(name);
+        if (name === "eval") assert.match(String(entry[1]), /^#!lua flags=allow-key-locking/);
+      }
+      const headers = Object.fromEntries(new Headers(init?.headers));
+      const result = await callHandle(restMock.handle, {
+        authorization: headers.authorization,
+        url: target.pathname,
+        headers,
+        body: command,
+      });
+      return Response.json(result.body, { status: result.status });
+    });
+
+    const ratelimit = new Ratelimit({
+      redis: new Redis({ url: "https://mock.upstash.io", token: "tok" }),
+      limiter: Ratelimit.slidingWindow(1, "60 s"),
+      ephemeralCache: false,
+      analytics: false,
+    });
+    assert.equal((await ratelimit.limit("user")).success, true);
+    assert.deepEqual(commands.slice(0, 2), ["evalsha", "eval"]);
+    assert.equal((await ratelimit.limit("user")).success, false);
+  });
+
   it("returns raw Redis strings unless Upstash-Encoding is base64", async () => {
     const mock = createUpstashRestMock({ token: "tok" });
     mock.runCommand(["SET", "inbox:processed:m1", "1"]);

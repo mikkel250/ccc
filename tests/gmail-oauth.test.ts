@@ -28,6 +28,22 @@ const KEYS = [
 
 const saved: Record<string, string | undefined> = {};
 
+describe("__clearGmailAccessTokenCacheForTest", () => {
+  it("throws outside the test environment", () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      assert.throws(
+        () => __clearGmailAccessTokenCacheForTest(),
+        /only available in the test environment/i
+      );
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+});
+
 describe("gmail-oauth", () => {
   beforeEach(() => {
     for (const key of KEYS) {
