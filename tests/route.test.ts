@@ -1,5 +1,6 @@
 import { describe, it, mock, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
@@ -705,6 +706,7 @@ describe("POST /api/tailor-cv — request ids", () => {
       assert.equal(meta.requestId, requestId);
       assert.equal(meta.message, "leak-stack");
       assert.equal(meta.stack, undefined);
+      assert.ok(!inspect(logs, { depth: null }).includes("secret.ts:99:1"), "stack text must not reach any log field");
     } finally {
       console.error = originalError;
       if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
