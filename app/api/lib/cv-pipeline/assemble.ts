@@ -8,7 +8,7 @@
  * Tolerant by design: an id the pack does not have is left out, not thrown.
  * The code check reports it, and the draft is still returned for review.
  */
-import { isPrintableLink } from "./printable";
+import { foldWhiteSpace, isPrintableLink } from "./printable";
 import type { PrintableCv, PrintableLetter, PrintableRole, PrintableSection } from "./printable";
 import type { CvSectionId, Draft, DraftLine, DraftRole, DraftSideProject, Pack, PackRole, Plan, RoleKind } from "./types";
 
@@ -41,11 +41,6 @@ export interface AssembledDocuments {
 
 const CONTACT_SEPARATOR = " | ";
 const SKILL_SEPARATOR = ", ";
-
-/** One line of text: runs of whitespace (line breaks included) become a single space. */
-function tidy(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
 
 const HAS_HTTP_SCHEME = /^https?:\/\//i;
 /** A host with a dot, then an optional path; nothing a URL may not hold. */
@@ -120,18 +115,18 @@ export function copiedFields(pack: Pack, plan: Plan, kind: RoleKind): CopiedFiel
 }
 
 function texts(lines: DraftLine[] | undefined): string[] {
-  return (lines ?? []).map((line) => tidy(line.text)).filter((text) => text !== "");
+  return (lines ?? []).map((line) => foldWhiteSpace(line.text)).filter((text) => text !== "");
 }
 
 function printableRole(role: PackRole, draft: DraftRole): PrintableRole {
-  const blurb = draft.blurb ? tidy(draft.blurb.text) : "";
+  const blurb = draft.blurb ? foldWhiteSpace(draft.blurb.text) : "";
   return {
     title: role.title,
     years: role.years,
     ...(blurb ? { blurb } : {}),
     projects: (draft.projects ?? []).map((project) => {
-      const tech = project.tech ? tidy(project.tech.text) : "";
-      return { heading: tidy(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
+      const tech = project.tech ? foldWhiteSpace(project.tech.text) : "";
+      return { heading: foldWhiteSpace(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
     }),
     bullets: texts(draft.bullets),
   };
@@ -205,7 +200,7 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   const { name, contact } = fields;
   const { links } = contact;
   const contactLine = [contact.location, contact.phone, contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
-  const summary = omitted.has("summary") ? "" : tidy(draft.cv.summary.text);
+  const summary = omitted.has("summary") ? "" : foldWhiteSpace(draft.cv.summary.text);
 
   const selection = selectPrinted(draft, plan, fields, roleKind);
   const printedRoles = (additional: boolean): PrintableRole[] =>
@@ -220,7 +215,7 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
     bullets: texts(drafted.bullets),
   }));
   const groups = draft.cv.skills
-    .map((group) => ({ category: tidy(group.category), items: group.items.map(tidy).filter((item) => item !== "") }))
+    .map((group) => ({ category: foldWhiteSpace(group.category), items: group.items.map(foldWhiteSpace).filter((item) => item !== "") }))
     .filter((group) => group.items.length > 0);
   const education = fields.education.filter((entry) => draft.cv.educationIds.includes(entry.id)).map((entry) => entry.text);
   const certifications = fields.certifications.filter((entry) => draft.cv.certificationIds.includes(entry.id)).map((entry) => entry.text);
@@ -245,7 +240,7 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
     }
   }
 
-  const headline = tidy(draft.cv.headline);
+  const headline = foldWhiteSpace(draft.cv.headline);
   const cv: PrintableCv = { name, headline, contactLine, links, summary, sections };
 
   const shows = (id: string): boolean => printed.has(id);
@@ -270,8 +265,8 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   };
 
   if (!draft.letter) return { cv, curatedJson };
-  const greeting = tidy(draft.letter.greeting);
-  const closing = tidy(draft.letter.closing);
+  const greeting = foldWhiteSpace(draft.letter.greeting);
+  const closing = foldWhiteSpace(draft.letter.closing);
   const paragraphs = texts(draft.letter.paragraphs);
   const letter: PrintableLetter = { name, contactLine, links, greeting, paragraphs, closing, signature: name };
   return { cv, letter, letterText: [greeting, ...paragraphs, `${closing}\n${name}`].join("\n\n"), curatedJson };

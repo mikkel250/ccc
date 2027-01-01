@@ -67,6 +67,16 @@ export interface PrintableLetter {
   signature: string;
 }
 
+/**
+ * Text as it prints on one line: every run of white space (line breaks
+ * included) is one space, and there is none at either end. The answer parsers
+ * and the assembler both use this, so the text a check or a model judges is
+ * the text on the page.
+ */
+export function foldWhiteSpace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 /** Hyperlink targets: checked as URLs, not as text. */
 const LINK_FIELDS = new Set(["url", "linkUrl"]);
 

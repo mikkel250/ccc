@@ -16,7 +16,7 @@
  */
 import { getEnvBoundedInt } from "../../../../lib/env";
 import type { SkillEvidence } from "./check";
-import { parseRepair, parseVerify, type ParseResult } from "./parse";
+import { parseRepair, parseVerify, wordChars, type ParseResult } from "./parse";
 import type { BuiltDocuments, LayoutResult } from "./pipeline";
 import {
   buildRepairPrompt,
@@ -226,10 +226,22 @@ function checksWorse(before: Map<string, Map<string, number>>, after: Map<string
 }
 
 /**
+ * True when a replacement says what its line already says: the same words
+ * (letters and digits, as a reviewer's quote is followed) on the same facts.
+ * A comma, a capital or a space is no repair, and taking one would ask the
+ * verifier for a second opinion on a claim it has already judged.
+ */
+function sameClaim(line: { text: string; factIds: string[] }, replacement: LineReplacement): boolean {
+  const cited = (factIds: string[]): string => [...factIds].sort().join("\n");
+  return wordChars(line.text) === wordChars(replacement.text) && cited(line.factIds) === cited(replacement.factIds);
+}
+
+/**
  * The draft with each replacement taken or refused on its own, in the order
- * given, and the labels of those taken. One is taken only when its line still
- * prints, the draft stays acceptable, its line has no more check errors than
- * before and no other place gains one. A bullet keeps its priority.
+ * given, and the labels of those taken. One is taken only when it changes a
+ * word or a citation of its line (`sameClaim`), its line still prints, the
+ * draft stays acceptable, its line has no more check errors than before and
+ * no other place gains one. A bullet keeps its priority.
  */
 export function applyReplacements(draft: Draft, replacements: LineReplacement[], rules: ReplacementRules): { draft: Draft; replaced: string[] } {
   let current = draft;
@@ -239,8 +251,7 @@ export function applyReplacements(draft: Draft, replacements: LineReplacement[],
     const candidate = structuredClone(current);
     const target = rules.replaceable(candidate).find((entry) => entry.where === replacement.where);
     if (!target) continue;
-    const same = target.line.text === replacement.text && target.line.factIds.join("\n") === replacement.factIds.join("\n");
-    if (same) continue;
+    if (sameClaim(target.line, replacement)) continue;
     target.line.text = replacement.text;
     target.line.factIds = [...replacement.factIds];
     if (!rules.acceptable(candidate)) continue;

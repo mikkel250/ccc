@@ -368,6 +368,46 @@ describe("parseDraft", () => {
     assert.equal(result.data.reply, undefined);
   });
 
+  it("reads every text that prints on one line as the page will hold it: each run of white space one space", () => {
+    const spaced = (text: string) => ({ text, factIds: ["e0.b0"] });
+    const result = parseDraft(
+      draftJson(
+        { letter: { greeting: "Dear  team,", paragraphs: [spaced("It took\n40\u00a0minutes.")], closing: "Yours\tsincerely," } },
+        {
+          headline: "Product\n Engineer",
+          summary: spaced("I build\t\ttools."),
+          roles: [
+            {
+              roleId: "e0",
+              blurb: spaced("A small  team."),
+              bullets: [spaced("Led  the migration")],
+              projects: [{ subroleId: "e0.s0", heading: spaced("The \n map"), tech: spaced("Go,  SQL"), bullets: [spaced("Built   it")] }],
+            },
+          ],
+          sideProjects: [{ projectId: "p0", bullets: [spaced("Wrote  a parser")] }],
+          skills: [{ category: "Query  languages", items: ["Structured  Query Language", "Structured Query  Language"] }],
+        }
+      ),
+      want
+    );
+    assert.ok(result.ok, result.ok ? "" : result.error);
+    const { cv, letter } = result.data;
+    const [role] = cv.roles;
+    assert.deepEqual(
+      [cv.headline, cv.summary.text, role.blurb?.text, role.bullets?.[0].text, role.projects?.[0].heading.text, role.projects?.[0].tech?.text, role.projects?.[0].bullets[0].text],
+      ["Product Engineer", "I build tools.", "A small team.", "Led the migration", "The map", "Go, SQL", "Built it"]
+    );
+    assert.equal(cv.sideProjects[0].bullets[0].text, "Wrote a parser");
+    assert.deepEqual(cv.skills, [{ category: "Query languages", items: ["Structured Query Language"] }], "two spellings of one printed item are one item");
+    assert.deepEqual(letter, { greeting: "Dear team,", paragraphs: [spaced("It took 40 minutes.")], closing: "Yours sincerely," });
+  });
+
+  it("keeps the line breaks of the reply, which is returned as written", () => {
+    const result = parseDraft(draftJson({ reply: { text: " Hello Sam,\n\nThe CV is  attached.\n", factIds: ["e0.b0"] } }), { wantLetter: true, wantReply: true });
+    assert.ok(result.ok, result.ok ? "" : result.error);
+    assert.equal(result.data.reply?.text, "Hello Sam,\n\nThe CV is  attached.");
+  });
+
   it("treats missing optional lists as empty", () => {
     const result = parseDraft(draftJson({}, { sideProjects: undefined, certificationIds: undefined, roles: [{ roleId: "e1" }] }), want);
     assert.ok(result.ok, result.ok ? "" : result.error);
@@ -703,6 +743,23 @@ describe("parseRepair", () => {
   it("returns each replacement with its label, trimmed text and the facts it cites", () => {
     const result = parseRepair(answer([{ where: "cv.e0.b1", text: " Cut export time from about 40 minutes to 6 ", factIds: ["e0.b0", "e0.b0", " e0.b1 "] }]), LABELS);
     assert.deepEqual(result, { ok: true, data: [{ where: "cv.e0.b1", text: "Cut export time from about 40 minutes to 6", factIds: ["e0.b0", "e0.b1"] }] });
+  });
+
+  it("reads a replacement as the page will hold it, each run of white space one space, and keeps the reply's line breaks", () => {
+    const result = parseRepair(
+      answer([
+        { where: "cv.e0.b1", text: "Led  the\nmigration", factIds: ["e0.b0"] },
+        { where: "reply", text: "Hello Sam,\n\nThe CV is attached.", factIds: [] },
+      ]),
+      [...LABELS, "reply"]
+    );
+    assert.deepEqual(result, {
+      ok: true,
+      data: [
+        { where: "cv.e0.b1", text: "Led the migration", factIds: ["e0.b0"] },
+        { where: "reply", text: "Hello Sam,\n\nThe CV is attached.", factIds: [] },
+      ],
+    });
   });
 
   it("accepts an answer that replaces some of the lines, or none", () => {

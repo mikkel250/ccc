@@ -1339,6 +1339,40 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     assert.deepEqual(bulletsOf(result), ["E0-A still OVERSTATED", "E0-B", "E1-A"]);
   });
 
+  it("gives a rejected claim no second opinion when the repair hands back the same words: spaced, capitalised or punctuated otherwise", async () => {
+    for (const handedBack of ["Led  the migration", "Led the\nmigration", "led the Migration.", "Led the, migration"]) {
+      const { deps, requests, script } = harness(
+        {
+          plan: [planJson()],
+          write: [draftJson({ e0: [["Led the migration", 5], ["E0-B", 3]] })],
+          review: [reviewJson()],
+          repair: [repairJson([{ where: "cv.e0.b0", text: handedBack }])],
+        },
+        REPAIR_ON
+      );
+      // The first verify rejects the claim. A second one, asked about any other string, would pass it.
+      const runStep = deps.runStep;
+      let verifies = 0;
+      deps.runStep = async (request) => {
+        if (request.step === "verify") script.verify = [verifyJson(request.prompt, (verifies += 1) === 1 ? { "cv.e0.b0": "REASON-MARKER" } : {})];
+        return runStep(request);
+      };
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"], `${JSON.stringify(handedBack)}: nothing changed, so nothing is verified again`);
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+      assert.deepEqual(bulletsOf(result), ["Led the migration", "E0-B", "E1-A"]);
+      assert.ok(!result.reviewerNotes.some((note) => /repaired/i.test(note)));
+    }
+  });
+
+  it("judges and prints one string: a draft line the writer spaced oddly is verified as the page holds it", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson({ e0: [["Led  the\tmigration", 5], ["E0-B", 3]] })], review: [reviewJson()] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.ok(requests.at(-1)!.prompt.user.includes("cv.e0.b0: Led the migration  (evidence: e0.b0)"));
+    assert.deepEqual((result.curatedJson as { bullets: string[] }).bullets, ["Led the migration", "E0-B", "E1-A"]);
+  });
+
   it("refuses a replacement that fails a check the old line passed, and then verifies nothing again", async () => {
     const { deps, requests } = harness(
       {

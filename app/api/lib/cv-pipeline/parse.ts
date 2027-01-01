@@ -8,6 +8,7 @@
  */
 import { getEnvBoundedInt } from "../../../../lib/env";
 import { extractStructuredJson } from "../eval-parse";
+import { foldWhiteSpace } from "./printable";
 import { normaliseText } from "./text-signals";
 import { REVIEW_PROBLEM_KINDS } from "./types";
 import type {
@@ -58,6 +59,15 @@ function optionalList(value: unknown, where: string): unknown[] {
 
 function text(value: unknown, where: string): string {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : fail(where, "non-empty text");
+}
+
+/**
+ * Text that prints on one line, read as the page will hold it. A model's
+ * answer is folded here and nowhere later, so a verdict on a line, a
+ * comparison of two lines and the printed line are all of the same string.
+ */
+function oneLine(value: unknown, where: string): string {
+  return foldWhiteSpace(text(value, where));
 }
 
 function looseText(value: unknown): string {
@@ -392,7 +402,8 @@ function count(budget: DraftBudget, lines: number, citations: number): void {
   if (budget.citations > maxDraftCitations) throw new ShapeError(`The lines of the draft must cite at most ${maxDraftCitations} facts in all`);
 }
 
-function line(value: unknown, where: string, budget: DraftBudget): DraftLine {
+/** `keepsBreaks`: the line is returned as written, line breaks included (the reply), so only its ends are trimmed. */
+function line(value: unknown, where: string, budget: DraftBudget, keepsBreaks = false): DraftLine {
   const fields = object(value, where);
   const factIds = ids(fields.get("factIds"), where);
   const maxCitations = budget.limits.maxCitationsPerLine;
@@ -404,7 +415,7 @@ function line(value: unknown, where: string, budget: DraftBudget): DraftLine {
       ? Math.min(MAX_PRIORITY, Math.max(MIN_PRIORITY, Math.round(raw)))
       : undefined;
   return {
-    text: text(fields.get("text"), where),
+    text: keepsBreaks ? text(fields.get("text"), where) : oneLine(fields.get("text"), where),
     factIds,
     ...(priority === undefined ? {} : { priority }),
   };
@@ -461,14 +472,14 @@ function readCv(value: unknown, budget: DraftBudget): DraftCv {
   const skills: DraftSkillGroup[] = optionalList(fields.get("skills"), "cv.skills")
     .map((entry, i) => {
       const group = object(entry, `cv.skills[${i}]`);
-      const items = strings(group.get("items"), `cv.skills[${i}]`);
+      const items = [...new Set(strings(group.get("items"), `cv.skills[${i}]`).map(foldWhiteSpace))];
       count(budget, items.length, 0);
-      return { category: text(group.get("category"), `cv.skills[${i}]`), items };
+      return { category: oneLine(group.get("category"), `cv.skills[${i}]`), items };
     })
     .filter((group) => group.items.length > 0);
 
   return {
-    headline: text(fields.get("headline"), "cv.headline"),
+    headline: oneLine(fields.get("headline"), "cv.headline"),
     summary: line(fields.get("summary"), "cv.summary", budget),
     roles,
     sideProjects,
@@ -483,11 +494,14 @@ function readLetter(value: unknown, budget: DraftBudget): DraftLetter {
   const paragraphs = lines(fields.get("paragraphs"), "letter.paragraphs", budget);
   if (paragraphs.length === 0) fail("letter.paragraphs", "a list with at least one paragraph");
   return {
-    greeting: text(fields.get("greeting"), "letter.greeting"),
+    greeting: oneLine(fields.get("greeting"), "letter.greeting"),
     paragraphs,
-    closing: text(fields.get("closing"), "letter.closing"),
+    closing: oneLine(fields.get("closing"), "letter.closing"),
   };
 }
+
+/** The label of the reply, the one line that is returned with its line breaks. */
+const REPLY_WHERE = "reply";
 
 export interface DraftWants {
   wantLetter: boolean;
@@ -507,7 +521,7 @@ export function parseDraft(answer: string, wants: DraftWants, limits: ParseLimit
     }
     if (wants.wantReply) {
       if (fields.get("reply") === undefined || fields.get("reply") === null) fail("reply", "present");
-      draft.reply = line(fields.get("reply"), "reply", budget);
+      draft.reply = line(fields.get("reply"), REPLY_WHERE, budget, true);
     }
     return draft;
   });
@@ -530,7 +544,7 @@ const MIN_QUOTE_CHARS = 3;
  * texts with the same result differ only in punctuation, spacing, letter case
  * or letter form: the words are the same.
  */
-function wordChars(text: string): string {
+export function wordChars(text: string): string {
   return normaliseText(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
@@ -703,7 +717,8 @@ export function parseVerify(answer: string, labels: readonly string[], limits: P
  * answer that names another label, or one label twice, is refused, so the
  * step can rewrite nothing it was not shown and which text is used never
  * depends on order. Each replacement is read as a draft line is, under the
- * same limits. The answer must be one JSON value with no member named twice.
+ * same limits and with its white space folded the same way. The answer must
+ * be one JSON value with no member named twice.
  */
 export function parseRepair(answer: string, labels: readonly string[], limits: ParseLimits = getParseLimits()): ParseResult<LineReplacement[]> {
   return run(answer, limits, (value) => {
@@ -716,7 +731,7 @@ export function parseRepair(answer: string, labels: readonly string[], limits: P
       if (!asked.has(where)) fail(`${at}.where`, "the label of a line that was listed");
       if (seen.has(where)) fail(`${at}.where`, "a label given only once");
       seen.add(where);
-      const { text: replaced, factIds } = line(entry, at, budget);
+      const { text: replaced, factIds } = line(entry, at, budget, where === REPLY_WHERE);
       return { where, text: replaced, factIds };
     });
   }, true);

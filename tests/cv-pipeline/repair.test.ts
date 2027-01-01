@@ -315,6 +315,19 @@ describe("applyReplacements", () => {
     assert.deepEqual(replaced, []);
   });
 
+  it("refuses a replacement with the same words and the same citations: a comma, a capital or a space is no repair", () => {
+    for (const text of ["Ran the on-call handover.", "ran the On-Call handover", "Ran the on call, handover", "Ran the on\u2011call handover"]) {
+      const { draft: after, replaced } = applyReplacements(start(), [{ where: "cv.e0.b1", text, factIds: ["e0.b1"] }], rules());
+      assert.deepEqual(replaced, [], text);
+      assert.deepEqual(e0(after), e0(start()), text);
+    }
+    const reordered = start();
+    reordered.cv.roles[0].bullets![1].factIds = ["e0.b1", "e0.b0"];
+    assert.deepEqual(applyReplacements(reordered, [{ where: "cv.e0.b1", text: "Ran the on-call handover.", factIds: ["e0.b0", "e0.b1"] }], rules()).replaced, [], "the same facts in another order");
+    assert.deepEqual(applyReplacements(start(), [{ where: "cv.e0.b1", text: "Ran the on-call handover.", factIds: ["e0.b0", "e0.b1"] }], rules()).replaced, ["cv.e0.b1"], "the same words on other facts is a repair");
+    assert.deepEqual(applyReplacements(start(), [{ where: "cv.e0.b1", text: "Ran an on-call handover", factIds: ["e0.b1"] }], rules()).replaced, ["cv.e0.b1"], "another word is a repair");
+  });
+
   it("refuses a replacement for a line that does not print, and does not count one that changes nothing", () => {
     const printedOnly = (candidate: Draft) => listReplaceableLines(candidate, PACK).filter((entry) => !entry.where.startsWith("cv.e1."));
     const hidden = applyReplacements(start(), [{ where: "cv.e1.b0", text: "New words", factIds: ["e1.b0"] }], rules({ replaceable: printedOnly }));
