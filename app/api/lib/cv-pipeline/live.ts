@@ -3,9 +3,10 @@
  * model providers behind `chat()`, the code check, the Word builders and the
  * PDF renderer.
  *
- * Privacy: nothing here logs. Every call sets `redactFailureText`, so for a
- * failed call `chat()` logs and traces only the provider, model, HTTP status
- * and error class, never the provider's message, which can echo the prompt.
+ * Privacy: nothing here logs. Every call sets `redactFailureText`, so what
+ * `chat()` logs or hands a tracer is one of this code's own settings, a whole
+ * number or a word from a fixed list: never the provider's message, which can
+ * echo the prompt, nor a name or id the provider wrote.
  */
 import { randomBytes } from "node:crypto";
 import { getEnvBoundedInt } from "../../../../lib/env";

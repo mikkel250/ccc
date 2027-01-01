@@ -182,6 +182,24 @@ describe("flushLangfuseTraces", () => {
       restore();
     }
   });
+
+  it("warns with a fixed class name only when told the call carried private text", async () => {
+    process.env[key] = "5000";
+    for (const [name, shown] of [["InventedPrivateClient7731", "other"], ["Error MARKER-7731", "other"], ["TypeError", "TypeError"]]) {
+      setLangfuseSpanProcessorForTests(
+        stubProcessor(async () => {
+          throw Object.assign(new Error("export refused: MARKER-7731"), { name });
+        })
+      );
+      const { warnings, restore } = captureWarnings();
+      try {
+        await flushLangfuseTraces(true);
+        assert.deepEqual(warnings, [["Langfuse flush failed or timed out:", shown]]);
+      } finally {
+        restore();
+      }
+    }
+  });
 });
 
 function restoreEnv(): void {

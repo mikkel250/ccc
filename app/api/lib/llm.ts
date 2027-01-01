@@ -15,6 +15,7 @@ import { getDeepSeekBaseUrl, getEnvBoolean, getEnvNumber, getLLMConfig, getDefau
 import type { ReasoningEffort } from '../../../lib/env';
 import { parseNamespacedProvider, KNOWN_PROVIDERS, type Provider } from '../../../lib/providers';
 import { callCli } from './cli-provider';
+import { knownErrorClass } from './errors';
 import anthropicModels from '../../../config/anthropic-models.json';
 
 // Re-exported for backward compatibility — llm.ts was the historical home of
@@ -88,10 +89,14 @@ export interface ChatOptions {
    */
   signal?: AbortSignal;
   /**
-   * When true, a failed call is logged and traced with fixed fields only:
-   * provider, model, HTTP status and error class. A provider's error text can
-   * echo the prompt back, so callers that send private text set this. The
-   * thrown error is not changed. Default: the provider's message is logged.
+   * For callers that send private text. When true, everything `chat()` logs
+   * or hands to a tracer for this call is the caller's own setting, a whole
+   * number, or a word from a fixed list: a failure shows the provider, the
+   * model, the HTTP status and a known error class; a trace holds token
+   * counts and no prompt, answer or provider-written text. A provider's error
+   * text can echo the prompt back, and its ids and names are its own text.
+   * The thrown error and the returned answer are not changed.
+   * Default: the provider's message is logged.
    */
   redactFailureText?: boolean;
   /** Test-only: inject OpenAI client */
@@ -585,7 +590,7 @@ async function resolveLatestModelId(
       throw error;
     }
     const message = redactFailureText
-      ? safeErrorClass(error)
+      ? knownErrorClass(error)
       : error instanceof Error ? error.message : String(error);
     console.warn(
       `Anthropic models.list() failed for family "${family}"; using ${cached ? 'stale cache' : 'pinned fallback'}. Reason: ${message}`,
@@ -678,14 +683,39 @@ export async function callAnthropic(
   };
 }
 
+/** Google's words for how a candidate ended (`FinishReason`) and why a prompt was blocked (`BlockedReason`). */
+const GOOGLE_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'FINISH_REASON_UNSPECIFIED', 'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION', 'LANGUAGE', 'OTHER', 'BLOCKLIST',
+  'PROHIBITED_CONTENT', 'SPII', 'MALFORMED_FUNCTION_CALL', 'IMAGE_SAFETY', 'UNEXPECTED_TOOL_CALL',
+]);
+const GOOGLE_BLOCK_REASONS: ReadonlySet<string> = new Set([
+  'BLOCKED_REASON_UNSPECIFIED', 'SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_SAFETY', 'MODEL_ARMOR',
+]);
+
+/** `value` when it is one of `known`, `null` when the provider gave none, else the fixed word `other`. */
+function knownWord(value: unknown, known: ReadonlySet<string>): string {
+  if (value === undefined || value === null) return 'null';
+  return typeof value === 'string' && known.has(value) ? value : 'other';
+}
+
+/** A count as the provider reported it, or 0 when it is not a whole number. */
+function wholeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) ? value : 0;
+}
+
 /**
  * PII-safe diagnostic when Google generateContent returns no .text.
  * Never includes response body or candidate content — only structural metadata.
+ *
+ * With `redact`, every field is a whole number or one of Google's known words
+ * (anything else reads `other`), and the response id and model version, which
+ * are text the provider writes, are left out.
  */
-export function describeGoogleEmptyContentResponse(response: unknown): string {
+export function describeGoogleEmptyContentResponse(response: unknown, redact = false): string {
   if (response === null || typeof response !== 'object') {
     return `responseType=${response === null ? 'null' : typeof response}`;
   }
+  if (redact) return describeGoogleEmptyContentRedacted(response);
 
   const r = response as {
     candidates?: Array<{
@@ -724,6 +754,31 @@ export function describeGoogleEmptyContentResponse(response: unknown): string {
   ].join(' ');
 }
 
+/** Candidates whose ending is listed one by one in the redacted line; the count says how many there were. */
+const GOOGLE_REDACTED_CANDIDATES_LISTED = 8;
+
+function describeGoogleEmptyContentRedacted(response: object): string {
+  const field = (from: unknown, name: string): unknown =>
+    from !== null && typeof from === 'object' ? Reflect.get(from, name) : undefined;
+  const rawCandidates: unknown = field(response, 'candidates');
+  const candidates: unknown[] = Array.isArray(rawCandidates) ? rawCandidates : [];
+  const finishReasons = candidates
+    .slice(0, GOOGLE_REDACTED_CANDIDATES_LISTED)
+    .map((candidate) => knownWord(field(candidate, 'finishReason'), GOOGLE_FINISH_REASONS))
+    .join(',');
+  const usage: unknown = field(response, 'usageMetadata');
+  const usagePart =
+    usage !== null && typeof usage === 'object'
+      ? `promptTokens=${wholeNumber(field(usage, 'promptTokenCount'))},candidatesTokens=${wholeNumber(field(usage, 'candidatesTokenCount'))},totalTokens=${wholeNumber(field(usage, 'totalTokenCount'))}`
+      : 'usage=null';
+  return [
+    `candidateCount=${candidates.length}`,
+    `finishReasons=[${finishReasons}]`,
+    `blockReason=${knownWord(field(field(response, 'promptFeedback'), 'blockReason'), GOOGLE_BLOCK_REASONS)}`,
+    usagePart,
+  ].join(' ');
+}
+
 async function callGoogle(
   messages: Omit<ChatMessage, 'role'>[] | ChatMessage[],
   systemPrompt: string,
@@ -757,7 +812,7 @@ async function callGoogle(
 
   const content = response.text;
   if (!content) {
-    console.log('Google empty content response:', describeGoogleEmptyContentResponse(response));
+    console.log('Google empty content response:', describeGoogleEmptyContentResponse(response, options.redactFailureText === true));
     throw new Error('No text content in response from Google');
   }
 
@@ -861,6 +916,41 @@ export function isLlmServiceError(message: string): boolean {
   );
 }
 
+/**
+ * What the tracers are given for a call made with `redactFailureText`: the
+ * caller's own settings and whole-number token counts. No prompt, no answer,
+ * and nothing else the provider wrote (its model name, its finish word).
+ */
+function buildRedactedTracePayload(params: {
+  provider: Provider;
+  model: string;
+  response: ChatResponse;
+  startTime: number;
+  options: ChatOptions;
+}): TracePayload {
+  const { promptTokens, completionTokens, totalTokens, cachedPromptTokens } = params.response.usage;
+  return {
+    provider: params.provider,
+    model: params.model,
+    messages: [],
+    systemPrompt: '',
+    response: {
+      content: '',
+      usage: {
+        promptTokens: wholeNumber(promptTokens),
+        completionTokens: wholeNumber(completionTokens),
+        totalTokens: wholeNumber(totalTokens),
+        ...(cachedPromptTokens === undefined ? {} : { cachedPromptTokens: wholeNumber(cachedPromptTokens) }),
+      },
+      model: params.model,
+      finishReason: null,
+    },
+    startTime: params.startTime,
+    options: toTraceOptions(params.options),
+    langfusePrompt: params.options.langfusePrompt ?? null,
+  };
+}
+
 function buildLlmTracePayload(params: {
   provider: Provider;
   model: string;
@@ -870,6 +960,7 @@ function buildLlmTracePayload(params: {
   startTime: number;
   options: ChatOptions;
 }): TracePayload {
+  if (params.options.redactFailureText === true) return buildRedactedTracePayload(params);
   return {
     provider: params.provider,
     model: params.model,
@@ -882,22 +973,18 @@ function buildLlmTracePayload(params: {
   };
 }
 
-/** The error's class name when it is a plain identifier, so nothing a provider wrote can ride along. */
-function safeErrorClass(error: unknown): string {
-  if (!(error instanceof Error)) return typeof error;
-  return /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name) ? error.name : 'Error';
-}
-
 /**
  * What `chat()` logs and traces for a failed call. By default the error's own
- * message. With `redact`, fixed fields only (model, HTTP status, error class):
- * a provider's message can quote the prompt it was sent.
+ * message. With `redact`, fixed fields only: the caller's model string, the
+ * HTTP status when it is a whole number, and an error class from the fixed
+ * list in `knownErrorClass`. A provider's message can quote the prompt it was
+ * sent, and an error's name is text its thrower chose.
  */
 export function describeChatFailure(error: unknown, model: string, redact: boolean): string {
   if (!redact) return error instanceof Error ? error.message : String(error);
   const rawStatus: unknown = error !== null && typeof error === 'object' ? Reflect.get(error, 'status') : undefined;
   const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) ? String(rawStatus) : 'none';
-  return `model=${model} status=${status} error=${safeErrorClass(error)}`;
+  return `model=${model} status=${status} error=${knownErrorClass(error)}`;
 }
 
 /**

@@ -4,6 +4,7 @@
  */
 
 import { getEnvNumber } from "../../../lib/env";
+import { knownErrorClass } from "./errors";
 
 type FlushableSpanProcessor = {
   forceFlush: () => Promise<void>;
@@ -14,7 +15,11 @@ let otelStarting: Promise<void> | null = null;
 let spanProcessor: FlushableSpanProcessor | null = null;
 let otelInitAttempts = 0;
 
-export async function ensureLangfuseOtel(): Promise<void> {
+/**
+ * `redactFailureText`: set for a call that carries private text. A failure is
+ * then logged as a class name from the fixed list, not as the error itself.
+ */
+export async function ensureLangfuseOtel(redactFailureText = false): Promise<void> {
   if (otelStarted) return;
 
   if (process.env.LANGFUSE_TRACING !== "true") return;
@@ -54,7 +59,7 @@ export async function ensureLangfuseOtel(): Promise<void> {
       otelStarted = true;
       console.log("Langfuse OTEL started (lazy, immediate export)");
     } catch (error) {
-      console.warn("Langfuse OTEL failed to start:", error);
+      console.warn("Langfuse OTEL failed to start:", redactFailureText ? knownErrorClass(error) : error);
     } finally {
       otelStarting = null;
     }
@@ -126,8 +131,11 @@ export function getLangfuseOtelInitAttemptsForTests(): number {
   return otelInitAttempts;
 }
 
-/** Flush pending spans so they appear in Langfuse before the request ends. */
-export async function flushLangfuseTraces(): Promise<void> {
+/**
+ * Flush pending spans so they appear in Langfuse before the request ends.
+ * `redactFailureText`: as for `ensureLangfuseOtel`.
+ */
+export async function flushLangfuseTraces(redactFailureText = false): Promise<void> {
   if (!spanProcessor) return;
 
   const timeoutMs = getLangfuseFlushTimeoutMs();
@@ -135,6 +143,6 @@ export async function flushLangfuseTraces(): Promise<void> {
   try {
     await flushWithTimeout(spanProcessor, timeoutMs);
   } catch (error) {
-    console.warn("Langfuse flush failed or timed out:", error);
+    console.warn("Langfuse flush failed or timed out:", redactFailureText ? knownErrorClass(error) : error);
   }
 }

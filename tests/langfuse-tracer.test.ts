@@ -7,6 +7,7 @@ import {
   buildLangfuseGenerationUpdate,
 } from "../app/api/lib/tracers/langfuse";
 import { recordLangfuseTrace } from "../app/api/lib/tracers";
+import { resetLangfuseOtelForTests } from "../app/api/lib/langfuse-otel";
 import type { ChatResponse } from "../app/api/lib/llm";
 
 const SECRET_SYSTEM = "MASTER_CV_SECRET_PROMPT_TOKEN_xyz";
@@ -159,5 +160,55 @@ describe("buildLangfuseGenerationUpdate — content redaction (R8b)", () => {
       version: 5,
       isFallback: false,
     });
+  });
+});
+
+describe("langfuseTracer.record — a trace that cannot be built", () => {
+  const saved = { ...process.env };
+  const MARKER = "MARKER-7731";
+
+  afterEach(() => {
+    mock.restoreAll();
+    resetLangfuseOtelForTests();
+    for (const key of Object.keys(process.env)) {
+      if (!(key in saved)) delete process.env[key];
+    }
+    Object.assign(process.env, saved);
+  });
+
+  /** A payload whose token counts cannot be read: the tracer fails before it exports anything. */
+  function unreadable(options: { redactFailureText?: boolean }, name: string) {
+    const response = Object.defineProperty({ ...basePayload.response }, "usage", {
+      get: () => {
+        throw Object.assign(new Error(`cannot read: ${MARKER}`), { name });
+      },
+    });
+    return { ...basePayload, response, options };
+  }
+
+  async function loggedFor(options: { redactFailureText?: boolean }, name: string): Promise<unknown[][]> {
+    process.env.LANGFUSE_TRACING = "true";
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
+    process.env.LANGFUSE_SECRET_KEY = "sk-test";
+    // Nothing listens here, and nothing is exported: the trace fails before a span exists.
+    process.env.LANGFUSE_BASE_URL = "http://127.0.0.1:9";
+    const errors: unknown[][] = [];
+    mock.method(console, "error", (...args: unknown[]) => {
+      errors.push(args);
+    });
+    mock.method(console, "log", () => {});
+    await langfuseTracer.record(unreadable(options, name));
+    return errors;
+  }
+
+  it("logs a fixed class name only for a call that carried private text", { timeout: 15000 }, async () => {
+    for (const [name, shown] of [["InventedPrivateClient7731", "other"], [`Error ${MARKER}`, "other"], ["TypeError", "TypeError"]]) {
+      assert.deepEqual(await loggedFor({ redactFailureText: true }, name), [["Langfuse trace failed:", shown]]);
+      mock.restoreAll();
+    }
+  });
+
+  it("logs the error's name and message for any other call", { timeout: 15000 }, async () => {
+    assert.deepEqual(await loggedFor({}, "TypeError"), [["Langfuse trace failed:", { name: "TypeError", message: `cannot read: ${MARKER}` }]]);
   });
 });

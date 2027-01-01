@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { format } from "node:util";
 import OpenAI from "openai";
@@ -12,6 +12,9 @@ import {
   dispatchProvider,
   isLlmServiceError,
 } from "../app/api/lib/llm";
+import { langfuseTracer } from "../app/api/lib/tracers/langfuse";
+import { langsmithTracer } from "../app/api/lib/tracers/langsmith";
+import type { TracePayload } from "../app/api/lib/tracers/tracer";
 
 function mockOpenAiChatResponse(content: string, model: string) {
   return {
@@ -529,6 +532,211 @@ describe("chat — redactFailureText", () => {
     );
     assert.match(logged, new RegExp(`openrouter failed: .*${MARKER}`));
   });
+
+  /** Names a provider's error could carry. Only the first is a class the code knows. */
+  const HOSTILE_NAMES: unknown[] = [
+    "InventedPrivateClient7731",
+    "PROMPTECHOMARKER7731",
+    `Error ${MARKER}`,
+    "error",
+    "",
+    7731,
+    { toString: () => MARKER },
+  ];
+
+  function gatewayThrowing(error: unknown): OpenAI {
+    return {
+      chat: {
+        completions: {
+          create: async () => {
+            throw error;
+          },
+        },
+      },
+    } as unknown as OpenAI;
+  }
+
+  it("logs an error class only when it is one of a fixed list, and the word other for any other name", async () => {
+    for (const name of HOSTILE_NAMES) {
+      const thrown = Object.assign(new Error(`refused: ${MARKER}`), { name, status: 400 });
+      const { logged, error } = await capture(() =>
+        chat([{ role: "user", content: "Hi" }], "System", { model: MODEL, openRouterClient: gatewayThrowing(thrown), redactFailureText: true })
+      );
+      assert.equal(error, thrown, "the call still fails with the provider's own error");
+      assert.match(logged, /openrouter failed: model=openrouter\/openai\/gpt-4o status=400 error=other$/m, `name ${String(name)}`);
+      assert.doesNotMatch(logged, /InventedPrivateClient|PROMPT-?ECHO-?MARKER|7731/i);
+    }
+    const known = Object.assign(new RangeError("x"), { status: 500 });
+    const { logged } = await capture(() =>
+      chat([{ role: "user", content: "Hi" }], "System", { model: MODEL, openRouterClient: gatewayThrowing(known), redactFailureText: true })
+    );
+    assert.match(logged, /status=500 error=RangeError$/m);
+  });
+
+  it("gives the Anthropic model-list warning a fixed class too, whatever the error is called", async () => {
+    for (const name of HOSTILE_NAMES) {
+      const anthropicClient = {
+        models: {
+          list: async () => {
+            throw Object.assign(new Error("model list refused"), { name });
+          },
+        },
+        messages: {
+          create: async () => {
+            throw new Error("invalid request");
+          },
+        },
+      } as unknown as Anthropic;
+      const { logged } = await capture(() =>
+        chat([{ role: "user", content: "Hi" }], "System", { model: "anthropic/haiku", anthropicClient, redactFailureText: true })
+      );
+      assert.match(logged, /models\.list\(\) failed .*Reason: other$/m, `name ${String(name)}`);
+      assert.doesNotMatch(logged, /InventedPrivateClient|PROMPT-?ECHO-?MARKER|7731/i);
+    }
+  });
+
+  it("logs the same fixed fields for the cli provider", async () => {
+    const saved = process.env.CLI_PROVIDERS_ENABLED;
+    delete process.env.CLI_PROVIDERS_ENABLED;
+    try {
+      const { logged, error } = await capture(() =>
+        chat([{ role: "user", content: `private ${MARKER}` }], `system ${MARKER}`, { model: "cli/claude/opus", redactFailureText: true })
+      );
+      assert.ok(error instanceof Error, "the cli provider is off, so the call fails");
+      assert.match(logged, /cli failed: model=cli\/claude\/opus status=none error=CliProviderError$/m);
+      assert.doesNotMatch(logged, new RegExp(MARKER));
+    } finally {
+      if (saved !== undefined) process.env.CLI_PROVIDERS_ENABLED = saved;
+    }
+  });
+
+  describe("a Google answer with no text", () => {
+    const originalGoogleKey = process.env.GOOGLE_API_KEY;
+
+    beforeEach(() => {
+      process.env.GOOGLE_API_KEY = "test-google-key";
+    });
+
+    afterEach(() => {
+      if (originalGoogleKey === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = originalGoogleKey;
+    });
+
+    function googleAnswering(response: unknown): GoogleGenAI {
+      return { models: { generateContent: async () => response } } as unknown as GoogleGenAI;
+    }
+
+    const NAMED = "InventedPrivateClient7731";
+    /** Every field of the answer that a provider fills with text of its own. */
+    const hostileAnswers: unknown[] = [
+      { text: "", responseId: NAMED, candidates: [] },
+      { text: "", modelVersion: NAMED, candidates: [] },
+      { text: "", promptFeedback: { blockReason: NAMED } },
+      { text: "", candidates: [{ index: 0, finishReason: NAMED }] },
+      { text: "", candidates: [{ index: NAMED, finishReason: "STOP" }] },
+      { text: "", candidates: [], usageMetadata: { promptTokenCount: NAMED, candidatesTokenCount: NAMED, totalTokenCount: NAMED } },
+      { text: "", candidates: NAMED, promptFeedback: NAMED, usageMetadata: NAMED },
+    ];
+
+    it("logs counts and known words only when set, never an id, a version or a reason the provider wrote", async () => {
+      for (const [position, answer] of hostileAnswers.entries()) {
+        const { logged, error } = await capture(() =>
+          chat([{ role: "user", content: "Hi" }], "System", { model: "google/gemini-2.5-flash", googleClient: googleAnswering(answer), redactFailureText: true })
+        );
+        assert.ok(error instanceof Error, "the call still fails");
+        assert.match(logged, /Google empty content response: candidateCount=\d+ /, `answer ${position}`);
+        assert.doesNotMatch(logged, /InventedPrivateClient|7731/, `answer ${position}`);
+      }
+    });
+
+    it("still says how the answer ended and why it was blocked, in the provider's known words", async () => {
+      const answer = {
+        text: "",
+        responseId: NAMED,
+        candidates: [{ index: 0, finishReason: "SAFETY" }, { index: 1, finishReason: "MAX_TOKENS" }],
+        promptFeedback: { blockReason: "PROHIBITED_CONTENT" },
+        usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 0, totalTokenCount: 1200 },
+      };
+      const { logged } = await capture(() =>
+        chat([{ role: "user", content: "Hi" }], "System", { model: "google/gemini-2.5-flash", googleClient: googleAnswering(answer), redactFailureText: true })
+      );
+      assert.match(
+        logged,
+        /Google empty content response: candidateCount=2 finishReasons=\[SAFETY,MAX_TOKENS\] blockReason=PROHIBITED_CONTENT promptTokens=1200,candidatesTokens=0,totalTokens=1200$/m
+      );
+    });
+
+    it("keeps the id and the version in the line for callers that do not set it", async () => {
+      const { logged } = await capture(() =>
+        chat([{ role: "user", content: "Hi" }], "System", { model: "google/gemini-2.5-flash", googleClient: googleAnswering(hostileAnswers[0]) })
+      );
+      assert.match(logged, new RegExp(`responseId=${NAMED}`));
+    });
+  });
+
+  describe("what the tracers are given and what they log", () => {
+    afterEach(() => {
+      mock.restoreAll();
+    });
+
+    /** An answer whose every provider-written field holds the marker. */
+    const hostileSuccess = {
+      chat: {
+        completions: {
+          create: async () => ({
+            model: MARKER,
+            usage: { prompt_tokens: 12, completion_tokens: 3.5, total_tokens: Number.NaN },
+            choices: [{ message: { content: `answer ${MARKER}` }, finish_reason: MARKER }],
+          }),
+        },
+      },
+    } as unknown as OpenAI;
+
+    it("hands the tracers whole numbers and the caller's own settings only, on success and on failure", async () => {
+      const payloads: TracePayload[] = [];
+      mock.method(langsmithTracer, "record", async (payload: TracePayload) => {
+        payloads.push(payload);
+      });
+      mock.method(langfuseTracer, "record", async (payload: TracePayload) => {
+        payloads.push(payload);
+      });
+      const thrown = Object.assign(new Error(`refused: ${MARKER}`), { name: MARKER });
+      const response = await chat([{ role: "user", content: `private ${MARKER}` }], `system ${MARKER}`, {
+        model: MODEL,
+        openRouterClient: hostileSuccess,
+        redactFailureText: true,
+        source: "cv-pipeline:plan",
+      });
+      await capture(() =>
+        chat([{ role: "user", content: `private ${MARKER}` }], `system ${MARKER}`, { model: MODEL, openRouterClient: gatewayThrowing(thrown), redactFailureText: true })
+      );
+      assert.equal(response.content, `answer ${MARKER}`, "the caller still gets the whole answer");
+      assert.equal(payloads.length, 4);
+      for (const payload of payloads) {
+        assert.doesNotMatch(JSON.stringify(payload), new RegExp(MARKER));
+        assert.equal(payload.model, MODEL);
+      }
+      assert.deepEqual(payloads[0].response.usage, { promptTokens: 12, completionTokens: 0, totalTokens: 0 });
+    });
+
+    it("gives a tracer that fails a fixed class in the log, not its error", async () => {
+      for (const name of ["InventedPrivateClient7731", `Error ${MARKER}`]) {
+        const failing = async (): Promise<void> => {
+          throw Object.assign(new Error(`trace export refused: ${MARKER}`), { name });
+        };
+        mock.method(langsmithTracer, "record", failing);
+        mock.method(langfuseTracer, "record", failing);
+        const { logged } = await capture(async () => {
+          await chat([{ role: "user", content: "Hi" }], "System", { model: MODEL, openRouterClient: createCapturingOpenRouterClient(), redactFailureText: true });
+          await new Promise((resolve) => setImmediate(resolve));
+        });
+        assert.match(logged, /Trace failed \(langsmith\): other$/m);
+        assert.match(logged, /Trace failed \(langfuse\): other$/m);
+        assert.doesNotMatch(logged, /InventedPrivateClient|PROMPT-ECHO-MARKER|7731/);
+        mock.restoreAll();
+      }
+    });
+  });
 });
 
 describe("describeChatFailure", () => {
@@ -543,7 +751,9 @@ describe("describeChatFailure", () => {
     assert.equal(describeChatFailure(Object.assign(new RangeError(MARKER), { status: 429 }), "a/b", true), "model=a/b status=429 error=RangeError");
     assert.equal(describeChatFailure(MARKER, "a/b", true), "model=a/b status=none error=string");
     const hostile = Object.assign(new Error("x"), { name: `Error ${MARKER}`, status: MARKER });
-    assert.equal(describeChatFailure(hostile, "a/b", true), "model=a/b status=none error=Error");
+    assert.equal(describeChatFailure(hostile, "a/b", true), "model=a/b status=none error=other");
+    const named = Object.assign(new Error("x"), { name: "InventedPrivateClient", status: 12.5 });
+    assert.equal(describeChatFailure(named, "a/b", true), "model=a/b status=none error=other");
   });
 });
 

@@ -6,6 +6,7 @@
  * MUST be awaited so `flushLangfuseTraces()` completes before the serverless
  * container freezes — without the await, traces vanish on cold-instance shutdown.
  */
+import { knownErrorClass } from '../errors';
 import { getLangfuseFlushTimeoutMs } from '../langfuse-otel';
 import { langsmithTracer } from './langsmith';
 import { langfuseTracer } from './langfuse';
@@ -14,11 +15,19 @@ import type { TracePayload } from './tracer';
 export type { TracePayload, Tracer } from './tracer';
 export type { LangfusePromptRef } from './langfuse';
 
+/**
+ * What is logged for a tracer that failed: its error, or for a call made with
+ * `redactFailureText` only a class name from the fixed list.
+ */
+export function traceFailureDetail(error: unknown, payload: TracePayload): unknown {
+  return payload.options.redactFailureText === true ? knownErrorClass(error) : error;
+}
+
 /** Fire-and-forget — matches LangSmith's existing serverless-safe semantics. */
 export function recordLangSmithTrace(payload: TracePayload): void {
   langsmithTracer
     .record(payload)
-    .catch((err) => console.error('Trace failed (%s):', langsmithTracer.name, err));
+    .catch((err) => console.error('Trace failed (%s):', langsmithTracer.name, traceFailureDetail(err, payload)));
 }
 
 /**
@@ -39,7 +48,7 @@ export async function recordLangfuseTrace(payload: TracePayload): Promise<void> 
     await Promise.race([
       langfuseTracer
         .record(payload)
-        .catch((err) => console.error('Trace failed (%s):', langfuseTracer.name, err)),
+        .catch((err) => console.error('Trace failed (%s):', langfuseTracer.name, traceFailureDetail(err, payload))),
       timeout,
     ]);
   } finally {
