@@ -17,7 +17,15 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 
 ## In progress
 
-**Astra shift, 2027-01-01: steps 1–7 done through quality round 1.** See “Shift results” below. Next: independent Opus review after switching back, private manifest review, then the remaining quality work. Do not start the blind comparison on this shift. The following December handoff is historical.
+**Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
+
+- **PR #103 review** running: `review-pr 103 --full --skip grok` with no author family given, because both families wrote parts of it (Opus leads, Astra does the adversarial pass). Output under `~/.local/state/pi-reviews/CCC-pr103-*`.
+- **U4 review done, blocked.** Astra review (2 P0, 8 P1, 8 P2) and Astra adversarial pass (5 P0, 8 P1, 2 P2), largely the same findings: model-written locations and provider error text can reach the console, the eval script can write outside `tmp/`, a malformed review counts as clean, the letter closing and skill categories skip verification, duplicate JSON members can flip a verify verdict, a drafted role the plan omitted prints nothing, trimming compares error counts. Reports: `tmp/review/u4/{review,adversarial}.md`. Fix decisions: `tmp/review/u4/fix-brief.md`. A Fable worker is fixing them in `~/coding/worktrees/CCC/u4-fix` (branch `unit/u4-review-fixes`, notes in `tmp/review/u4/fix-notes.md`). Then: parent reruns the checks, one Astra recheck of the fix diff, merge into `feature/cv-pipeline`.
+- **Pack manifest written** (`pack.json` in the pack, outside git): the two fact files are tied to their projects, so their facts and their avoid rules apply only there, and the reference example is set. Client names are still empty (owner question below).
+- **Seven-JD run on Sonnet** (`tmp/eval/r2-sonnet/`, started before the U4 fixes) for quality round 2.
+- **Frontend #38 and #40:** Opus review of the Astra fixes done, both OK with notes (0 P0/P1; one P2 on #40, five P3). A mid-tier worker is applying the P2 and the small P3s; then push and merge when CI is green. **Frontend #67:** `review-pr 67 --full --author-family openai` running.
+
+Next: merge #103 once both its reviews are handled, quality round 2 from the seven-JD read, writer matrix, blind comparison, then the `TAILOR_PIPELINE=v2` wiring.
 
 ### Original handoff (superseded)
 
@@ -219,6 +227,7 @@ Collected here as they come up; none of them blocks the build.
 
 - Does production's `MASTER_CV_JSON` carry the `version` key? If it does, production tailoring is failing with a 503 today.
 - Your local `.env` has `TAILOR_REASONING_EFFORT=max`, which makes today's tailor fail on the configured model (see Findings). Set it to `high` unless you chose `max` on purpose.
+- Which client names must never print? `pack.json` in the pack has an empty `clientNames` list. The fact files say the NL-to-SQL client is under an NDA but do not name it, so the check cannot catch the name. Add the names there (the file is outside git).
 - The local provider accepts Claude only. Remove any `cli/pi`, `cli/cursor` or `cli/codex` entries before using it. The direct API integrations are unchanged.
 
 ## Review log
