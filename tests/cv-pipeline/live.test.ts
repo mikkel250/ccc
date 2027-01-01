@@ -86,7 +86,7 @@ describe("createStepChat", () => {
       {
         messages: [{ role: "user", content: "USER" }],
         system: "SYSTEM",
-        options: { model: "cli/claude/opus", reasoningEffort: "low", maxTokens: 123, temperature: 0.3, signal, source: "cv-pipeline:plan" },
+        options: { model: "cli/claude/opus", reasoningEffort: "low", maxTokens: 123, temperature: 0.3, signal, source: "cv-pipeline:plan", redactFailureText: true },
       },
     ]);
   });
@@ -100,6 +100,7 @@ describe("createStepChat", () => {
     const result = await stepChat({ system: "S", user: "U" }, { model: "a/b", maxTokens: 1, temperature: 0, source: "s" });
     assert.deepEqual(result, { content: "A", usage: { promptTokens: 1, completionTokens: 2 }, finishReason: null });
     assert.ok(!("reasoningEffort" in seen) && !("signal" in seen));
+    assert.equal(seen.redactFailureText, true, "every pipeline call keeps provider error text out of logs and traces");
   });
 });
 

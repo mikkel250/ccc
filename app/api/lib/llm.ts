@@ -87,6 +87,13 @@ export interface ChatOptions {
    * Caller abort (inbox lease loss) still wins when it fires first.
    */
   signal?: AbortSignal;
+  /**
+   * When true, a failed call is logged and traced with fixed fields only:
+   * provider, model, HTTP status and error class. A provider's error text can
+   * echo the prompt back, so callers that send private text set this. The
+   * thrown error is not changed. Default: the provider's message is logged.
+   */
+  redactFailureText?: boolean;
   /** Test-only: inject OpenAI client */
   openaiClient?: OpenAI;
   /** Test-only: inject OpenRouter client */
@@ -554,6 +561,7 @@ async function resolveLatestModelId(
   family: AnthropicModelAlias,
   client: Anthropic,
   signal?: AbortSignal,
+  redactFailureText = false,
 ): Promise<string> {
   const cacheTtlMs = getEnvNumber('ANTHROPIC_MODEL_CACHE_TTL_MS', 7 * 24 * 60 * 60 * 1000);
   const cached = resolvedModelCache.get(family);
@@ -576,7 +584,9 @@ async function resolveLatestModelId(
     if (signal?.aborted) {
       throw error;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redactFailureText
+      ? safeErrorClass(error)
+      : error instanceof Error ? error.message : String(error);
     console.warn(
       `Anthropic models.list() failed for family "${family}"; using ${cached ? 'stale cache' : 'pinned fallback'}. Reason: ${message}`,
     );
@@ -591,14 +601,15 @@ async function normalizeAnthropicModel(
   model: string,
   client: Anthropic,
   signal?: AbortSignal,
+  redactFailureText = false,
 ): Promise<string> {
   const cleaned = model.replace(/^anthropic\//, '');
   if (isVersionedModelId(cleaned)) return cleaned;
 
-  if (isAnthropicAlias(cleaned)) return resolveLatestModelId(cleaned, client, signal);
+  if (isAnthropicAlias(cleaned)) return resolveLatestModelId(cleaned, client, signal, redactFailureText);
 
   const family = detectAnthropicFamily(cleaned);
-  if (family) return resolveLatestModelId(family, client, signal);
+  if (family) return resolveLatestModelId(family, client, signal, redactFailureText);
 
   return cleaned;
 }
@@ -614,7 +625,7 @@ export async function callAnthropic(
   if (!rawModel) throw new Error('model is required for callAnthropic');
 
   const anthropic = getAnthropic(options);
-  const model = await normalizeAnthropicModel(rawModel, anthropic, options.signal);
+  const model = await normalizeAnthropicModel(rawModel, anthropic, options.signal, options.redactFailureText === true);
 
   const formattedMessages = formatMessages(messages);
   const claudeMessages = formattedMessages
@@ -871,6 +882,24 @@ function buildLlmTracePayload(params: {
   };
 }
 
+/** The error's class name when it is a plain identifier, so nothing a provider wrote can ride along. */
+function safeErrorClass(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  return /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name) ? error.name : 'Error';
+}
+
+/**
+ * What `chat()` logs and traces for a failed call. By default the error's own
+ * message. With `redact`, fixed fields only (model, HTTP status, error class):
+ * a provider's message can quote the prompt it was sent.
+ */
+export function describeChatFailure(error: unknown, model: string, redact: boolean): string {
+  if (!redact) return error instanceof Error ? error.message : String(error);
+  const rawStatus: unknown = error !== null && typeof error === 'object' ? Reflect.get(error, 'status') : undefined;
+  const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) ? String(rawStatus) : 'none';
+  return `model=${model} status=${status} error=${safeErrorClass(error)}`;
+}
+
 /**
  * Referenced abort timer. AbortSignal.timeout() is unref'd, so a hung
  * provider call that is the only pending work never fires the deadline.
@@ -1036,7 +1065,7 @@ export async function chat(
 
     return response;
   } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorMessage = describeChatFailure(error, model, options.redactFailureText === true);
     console.log('%s failed:', provider, errorMessage);
 
     const errorResponse: ChatResponse = {

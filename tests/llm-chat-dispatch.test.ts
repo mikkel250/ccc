@@ -1,11 +1,13 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 import type { GoogleGenAI } from "@google/genai";
 import {
   chat,
   callOpenRouter,
+  describeChatFailure,
   detectProvider,
   dispatchProvider,
   isLlmServiceError,
@@ -423,6 +425,125 @@ describe("chat — no fallback retry", () => {
       /OpenRouter service unavailable/
     );
     assert.equal(callCount, 1, "chat must not retry with a second provider");
+  });
+});
+
+describe("chat — redactFailureText", () => {
+  const originalOpenRouterKey = process.env.OPENROUTER_API_KEY;
+  const MARKER = "PROMPT-ECHO-MARKER-7731";
+  const MODEL = "openrouter/openai/gpt-4o";
+
+  beforeEach(() => {
+    process.env.OPENROUTER_API_KEY = "test-key";
+  });
+
+  afterEach(() => {
+    if (originalOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = originalOpenRouterKey;
+  });
+
+  /** Everything written to the console while `work` runs, and what it threw. */
+  async function capture(work: () => Promise<unknown>): Promise<{ logged: string; error: unknown }> {
+    const original = { log: console.log, warn: console.warn, error: console.error, info: console.info };
+    const lines: string[] = [];
+    // The same formatting the console applies, so `%s` placeholders and error stacks are seen as printed.
+    const record = (...args: unknown[]): void => {
+      lines.push(format(...args));
+    };
+    console.log = record;
+    console.warn = record;
+    console.error = record;
+    console.info = record;
+    let error: unknown;
+    try {
+      await work();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      Object.assign(console, original);
+    }
+    return { logged: lines.join("\n"), error };
+  }
+
+  /** A gateway answer with no choices and an error that echoes the prompt back. */
+  const echoingGateway = {
+    chat: { completions: { create: async () => ({ error: { message: `Invalid request near: ${MARKER}`, code: 400 } }) } },
+  } as unknown as OpenAI;
+
+  const throwingGateway = {
+    chat: {
+      completions: {
+        create: async () => {
+          throw Object.assign(new TypeError(`upstream rejected input: ${MARKER}`), { status: 502 });
+        },
+      },
+    },
+  } as unknown as OpenAI;
+
+  it("logs only provider, model, status and error class when set, whatever the provider said", async () => {
+    for (const client of [echoingGateway, throwingGateway]) {
+      const { logged, error } = await capture(() =>
+        chat([{ role: "user", content: `private ${MARKER}` }], "System", { model: MODEL, openRouterClient: client, redactFailureText: true })
+      );
+      assert.ok(error instanceof Error, "the call still fails");
+      assert.doesNotMatch(logged, new RegExp(MARKER));
+      assert.match(logged, /openrouter failed: model=openrouter\/openai\/gpt-4o status=(none|502) error=(Error|TypeError)/);
+    }
+  });
+
+  it("leaves the thrown error as it was, so the caller can still classify it", async () => {
+    const { error } = await capture(() =>
+      chat([{ role: "user", content: "Hi" }], "System", { model: MODEL, openRouterClient: throwingGateway, redactFailureText: true })
+    );
+    assert.ok(error instanceof TypeError);
+    assert.equal(Reflect.get(error, "status"), 502);
+  });
+
+  it("keeps the provider's text out of the Anthropic model-list warning too", async () => {
+    let listed = 0;
+    const anthropicClient = {
+      models: {
+        list: async () => {
+          listed += 1;
+          throw new Error(`model list refused: ${MARKER}`);
+        },
+      },
+      messages: {
+        create: async () => {
+          throw new Error(`invalid request: ${MARKER}`);
+        },
+      },
+    } as unknown as Anthropic;
+    const { logged, error } = await capture(() =>
+      chat([{ role: "user", content: "Hi" }], "System", { model: "anthropic/opus", anthropicClient, redactFailureText: true })
+    );
+    assert.ok(error instanceof Error);
+    assert.equal(listed, 1, "the model list was asked, so the warning path ran");
+    assert.match(logged, /models\.list\(\) failed/);
+    assert.doesNotMatch(logged, new RegExp(MARKER));
+  });
+
+  it("keeps logging the provider's message for callers that do not set it", async () => {
+    const { logged } = await capture(() =>
+      chat([{ role: "user", content: "Hi" }], "System", { model: MODEL, openRouterClient: echoingGateway })
+    );
+    assert.match(logged, new RegExp(`openrouter failed: .*${MARKER}`));
+  });
+});
+
+describe("describeChatFailure", () => {
+  const MARKER = "PROMPT-ECHO-MARKER-7731";
+
+  it("is the error's own message by default", () => {
+    assert.equal(describeChatFailure(new Error(`boom ${MARKER}`), "a/b", false), `boom ${MARKER}`);
+    assert.equal(describeChatFailure("plain text", "a/b", false), "plain text");
+  });
+
+  it("is fixed fields only when redacting, including for a hostile error name or status", () => {
+    assert.equal(describeChatFailure(Object.assign(new RangeError(MARKER), { status: 429 }), "a/b", true), "model=a/b status=429 error=RangeError");
+    assert.equal(describeChatFailure(MARKER, "a/b", true), "model=a/b status=none error=string");
+    const hostile = Object.assign(new Error("x"), { name: `Error ${MARKER}`, status: MARKER });
+    assert.equal(describeChatFailure(hostile, "a/b", true), "model=a/b status=none error=Error");
   });
 });
 

@@ -3,8 +3,9 @@
  * model providers behind `chat()`, the code check, the Word builders and the
  * PDF renderer.
  *
- * Privacy: nothing here logs. `chat()` records model, timing and token counts
- * only; its traces carry no prompt or answer text.
+ * Privacy: nothing here logs. Every call sets `redactFailureText`, so for a
+ * failed call `chat()` logs and traces only the provider, model, HTTP status
+ * and error class, never the provider's message, which can echo the prompt.
  */
 import { randomBytes } from "node:crypto";
 import { getEnvBoundedInt } from "../../../../lib/env";
@@ -105,6 +106,8 @@ export function createStepChat(chatFn: ChatFn = chat): StepChat {
       maxTokens: options.maxTokens,
       temperature: options.temperature,
       source: options.source,
+      // A provider's error text can echo the prompt, which holds the private pack.
+      redactFailureText: true,
       ...(options.effort ? { reasoningEffort: options.effort } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     });
