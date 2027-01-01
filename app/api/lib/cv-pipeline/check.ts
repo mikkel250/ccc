@@ -980,6 +980,16 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     const prints = cv.roles.some((role) => !left.has(role.roleId) && pack.roles.some((known) => known.id === role.roleId));
     if (!prints && !omitted.has("experience")) report("structure", "cv.roles", "The CV needs at least one role that the plan keeps.");
     cv.roles.forEach(checkRole);
+    // A role the plan keeps and the draft leaves out prints nothing: a silent gap in the employment history.
+    // With no kept role at all, the one error above says so.
+    if (prints && !omitted.has("experience")) {
+      for (const planned of plan.roles) {
+        const kept = !left.has(planned.roleId) && pack.roles.some((known) => known.id === planned.roleId);
+        if (kept && !cv.roles.some((role) => role.roleId === planned.roleId)) {
+          report("structure", `cv.${planned.roleId}`, "The plan keeps this role, but the draft leaves it out. Add it.");
+        }
+      }
+    }
     checkSideProjects();
     if (cv.skills.length === 0 && !omitted.has("skills")) report("structure", "cv.skills", "The CV needs a skills section.");
     cv.skills.forEach(checkSkillGroup);

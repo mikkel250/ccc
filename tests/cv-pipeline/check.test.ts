@@ -870,7 +870,8 @@ describe("checkDraft: banned content in every printable string", () => {
     });
     const draft = cleanDraft();
     draft.cv.roles.pop();
-    assert.deepEqual(check(draft, {}, {}, unused), []);
+    const roles: Plan["roles"] = [plan.roles[0], plan.roles[1], { roleId: "e2", treatment: "omit" }];
+    assert.deepEqual(check(draft, {}, { roles }, unused), []);
   });
 
   it("lists every string of the draft, and every pack field the draft selects, under a path with no private text", () => {
@@ -1048,7 +1049,7 @@ describe("checkDraft: superseded skills", () => {
     delete draft.letter;
     delete draft.reply;
     const factIds = ["e0.s1.b0", "e1.b0", "e1.b1", "e1.b2", "sk0", "ed0", "ct0"];
-    const issues = checkDraft(draft, { ...plan, factIds }, replaced, ctx);
+    const issues = checkDraft(draft, { ...plan, roles: [plan.roles[1]], factIds }, replaced, ctx);
     assert.deepEqual(issues.map((i) => [i.code, i.where]), [["skill_untraced", "cv.skills.0"]]);
     assert.match(issues[0].message, /Docker/);
   });
@@ -1134,7 +1135,8 @@ describe("checkDraft: ids and structure", () => {
   }
 
   it("flags ids that do not resolve, without putting model text in the path", () => {
-    assert.deepEqual(only((d) => { d.cv.roles[2].roleId = "Secret Name"; }), [["unknown_role", "cv.roles.2"]]);
+    // The role the plan keeps is now missing too, and is named by its own id, never by the text in its place.
+    assert.deepEqual(only((d) => { d.cv.roles[2].roleId = "Secret Name"; }), [["unknown_role", "cv.roles.2"], ["structure", "cv.e2"]]);
     assert.deepEqual(only((d) => { d.cv.roles[0].projects![1].subroleId = "e9.s1"; }), [["unknown_id", "cv.e0.projects.1"]]);
     assert.deepEqual(only((d) => { d.cv.sideProjects[0].projectId = "p9"; }), [["unknown_id", "cv.projects.0"]]);
     assert.deepEqual(only((d) => { d.cv.educationIds = ["ed9"]; }), [["unknown_id", "cv.education.0"]]);
@@ -1170,6 +1172,19 @@ describe("checkDraft: ids and structure", () => {
       omitSections: ["experience"], sectionOrder: [], maxCvPages: 1, targetCvWords: 1, targetLetterWords: 1,
     };
     assert.deepEqual(check(draft, { roleKind }, { roles }).map((i) => [i.code, i.where]), [["structure", "cv.e2"]]);
+  });
+
+  it("flags each role the plan keeps that the draft leaves out, a one-line role included", () => {
+    assert.deepEqual(only((d) => { d.cv.roles.splice(1, 1); }), [["structure", "cv.e1"]]);
+    const roles: Plan["roles"] = [plan.roles[0], { roleId: "e1", treatment: "line" }, { roleId: "e2", treatment: "omit" }];
+    const draft = cleanDraft();
+    draft.cv.roles = [draft.cv.roles[0]];
+    assert.deepEqual(check(draft, {}, { roles }).map((i) => [i.code, i.where]), [["structure", "cv.e1"]]);
+    const roleKind: RoleKind = {
+      id: "x", label: "", describes: "", lead: "", condense: "",
+      omitSections: ["experience"], sectionOrder: [], maxCvPages: 1, targetCvWords: 1, targetLetterWords: 1,
+    };
+    assert.deepEqual(check(draft, { roleKind }, { roles }), [], "nothing is missing from a section that does not print");
   });
 
   it("allows a role planned as a single line to have no bullets", () => {
