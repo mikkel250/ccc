@@ -211,7 +211,7 @@ export interface Plan {
 export interface DraftLine {
   text: string;
   factIds: string[];
-  /** 1 (first to cut) to 5 (keep). Used by the layout step. */
+  /** 1 (first to cut) to 5 (must stay: never cut). Used by the layout step. */
   priority?: number;
 }
 

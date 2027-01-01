@@ -360,7 +360,8 @@ export function parsePlan(answer: string, ctx: PlanContext, limits: ParseLimits 
 // ---------------------------------------------------------------------------
 
 const MIN_PRIORITY = 1;
-const MAX_PRIORITY = 5;
+/** The writer is told this priority means "must stay": the layout step never cuts such a bullet. */
+export const MAX_PRIORITY = 5;
 
 function line(value: unknown, where: string, maxCitations: number): DraftLine {
   const fields = object(value, where);

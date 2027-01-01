@@ -24,7 +24,7 @@ import { assembleDocuments, printedDraft } from "./assemble";
 import type { SkillEvidence } from "./check";
 import { closeLetterForms, getLetterForms, type LetterForms } from "./letter-forms";
 import { toPrintableText } from "./printable";
-import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
+import { getParseLimits, MAX_PRIORITY, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
   buildReviewPrompt,
@@ -296,7 +296,9 @@ interface Candidate {
 
 /**
  * Bullets that may go: never the last one of a project, a side project, or a
- * role with no projects. `printed` is the draft as it prints, so a bullet
+ * role with no projects, and never one with the top priority, which the writer
+ * is told means "must stay" (a CV that is still too long is then reported as
+ * over its page limit). `printed` is the draft as it prints, so a bullet
  * that is not printed is never a candidate, and "furthest down the page" is
  * judged where the bullet prints: the role kind's section order, then the
  * order inside the section.
@@ -308,7 +310,8 @@ function cutCandidates(printed: Draft, roleKind: RoleKind): Candidate[] {
     if (!list) return;
     list.forEach((bullet, index) => {
       order += 1;
-      if (list.length > 1 || mayEmpty) out.push({ list, index, priority: bullet.priority ?? DEFAULT_PRIORITY, order });
+      const priority = bullet.priority ?? DEFAULT_PRIORITY;
+      if ((list.length > 1 || mayEmpty) && priority < MAX_PRIORITY) out.push({ list, index, priority, order });
     });
   };
   const sections: Partial<Record<CvSectionId, () => void>> = {

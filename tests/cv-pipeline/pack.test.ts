@@ -345,6 +345,18 @@ describe("packFromSources", () => {
     for (const input of bad) assert.throws(() => packFromSources(input), ServiceError);
   });
 
+  it("rejects a fact file the manifest lists twice, so its scope cannot be lost to the first entry", () => {
+    const listedTwice = (first: Record<string, unknown>, second: Record<string, unknown>): PackSources =>
+      sources({ docs: [doc("- Ran 9 sites.")], manifest: { docs: [{ file: "notes.md", ...first }, { file: "notes.md", ...second }] } });
+    // Unscoped first: the scoped entry was ignored and the facts could be used under any employer.
+    assert.throws(() => packFromSources(listedTwice({}, { scope: "role:e1" })), (error: unknown) => {
+      assert.ok(error instanceof ServiceError);
+      assert.equal(error.message, "pack.json docs[1].file is already listed");
+      return true;
+    });
+    assert.throws(() => packFromSources(listedTwice({ scope: "role:e1" }, { supersedes: ["e0"] })), ServiceError);
+  });
+
   it("rejects an unsafe banned-claim pattern without running or quoting it", () => {
     const pattern = "(?:secret\\s*)+claim+$";
     const nested = "(secret+)+$";

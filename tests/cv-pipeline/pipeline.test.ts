@@ -808,6 +808,16 @@ describe("runCvPipeline: layout", () => {
     assert.deepEqual(result.curatedJson, { bullets: ["ONLY-0", "ONLY-1"] });
   });
 
+  it("never cuts a bullet the writer marked as one that must stay, and reports the pages left over", async () => {
+    // 10 bullets at 4 a page is 3 pages. Only B2 may go: every other bullet has the top priority.
+    const e0: Bullet[] = [["A5", 5], ["B2", 2], ["C5", 5], ["D5", 5], ["E5", 5], ["F5", 5], ["G5", 5], ["H5", 5], ["I5", 5]];
+    const { deps } = harness({ plan: [planJson()], write: [draftJson({ e0, e1: [["J5", 5]] })], review: [reviewJson()] }, { bulletsPerPage: 3 });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["cv_over_page_limit@layout.cv"]);
+    assert.deepEqual(result.curatedJson, { bullets: ["A5", "C5", "D5", "E5", "F5", "G5", "H5", "I5", "J5"] });
+  });
+
   it("stops after the configured number of cuts and reports the overrun", async () => {
     const many: Bullet[] = Array.from({ length: 13 }, (_, i): Bullet => [`M${i}`, 3]);
     const { deps } = harness({ plan: [planJson()], write: [draftJson({ e0: many })], review: [reviewJson()] }, { config: { maxTrims: 1 } });

@@ -441,6 +441,14 @@ export function packFromSources(sources: PackSources): Pack {
   const { facts } = master;
   const avoidHeading = avoidHeadingPattern();
 
+  // One entry per fact file. With two, `supersedes` would apply from both and the scope from the first
+  // only, so a scoped file listed unscoped first would have its facts usable under any employer.
+  const listedFiles = new Set<string>();
+  manifest.docs.forEach((doc, i) => {
+    if (listedFiles.has(doc.file)) throw new ServiceError(`pack.json docs[${i}].file is already listed`);
+    listedFiles.add(doc.file);
+  });
+
   // Hide replaced master facts before doc facts exist, so a prefix can only match the master.
   manifest.docs.forEach((doc, i) => {
     for (const prefix of doc.supersedes) {
