@@ -489,12 +489,14 @@ export function listDraftLines(draft: Draft, pack: Pack): DraftLineView[] {
 }
 
 /**
- * The lines that can hold a claim about the candidate or the employer, in
- * print order. The skills lines and the greeting are left out: the code check
- * traces each skill to the pack, and a greeting claims nothing.
+ * The lines the verifier gives a verdict on, in print order: every line a
+ * model wrote freely. A skill group is one of them because its label is free
+ * text (the code check traces the skills in it, not what the label says).
+ * Only the greeting is left out: like the closing, which is not a draft line,
+ * it is held to a closed form (`letter-forms.ts`) and cannot hold a claim.
  */
 export function listClaimLines(draft: Draft, pack: Pack): DraftLineView[] {
-  return listDraftLines(draft, pack).filter((line) => !line.where.startsWith("cv.skills.") && line.where !== "letter.greeting");
+  return listDraftLines(draft, pack).filter((line) => line.where !== "letter.greeting");
 }
 
 function renderDraftLines(lines: DraftLineView[]): string {
@@ -615,6 +617,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): StepPrompt {
     "- A role's employer, job title and years, listed under \"Roles in the CV\", are evidence for any line of that role.",
     "- In the letter and the reply, a sentence about the employer or the job is judged against the job posting and the research. A detail about the employer that is in neither is unsupported.",
     "- A line with no evidence ids is supported only if it claims nothing that needs evidence. The headline is supported when the roles and facts show the kind of work it names; it is unsupported when it claims a seniority, title, specialty or length of experience they do not show.",
+    "- A `cv.skills.` line is a group label, a colon, then the skills in the group. The skills themselves have already been checked against the candidate's skills list: do not judge them. Judge the label only. It is supported when it does no more than name a kind of skill; it is unsupported when it says anything about what the candidate did, held, led or achieved, or states a level, a length of experience or a result.",
     "",
     "# Supported",
     "",

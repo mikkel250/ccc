@@ -863,6 +863,16 @@ describe("runCvPipeline: verify each line against its evidence", () => {
     assert.ok(result.cv.docxBase64, "the draft is still returned");
   });
 
+  it("needs review when the verifier finds a claim in a skill group's label", async () => {
+    const written = JSON.parse(draftJson());
+    written.cv.skills = [{ category: "Managed a department", items: ["TypeScript"] }];
+    const { deps, requests } = harness({ plan: [planJson()], write: [JSON.stringify(written)], review: [reviewJson()], unsupported: { "cv.skills.0": "REASON" } });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.ok(requests.at(-1)?.prompt.user.includes("cv.skills.0: Managed a department: TypeScript"));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.skills.0"]);
+  });
+
   it("verifies the text that will be sent: after the revision and after the letter is cut", async () => {
     const { deps, requests } = harness(
       {

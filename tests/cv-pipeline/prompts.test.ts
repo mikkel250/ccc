@@ -432,10 +432,10 @@ describe("buildRevisePrompt", () => {
 });
 
 describe("listClaimLines", () => {
-  it("lists every line that can hold a claim, and leaves out the skills and the greeting", () => {
+  it("lists every line a model wrote freely, skill groups included, and leaves out only the greeting", () => {
     assert.deepEqual(
       listClaimLines(DRAFT, PACK).map((line) => line.where),
-      ["cv.headline", "cv.summary", "cv.e0.blurb", "cv.e0.b0", "cv.e0.s0.heading", "cv.e0.s0.tech", "cv.e0.s0.b0", "cv.p0.b0", "letter.p0", "reply"]
+      ["cv.headline", "cv.summary", "cv.e0.blurb", "cv.e0.b0", "cv.e0.s0.heading", "cv.e0.s0.tech", "cv.e0.s0.b0", "cv.p0.b0", "cv.skills.0", "letter.p0", "reply"]
     );
   });
 });
@@ -459,9 +459,15 @@ describe("buildVerifyPrompt", () => {
   });
 
   it("gets no voice guide, positioning or never-say list: it judges evidence, not style", () => {
-    for (const marker of ["VOICE-GUIDE-MARKER", "STORY-MARKER", "never say rockstar", "Dear Fernhollow team", "cv.skills.0"]) {
+    for (const marker of ["VOICE-GUIDE-MARKER", "STORY-MARKER", "never say rockstar", "Dear Fernhollow team"]) {
       assert.ok(!all.includes(marker), marker);
     }
+  });
+
+  it("asks about each skill group, so a claim written as its label gets a verdict", () => {
+    const skills = listClaimLines(DRAFT, PACK).find((line) => line.where === "cv.skills.0");
+    assert.ok(skills && prompt.user.includes(`cv.skills.0: ${skills.text}`));
+    assert.ok(prompt.system.includes("cv.skills."), "the prompt says how a skills line is judged");
   });
 
   it("fences the draft, the facts and the posting as untrusted text", () => {
@@ -473,6 +479,6 @@ describe("buildVerifyPrompt", () => {
 
   it("asks for a verdict on every line", () => {
     assert.ok(prompt.system.includes('"supported"'));
-    assert.ok(prompt.user.includes("10 lines"));
+    assert.ok(prompt.user.includes("11 lines"));
   });
 });
