@@ -51,6 +51,7 @@ Only these are off-limits or need the owner. Finish everything else, then report
 - Parallel units are built in worktrees on their own branches, one writer per worktree. The session merges a unit into its parent branch itself once its tests pass and its review is done (see Reviews). Remove a worktree and its branch when its unit is merged.
 - **Merge your own PRs** (owner, December 31, 2026), in both repos, once they're ready. Then update from `main` and carry on with the goal. A merge is not a reason to end the turn or report. A PR is ready when:
   - lint, tests and build pass locally on the final head, and every GitHub check on that head has finished without a failure;
+  - every `scan (...)` job on the final head has passed;
   - its review is done per Reviews (docs-only PRs skip review): every valid P0 to P2 finding fixed or declined with a recorded reason, the recheck passed if one was needed, and every CodeRabbit thread on the final head answered;
   - the privacy check on the whole PR diff is clean;
   - the PR body says what changed and how it was verified.
@@ -77,6 +78,15 @@ Owner's choice for this repo (December 31, 2026): **Fable runs the session and d
 - **Triage.** Verify each finding against the code. Fix every valid P0 to P2 in the same branch (CodeRabbit critical→P0, major→P1, minor→P2, trivial→P3); fix a P3 if it takes a few lines, otherwise list it in the PR. Decline only for a concrete reason and record it. After P0 or P1 fixes, run one recheck on the fix diff only. If a recheck finds new gaps in the same contract, rethink the design instead of patching again. A reviewer that failed is noted, not retried in a loop.
 - **Log** each review in `PROGRESS.md`: what was reviewed, by which model, findings by severity, how many fixed.
 - **Product output is reviewed separately** from code: generated documents are judged by a different model family that doesn't know which version is which, and the owner makes the final call. Treat your own read of them as evidence, not proof.
+
+## Security scans
+
+`npm run security` runs what the `scan (...)` jobs run. Details, pinned tools and the list of exceptions are in [`docs/test/security-scans.md`](docs/test/security-scans.md).
+
+- **Fix what a scanner finds.** Add an ignore or allowlist entry only for a false positive you have verified, as narrow as the tool allows, with the reason and date written next to it and a row in that doc.
+- **Never remove a scanner, lower a coverage floor or raise a severity threshold to pass.**
+- **A real secret found in git history** is not printed, allowlisted or rewritten away. Report its rule id, file, commit and kind of credential to the owner for rotation.
+- **Scanner output is public in CI.** Don't paste a matched secret or code line into a commit, PR, issue or doc.
 
 ## Verification and final report
 
@@ -145,6 +155,11 @@ npm run lint
 
 # Build
 npm run build
+
+# Security scans (once: brew install gitleaks trivy semgrep zizmor shellcheck)
+npm run security              # all five scanners
+npm run security -- semgrep   # one: shellcheck | gitleaks | trivy | semgrep | zizmor
+npm run security:selftest     # prove each scanner and coverage floor fails when it should
 ```
 
 ## Coding Practices

@@ -44,7 +44,8 @@ const RECOVERY_BLOCK_TAGS = new Set([
 ]);
 
 function htmlTokenRe(): RegExp {
-  return /<!--[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)\b[^>]*>/gi;
+  // `-{2}` rather than `--`: a literal `<!--` here stops Semgrep parsing the file.
+  return /<!-{2}[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)\b[^>]*>/gi;
 }
 const RAW_TEXT_ELEMENTS = new Set(["script", "style"]);
 /** Tags that end an unclosed head in HTML and start message content. */

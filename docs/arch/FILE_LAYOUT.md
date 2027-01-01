@@ -76,6 +76,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   ├── gmail-list.ts              # npm run gmail:list — labeled message ids
 │   ├── inbox-scan.ts              # npm run inbox:scan — draft replies + mark processed
 │   ├── regen-docx.ts              # npm run regen-docx — mechanical rebuild
+│   ├── security/                  # npm run security / security:selftest — scans, pinned tools (docs/test/security-scans.md)
 │   ├── seed-eval-results.ts       # Seed historical eval-results artifacts
 │   └── verify-rate-limit.ts       # Live Upstash rate-limit check
 ├── dev/                          # Local Upstash/DeepSeek mocks + inbox Gmail fixtures

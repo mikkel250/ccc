@@ -272,31 +272,22 @@ function normalizeLua(script) {
 }
 
 /**
- * @param {string} script
- * @param {string} command
- * @param {string} argsPattern
- * @param {{ closed?: boolean }} [options]
+ * `redis.call` shapes the scripts below are matched against. Each is a literal
+ * so it can be read as a whole.
  */
-function hasRedisCall(script, command, argsPattern, options = {}) {
-  const end = options.closed ? "\\s*\\)" : "";
-  return new RegExp(
-    `redis\\.call\\(\\s*["']${command}["']\\s*,\\s*${argsPattern}${end}`,
-    "i"
-  ).test(script);
-}
+const REDIS_CALL = {
+  getKey1: /redis\.call\(\s*["']get["']\s*,\s*keys\[1\]\s*\)/i,
+  setKey2Processed:
+    /redis\.call\(\s*["']set["']\s*,\s*keys\[2\]\s*,\s*["']1["'](?:\s*,\s*["']ex["']\s*,\s*argv\[2\])?\s*\)/i,
+  delKey1: /redis\.call\(\s*["']del["']\s*,\s*keys\[1\]\s*\)/i,
+  setAnyKey: /redis\.call\(\s*["']set["']\s*,\s*keys\[/i,
+  delAnyKey: /redis\.call\(\s*["']del["']\s*,\s*keys\[/i,
+  expireAnyKey: /redis\.call\(\s*["']expire["']\s*,\s*keys\[/i,
+};
 
-/**
- * True when the script compares a value to ARGV[1] with this operator.
- * @param {string} script
- * @param {"~=" | "=="} operator
- */
-function comparesToArgv1(script, operator) {
-  if (operator !== "~=" && operator !== "==") return false;
-  return (
-    new RegExp(`${operator}\\s*argv\\[1\\]`).test(script) ||
-    new RegExp(`argv\\[1\\]\\s*${operator}`).test(script)
-  );
-}
+/** A value compared to ARGV[1], on either side of the operator. */
+const ARGV1_NOT_EQUAL = /~=\s*argv\[1\]|argv\[1\]\s*~=/;
+const ARGV1_EQUAL = /==\s*argv\[1\]|argv\[1\]\s*==/;
 
 /**
  * Claim check, conditional SET of the processed key, then DEL of the claim.
@@ -307,19 +298,14 @@ function isMarkProcessedIfOwnedScript(script) {
   return (
     /local\s+\w+\s*=\s*redis\.call\(\s*["']get["']\s*,\s*keys\[1\]\s*\)/.test(normalized) &&
     /if\s+\w+\s*~=\s*argv\[1\]\s*then\s+return\s+0/.test(normalized) &&
-    hasRedisCall(normalized, "get", "keys\\[1\\]", { closed: true }) &&
-    comparesToArgv1(normalized, "~=") &&
-    hasRedisCall(
-      normalized,
-      "set",
-      "keys\\[2\\]\\s*,\\s*[\"']1[\"'](?:\\s*,\\s*[\"']ex[\"']\\s*,\\s*argv\\[2\\])?",
-      { closed: true }
-    ) &&
+    REDIS_CALL.getKey1.test(normalized) &&
+    ARGV1_NOT_EQUAL.test(normalized) &&
+    REDIS_CALL.setKey2Processed.test(normalized) &&
     /tonumber\(\s*argv\[2\]\s*\)\s*>\s*0/.test(normalized) &&
     /["']ex["']/.test(normalized) &&
-    hasRedisCall(normalized, "del", "keys\\[1\\]", { closed: true }) &&
+    REDIS_CALL.delKey1.test(normalized) &&
     /return\s+1/.test(normalized) &&
-    !hasRedisCall(normalized, "expire", "keys\\[")
+    !REDIS_CALL.expireAnyKey.test(normalized)
   );
 }
 
@@ -333,10 +319,10 @@ function isExpireIfOwnedScript(script) {
     /if\s+redis\.call\(\s*["']get["']\s*,\s*keys\[1\]\s*\)\s*==\s*argv\[1\]\s*then\s+return\s+redis\.call\(\s*["']expire["']\s*,\s*keys\[1\]\s*,\s*tonumber\(\s*argv\[2\]\s*\)\)/.test(
       normalized
     ) &&
-    hasRedisCall(normalized, "get", "keys\\[1\\]", { closed: true }) &&
-    comparesToArgv1(normalized, "==") &&
-    !hasRedisCall(normalized, "set", "keys\\[") &&
-    !hasRedisCall(normalized, "del", "keys\\[") &&
+    REDIS_CALL.getKey1.test(normalized) &&
+    ARGV1_EQUAL.test(normalized) &&
+    !REDIS_CALL.setAnyKey.test(normalized) &&
+    !REDIS_CALL.delAnyKey.test(normalized) &&
     !/keys\[2\]/.test(normalized)
   );
 }
@@ -351,12 +337,12 @@ function isDeleteIfValueScript(script) {
     /if\s+redis\.call\(\s*["']get["']\s*,\s*keys\[1\]\s*\)\s*==\s*argv\[1\]\s*then\s+return\s+redis\.call\(\s*["']del["']\s*,\s*keys\[1\]\s*\)/.test(
       normalized
     ) &&
-    hasRedisCall(normalized, "get", "keys\\[1\\]", { closed: true }) &&
-    comparesToArgv1(normalized, "==") &&
-    hasRedisCall(normalized, "del", "keys\\[1\\]", { closed: true }) &&
+    REDIS_CALL.getKey1.test(normalized) &&
+    ARGV1_EQUAL.test(normalized) &&
+    REDIS_CALL.delKey1.test(normalized) &&
     !/keys\[2\]/.test(normalized) &&
-    !hasRedisCall(normalized, "set", "keys\\[") &&
-    !hasRedisCall(normalized, "expire", "keys\\[")
+    !REDIS_CALL.setAnyKey.test(normalized) &&
+    !REDIS_CALL.expireAnyKey.test(normalized)
   );
 }
 

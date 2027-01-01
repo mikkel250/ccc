@@ -1,0 +1,20 @@
+# Gitleaks config for scripts/security/scan.sh: the default rules plus the
+# exceptions below. Every exception is a verified false positive with its
+# reason and date, and is listed in docs/test/security-scans.md.
+[extend]
+useDefault = true
+
+# 2026-12-31: .env.example documents the header format with the literal
+# placeholder "Bearer <TAILOR_API_KEY>" directly above an empty
+# "TAILOR_API_KEY=" line. generic-api-key reads the variable name on the second
+# line as the value of the first (commit dd287bdfbb, line 77). Verified by
+# reading the file at that commit: no value is present.
+# The exception is for that rule and that captured value only, so a credential
+# on the same line, or a key on the line below, is still reported.
+[[allowlists]]
+description = "Placeholder <TAILOR_API_KEY> in the .env.example header comment"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^\.env\.example$''']
+regexTarget = "secret"
+regexes = ['''^TAILOR_API_KEY=$''']
