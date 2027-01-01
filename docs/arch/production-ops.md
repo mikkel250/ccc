@@ -1,11 +1,10 @@
 # Production ops
 
-Operator runbook for the CCC API on Railway. Full env catalog and defaults: [`.env.example`](../../.env.example). API contracts: [`docs/api/API.md`](../api/API.md). This file is the rotation, health-check, and deploy/rollback procedure.
+Operator runbook for the CCC API if hosted on Railway. CCC currently runs locally; Railway is not connected. Full env catalog and defaults: [`.env.example`](../../.env.example). API contracts: [`docs/api/API.md`](../api/API.md). This file is the rotation, health-check, and deploy/rollback procedure.
 
 ## Runtime
 
-- Node 22 LTS. `.nvmrc` is `22`; `package.json` `engines` on this branch is `>=22.0.0`. Nixpacks reads `.nvmrc`.
-- Open PR #83 (not this tree) raises `engines` to `>=22.15.0` for `@opentelemetry/sdk-node@0.301`. Do not treat 22.15 as already shipped until that PR merges.
+- Node 22 LTS. Nixpacks reads `.nvmrc` (`22`); `package.json` declares Node `>=22.0.0`.
 - No Dockerfile. Railway builds with Nixpacks (`railway.toml`).
 
 ## Probes
@@ -44,7 +43,7 @@ Old Bearer tokens fail only after the web process has the new env (recycle). The
 4. Confirm: old Bearer → `POST /api/tailor-cv` **401**. New Bearer → smoke 200 (`npm run smoke -- <prod-url>`).
 5. If the leak was in git or logs, assume the old value is burned; rotate again if it was committed.
 
-**When to rotate:** suspected leak; secret value seen in a screenshot, ticket, or argv. Under shipped `RATE_LIMIT_MAX=5` / `RATE_LIMIT_SECRET_MAX=2`, secret-bucket 429s are expected from a single busy caller — investigate traffic before rotating. If the secret cap has already been raised above the per-caller cap and the shared window still saturates while individual callers have remaining, treat that as a suspected-origin leak and rotate before raising the cap further, unless the owner already decided legitimate BFF concurrency needs a higher `RATE_LIMIT_SECRET_MAX`.
+**When to rotate:** rotate on suspected exposure, such as a secret appearing in a screenshot, ticket or command line. Under shipped `RATE_LIMIT_MAX=5` / `RATE_LIMIT_SECRET_MAX=2`, one busy caller can exhaust the secret bucket. Even with a higher shared cap, several legitimate callers can exhaust it together. Check expected traffic and BFF concurrency before treating 429s as evidence of exposure.
 
 ## Rate-limit defaults (owner)
 
@@ -65,7 +64,7 @@ Inbox cron (`railway.inbox-scan.toml`) is a **second** service: `npm run inbox:s
 | Method | Code | Secrets |
 |--------|------|---------|
 | Git revert the bad commit, push, let Railway rebuild | Previous tree | **Keeps current** Railway variables (including a rotated `TAILOR_API_KEY`) |
-| Dashboard “redeploy previous successful deployment” | Previous image | Restores **that deployment’s custom variables**, including the old `TAILOR_API_KEY` |
+| Dashboard [Rollback](https://docs.railway.com/guides/deployment-actions#rollback) on a previous successful deployment | Previous retained image | Restores **that deployment’s custom variables**, including the old `TAILOR_API_KEY` |
 
 After a **leak rotation**, do not dashboard-rollback across the rotation boundary unless you re-apply the new key before traffic returns. Prefer git revert + push for post-rotation rollbacks.
 
