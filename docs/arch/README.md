@@ -6,6 +6,7 @@ Architecture decisions, code conventions, module boundaries, and infrastructure 
 - [Model selection](./MODEL_SELECTION.md) — provider routing, model defaults, evaluation pipeline and results
 - [Pipeline enhancements](./PIPELINE_ENHANCEMENTS.md) — two-pass pipeline, structured output, critic node; [inbox scan runtime](./PIPELINE_ENHANCEMENTS.md#inbox-scan-runtime) vs [deferred LLM batch APIs](./PIPELINE_ENHANCEMENTS.md#native-llm-batch-apis-deferred)
 - [Learning system](./LEARNING_SYSTEM.md) — feedback capture, hallucination memory, few-shot routing, persona evolution, drift detection
+- [Production ops](./production-ops.md) — required env, probes, key rotation, Railway deploy and rollback
 - [File layout](./FILE_LAYOUT.md) — canonical project tree, source of truth for module locations
 
 ---
@@ -22,7 +23,7 @@ The project was cloned from `portfolio-react-ts` and stripped of all portfolio p
 |-------|--------|-------|
 | Language | TypeScript 5 | Strict mode |
 | Framework | Next.js 16 App Router | API routes only (`app/api/`). No pages, no components, no layout beyond API root. |
-| Runtime | Node.js 22 LTS (≥22.0.0) | Railway (Nixpacks reads `.nvmrc`); no Edge Functions |
+| Runtime | Node.js 22 LTS (≥22.0.0) | CI reads `.nvmrc`; Nixpacks needs `NIXPACKS_NODE_VERSION=22` ([production ops](./production-ops.md)); no Edge Functions |
 | LLM | OpenAI, Anthropic, Google, DeepSeek, OpenRouter (multi-provider dispatch) | Model strings use `provider/model`. Routing is `parseNamespacedProvider` + `KNOWN_PROVIDERS` (`lib/providers.ts`). `dispatchProvider` may `switch` on provider for SDK call shape — that is integration, not routing. OpenRouter `service_tier: flex` is attached only in `callOpenRouter`, and only for `openai/*` and `google/*` model IDs (OpenRouter flex **restricts** routing to flex endpoints; it is not silently ignored). Direct `openai/` and `google/` prefixes do not get flex. Anthropic is always the direct API. Separate `TAILOR_MODEL` for CV generation. Tailor is a single curator pass. Native batch APIs deferred. |
 | Auth | Bearer shared-secret (`TAILOR_API_KEY`) | Required for `POST /api/tailor-cv` |
 | Database | None on the tailor path (stateless). SQLite planned post-MVP for the learning system; PostgreSQL + pgvector later. | Do not treat SQLite as current storage. |
