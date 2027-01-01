@@ -2,6 +2,7 @@ import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { assembleDocuments } from "../../app/api/lib/cv-pipeline/assemble";
 import { checkDraft, printableStrings, skillsFromFacts, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
 import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
@@ -1182,6 +1183,36 @@ describe("checkDraft: ids and structure", () => {
     assert.deepEqual(check(draft, { roleKind }, { roles }).map((i) => [i.code, i.where]), [["structure", "cv.e2"]]);
   });
 
+  it("reports a CV with no role exactly when the builder would print none", () => {
+    const kind = (sectionOrder: RoleKind["sectionOrder"], omitSections: RoleKind["omitSections"] = []): RoleKind => ({
+      id: "x", label: "", describes: "", lead: "", condense: "", omitSections, sectionOrder, maxCvPages: 1, targetCvWords: 1, targetLetterWords: 1,
+    });
+    const full: RoleKind["sectionOrder"] = ["summary", "experience", "projects", "skills", "education", "certifications"];
+    const unknownRoles = cleanDraft();
+    unknownRoles.cv.roles = unknownRoles.cv.roles.map((role) => ({ ...role, roleId: `${role.roleId}-unknown` }));
+    const noRoles = cleanDraft();
+    noRoles.cv.roles = [];
+    const allOmitted: Plan["roles"] = plan.roles.map((role) => ({ roleId: role.roleId, treatment: "omit" }));
+    const cases: [string, Draft, RoleKind, Plan["roles"]][] = [
+      ["a kind whose sections show experience", cleanDraft(), kind(full), plan.roles],
+      ["a kind whose order leaves experience out without omitting it", cleanDraft(), kind(["summary", "skills"]), plan.roles],
+      ["a kind with no order at all", cleanDraft(), kind([]), plan.roles],
+      ["a draft with no roles", noRoles, kind(full), plan.roles],
+      ["a draft whose roles the master CV does not have", unknownRoles, kind(full), plan.roles],
+      ["a plan that leaves every role out", cleanDraft(), kind(full), allOmitted],
+    ];
+    for (const [name, draft, roleKind, roles] of cases) {
+      const planned: Plan = { ...plan, roles };
+      const printsARole = assembleDocuments(draft, planned, pack, roleKind).cv.sections.some((section) => section.kind === "experience");
+      const reported = check(draft, { roleKind }, { roles }).some((issue) => issue.code === "structure" && issue.where === "cv.roles");
+      assert.equal(reported, !printsARole, name);
+    }
+    assert.equal(cases.filter(([, draft, roleKind, roles]) => check(draft, { roleKind }, { roles }).some((issue) => issue.where === "cv.roles")).length, 5);
+    // Left out by name, the section is not asked for.
+    const omitted = check(cleanDraft(), { roleKind: kind(["summary", "skills"], ["experience"]) }).filter((issue) => issue.where === "cv.roles");
+    assert.deepEqual(omitted, []);
+  });
+
   it("flags each role the plan keeps that the draft leaves out, a one-line role included", () => {
     assert.deepEqual(only((d) => { d.cv.roles.splice(1, 1); }), [["structure", "cv.e1"]]);
     const roles: Plan["roles"] = [plan.roles[0], { roleId: "e1", treatment: "line" }, { roleId: "e2", treatment: "omit" }];
@@ -1205,7 +1236,7 @@ describe("checkDraft: ids and structure", () => {
   it("does not require a section the role kind omits", () => {
     const roleKind: RoleKind = {
       id: "x", label: "", describes: "", lead: "", condense: "",
-      omitSections: ["skills"], sectionOrder: [], maxCvPages: 1, targetCvWords: 1, targetLetterWords: 1,
+      omitSections: ["skills"], sectionOrder: ["summary", "experience", "projects", "education", "certifications"], maxCvPages: 1, targetCvWords: 1, targetLetterWords: 1,
     };
     assert.deepEqual(only((d) => { d.cv.skills = []; }, { roleKind }), []);
   });

@@ -52,7 +52,7 @@
  * wrote it or the assembler copies it from the pack. A rule with a `scope`
  * applies only to lines citing a fact of that scope.
  */
-import { copiedFields } from "./assemble";
+import { copiedFields, printedDraft } from "./assemble";
 import type { CheckConfig } from "./check-config";
 import { unprintableReasons, type UnprintableReason } from "./printable";
 import {
@@ -987,7 +987,11 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     }
     // A role prints when the master CV has it and the plan keeps it; any other drafted role is left off the page.
     const left = new Set(plan.roles.filter((role) => role.treatment === "omit").map((role) => role.roleId));
-    const prints = cv.roles.some((role) => !left.has(role.roleId) && pack.roles.some((known) => known.id === role.roleId));
+    // With a role kind, what prints is the builder's own selection, so the check and the page cannot disagree:
+    // a kind whose sections do not show experience prints no role, whatever the draft holds.
+    const prints = ctx.roleKind
+      ? printedDraft(draft, plan, pack, ctx.roleKind).cv.roles.length > 0
+      : cv.roles.some((role) => !left.has(role.roleId) && pack.roles.some((known) => known.id === role.roleId));
     if (!prints && !omitted.has("experience")) report("structure", "cv.roles", "The CV needs at least one role that the plan keeps.");
     cv.roles.forEach(checkRole);
     // A role the plan keeps and the draft leaves out prints nothing: a silent gap in the employment history.

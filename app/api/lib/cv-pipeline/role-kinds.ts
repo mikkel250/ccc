@@ -51,6 +51,10 @@ function parseRoleKind(value: unknown, file: string): RoleKind {
   if (!sectionOrder.includes("summary") && !omitSections.includes("summary")) {
     return fail("sectionOrder", "a list that holds summary, unless omitSections leaves the summary out");
   }
+  // A CV with no role is never what a kind means by accident: leaving experience out is said by name.
+  if (!sectionOrder.includes("experience") && !omitSections.includes("experience")) {
+    return fail("sectionOrder", "a list that holds experience, unless omitSections leaves experience out");
+  }
   return {
     id: text("id"),
     label: text("label"),
