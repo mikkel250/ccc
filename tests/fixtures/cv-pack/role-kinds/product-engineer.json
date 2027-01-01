@@ -1,0 +1,12 @@
+{
+  "id": "product-engineer",
+  "label": "Product engineer",
+  "describes": "Builds user-facing features and owns them after launch.",
+  "lead": "Shipped features and their effect on users.",
+  "condense": "Support work.",
+  "omitSections": ["certifications"],
+  "sectionOrder": ["summary", "experience", "projects", "skills", "education"],
+  "maxCvPages": 2,
+  "targetCvWords": 650,
+  "targetLetterWords": 280
+}

@@ -1,0 +1,21 @@
+[
+  { "id": "em_dash", "pattern": "—|\\s--\\s", "reason": "No em dashes. Use a comma, a colon or a new sentence." },
+  { "id": "leveraged", "pattern": "\\bleverag(?:e|es|ed|ing)\\b", "reason": "Say what was used or done." },
+  { "id": "spearheaded", "pattern": "\\bspearhead(?:s|ed|ing)?\\b", "reason": "Say led, started or built." },
+  { "id": "passionate", "pattern": "\\bpassion(?:ate|ately)?\\b", "reason": "Show the interest through a fact." },
+  { "id": "proven_track_record", "pattern": "\\b(?:proven\\s+)?track\\s+record\\b", "reason": "State the result itself." },
+  { "id": "results_driven", "pattern": "\\bresults?[\\s-](?:driven|oriented)\\b", "reason": "State the result itself." },
+  { "id": "detail_oriented", "pattern": "\\bdetail[\\s-]oriented\\b", "reason": "Empty self-description." },
+  { "id": "team_player", "pattern": "\\bteam\\s+player\\b", "reason": "Empty self-description." },
+  { "id": "utilized", "pattern": "\\butili[sz](?:e|es|ed|ing)\\b", "reason": "Say used." },
+  { "id": "cutting_edge", "pattern": "\\b(?:cutting|bleeding)[\\s-]edge\\b", "reason": "Name the thing instead." },
+  { "id": "world_class", "pattern": "\\b(?:world[\\s-]class|best[\\s-]in[\\s-]class)\\b", "reason": "Unsupported praise." },
+  { "id": "seamless", "pattern": "\\bseamless(?:ly)?\\b", "reason": "Say what worked and how." },
+  { "id": "synergy", "pattern": "\\bsynerg(?:y|ies|istic)\\b", "reason": "Say what the teams did together." },
+  { "id": "game_changer", "pattern": "\\bgame[\\s-]chang(?:er|ers|ing)\\b", "reason": "Unsupported praise." },
+  { "id": "hit_the_ground", "pattern": "\\bhit\\s+the\\s+ground\\s+running\\b", "reason": "Cliche." },
+  { "id": "thrilled", "pattern": "\\b(?:thrilled|excited)\\s+to\\s+(?:apply|submit)\\b", "reason": "Open with something specific." },
+  { "id": "wealth_of", "pattern": "\\bwealth\\s+of\\s+(?:experience|knowledge)\\b", "reason": "Name the experience." },
+  { "id": "delve", "pattern": "\\bdelv(?:e|es|ed|ing)\\b", "reason": "Stock wording." },
+  { "id": "testament", "pattern": "\\btestament\\s+to\\b", "reason": "Stock wording." }
+]
