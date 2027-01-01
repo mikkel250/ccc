@@ -14,6 +14,28 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │       ├── tailor-cv/route.ts    # POST /api/tailor-cv — main CV generation endpoint
 │       └── lib/                  # All business logic lives here
 │           ├── llm.ts            # Multi-provider LLM client
+│           ├── cli-provider.ts   # `cli` provider: Claude Code on the owner's machine (CLI_PROVIDERS_ENABLED; refused on hosted and CI)
+│           ├── cli-tools.ts      # Per-tool argv and stdout reading for the `cli` provider
+│           ├── cli-process.ts    # Spawn one CLI without a shell; gone on timeout or abort
+│           ├── cv-pipeline/      # Multi-step CV pipeline (not yet on a public route)
+│           │   ├── types.ts      # Shared contracts: Pack, Fact, Plan, Draft, Issue, result
+│           │   ├── pack.ts       # loadPack — private pack (CV_PACK_DIR) to citable facts
+│           │   ├── role-kinds.ts # loadRoleKinds — config/cv/role-kinds/*.json
+│           │   ├── check-config.ts # loadCheckConfig — config/cv/*.json word lists and patterns
+│           │   ├── text-signals.ts # Numbers, years, hedges and terms read from text
+│           │   ├── check.ts      # checkDraft — code check of a draft against its cited facts
+│           │   ├── prompts.ts    # Prompt builders: plan, write, review, revise, verify
+│           │   ├── parse.ts      # Model answer to validated Plan, Draft, review, verify
+│           │   ├── step-runner.ts # One model step over a chain of models + telemetry rows
+│           │   ├── pipeline.ts   # runCvPipeline — the orchestrator
+│           │   ├── live.ts       # createLivePipelineDeps — pack, chat(), check, builders, renderer
+│           │   ├── assemble.ts   # Draft + pack to PrintableCv / PrintableLetter
+│           │   ├── printable.ts  # Printable types and the printable-text rule
+│           │   ├── letter-forms.ts # Closed forms for the letter's greeting and closing
+│           │   ├── cv-docx.ts / letter-docx.ts # Printable to .docx
+│           │   ├── docx-text.ts  # .docx to plain text (examples, built documents)
+│           │   ├── strict-xml.ts # Strict XML reading for docx-text and render
+│           │   └── render.ts     # .docx to PDF (LibreOffice) + page inspection (poppler)
 │           ├── curator-prompt.ts # JSON curator prompt (Langfuse cv-curator-json + fallback)
 │           ├── curation-mode.ts  # strict|flexible curation policy
 │           ├── master-cv.ts      # MASTER_CV_JSON / MASTER_CV_PATH loader
@@ -56,6 +78,8 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │           ├── eval-extract.ts    # JD metadata extraction (legacy eval helpers)
 │           ├── eval-format.ts     # 8-part format compliance checker
 │           └── eval-cv-helpers.ts # parseEvalModels / artifact payload helpers
+├── config/cv/                    # Public code-check config: characters, banned phrases, absolutes, qualifiers, known tools, conditional topics
+│   └── role-kinds/               # One JSON file per role kind (sections, page and word targets)
 ├── knowledge-base/
 │   └── test-jds/                 # Raw recruiter JD fixtures (smoke default)
 ├── references/json-curator/      # Port refs: schema, sample, resume_builder.js, curator prompt
@@ -64,6 +88,9 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   └── providers.ts              # Provider type + KNOWN_PROVIDERS leaf registry
 ├── scripts/
 │   ├── create-langfuse-prompts.ts  # Publish cv-curator-json (production) from the fallback text
+│   ├── cv-eval-set.ts             # Shared by the CV eval scripts: eval set, flags, stop signals
+│   ├── cv-eval-baseline.ts        # Manual: single-call tailor on the private eval set → tmp/eval/
+│   ├── cv-eval-pipeline.ts        # Manual: CV pipeline on the private eval set → tmp/eval/<name>/
 │   ├── e2e-tailor-cv.ts           # npm run smoke — live API + artifacts
 │   ├── gmail-auth.ts              # npm run gmail:auth — mint GMAIL_REFRESH_TOKEN
 │   ├── gmail-list.ts              # npm run gmail:list — labeled message ids
@@ -84,6 +111,9 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 ├── tests/
 │   ├── e2e/api.e2e.ts                     # Playwright API checks (Bearer / bypass)
 │   ├── curator-prompt.test.ts             # Curator prompt contract
+│   ├── cv-pipeline/*.test.ts              # One file per cv-pipeline module (invented pack in tests/fixtures/cv-pack/)
+│   ├── cli-provider.test.ts / cli-process.test.ts / cli-tools.test.ts # `cli` provider against a stand-in CLI
+│   ├── cv-eval-*.test.ts                  # CV eval scripts, run as child processes with no provider key
 │   ├── json-docx-builder.test.ts          # Builder + regen CLI
 │   ├── smoke-helpers.test.ts              # Artifact redaction
 │   ├── master-cv.test.ts / cv-schema.test.ts

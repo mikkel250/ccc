@@ -13,7 +13,7 @@ In-demand professionals get more recruiter inbound than they can answer honestly
 
 Win with one deep, honest career record and a writer that is allowed to write. Facts are fixed and wording is free: the pipeline may rephrase, combine, shorten and reorder for the job, but it never adds a number, tool, scope or outcome, and never drops a qualifier such as "estimated" or "proof of concept". Quality comes from profile depth and from that rule being checked in code, not from a thin ChatGPT paste.
 
-The tailor is a short pipeline, not one call (owner, 2026-12-31): plan, write, check in code, review in a fresh context, revise once, check again, render and check the page. The same backend serves unattended inbound drafts (scan → CV → reply + attach), on-demand JDs from the web UI, and queued applications for the owner's job-application bot.
+The tailor is a short pipeline, not one call (owner, 2026-12-31): plan, write, check in code, review in a fresh context, revise once, check again, render and check the page. The same backend serves unattended inbound drafts (scan → CV → reply + attach), on-demand JDs from the web UI, and queued applications for the owner's job-application bot. Until `TAILOR_PIPELINE=v2` is wired, the route and the inbox scan still run the single-call `runTailorCore`; only the eval script runs the pipeline.
 
 Each application is a CV and a one-page cover letter. The CV is at most two pages (one for hourly work). Limits are met by cutting the weakest words, never by shrinking type, margins or spacing.
 

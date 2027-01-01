@@ -40,6 +40,7 @@ Drain: no `lfg` row is open, so Drain has nothing to pick. Inbox product contrac
 | M8.5 | Thread draft + attach + body | done | [gmail thread draft](./2026-09-06-007-feat-gmail-thread-draft-plan.md) (PR #51) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R10, R11, R13 | Local scan creates a Gmail reply draft with body and CV `.docx` | |
 | M8.6 | Railway schedule for the same scan job | done | [railway inbox cron](./2026-09-06-008-feat-railway-inbox-cron-plan.md) (PR #52; the second Railway service is an operator step tracked in the finish-line plan) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R14 | Deploy scans while the laptop is closed; reruns skip processed ids | |
 | | Per-user tailor rate-limit keys | done | [per-user tailor rate-limit keys](./2026-11-11-0004-feat-session-id-rate-limit-plan.md) (PR #76) | Signed-in BFF users sharing loopback get independent tailor ceilings | |
+| | Production ops runbook and fail-closed startup | done | [production ops runbook](./2026-11-16-0921-feat-production-ops-runbook-plan.md) | Runbook at [`docs/arch/production-ops.md`](../arch/production-ops.md); a production start without `TAILOR_API_KEY` exits | |
 
 M5–M6 numbering here is the *current* board. Historical “M5 tenure honesty” / “M6 holistic smoke judge” from the first README pass are retired or parked below — do not treat those old labels as live work.
 

@@ -59,10 +59,10 @@ All new pipeline code lives in `app/api/lib/cv-pipeline/`; tests in `tests/cv-pi
 3. **Write.** Input: plan, only the planned facts, voice guide, avoid list, role-kind config, one or two examples (style reference only). Output: `Draft` JSON with fact ids on every line.
 4. **Check in code.** `checkDraft` returns `Issue[]`. No model involved.
 5. **Review.** Fresh context, a different model when one is configured. Input: JD, the draft as text, the planned facts, the avoid list. Not the plan. Output: `ReviewProblem[]`, no score.
-6. **Revise once.** Input: draft, code issues, reviewer problems, facts, voice. Then step 4 again.
+6. **Revise once.** Input: draft, code issues, reviewer problems, facts, voice. Then step 4 again. A revision that fails more checks than the first draft, or cannot be printed, is not kept.
 7. **Render.** Build `.docx`, render PDF with LibreOffice, inspect with poppler. Over the page limit: drop the lowest-priority bullet and re-render, up to `CV_PIPELINE_MAX_TRIMS`. Priority 5 bullets are never dropped; a CV that is still over the limit is reported as `cv_over_page_limit`. Type, margins and spacing never change.
 8. **Verify.** One model call on the text that will be sent (after the revision and any cut for length). Input: the JD, each line that can hold a claim with its label and fact ids, and only the facts those lines cite. Output: a verdict for every line; an answer that skips a line is refused. A line judged to say more than its evidence is a `claim_unsupported` error, and a verify step that could not run is a `step_failed` error, so an unverified draft is never `ready`. It triggers no further revision. Added December 31, 2026, after two review rounds showed the code check cannot judge meaning (which thing a number counts, whether a verb is stronger than the fact); the code check is now a tracing check and this step judges meaning.
-9. **Result.** `ready` when no `error` issue remains; otherwise `needs_review` with the issues. Nothing is passed quietly.
+9. **Result.** `ready` when no `error` issue remains; otherwise `needs_review` with the issues. Nothing is passed quietly. Reviewer problems left in place block `ready` only for `CV_PIPELINE_BLOCKING_REVIEW_KINDS` (overclaim, avoid_list, mismatch); others are warnings.
 
 ## Rules the code check enforces
 
@@ -134,8 +134,8 @@ Requirements:
 ### U3: documents and rendering (worker, mid tier)
 
 1. `docxToText(buffer): Promise<string>`: paragraphs in order, tabs kept, bullets marked. One generic error for any input that is not a readable `.docx`.
-   - Archive: `jszip` (a direct dependency at the version `docx` already installs), loaded with `checkCRC32: true`, so every entry is checked against the CRC and size in the central directory. Local headers and data descriptors are not consulted. There is no hand-written ZIP code.
-   - Limits: the file may not exceed `CV_DOCX_MAX_BYTES`; a measuring pass stops as soon as the parts together inflate past the same limit, before the CRC check inflates them in full; `word/document.xml` is streamed against `CV_DOCX_TEXT_MAX_BYTES`.
+   - Archive: `jszip` (a direct dependency at the version `docx` already installs); only `word/document.xml` is inflated. Other entries and CRCs are not checked (decision 25). There is no hand-written ZIP code.
+   - Limits: the file may not exceed `CV_DOCX_MAX_BYTES`; `word/document.xml` is streamed against `CV_DOCX_TEXT_MAX_BYTES`.
    - XML: `saxes` (direct dependency) through `strict-xml.ts`, which `render.ts` also uses. Every error the parser reports is fatal, so no partial text is returned. A DOCTYPE is refused (`render.ts` allows poppler's, which has no internal subset), no entity is ever expanded beyond the five predefined ones, and only XML 1.0 in UTF-8 is read. There is no hand-written XML reader (`xml-reader.ts` is gone).
 2. `buildCvDocx(doc: PrintableCv): Promise<Buffer>` and `buildLetterDocx(doc: PrintableLetter): Promise<Buffer>`. Define `PrintableCv` and `PrintableLetter` in `cv-pipeline/printable.ts`:
    - `PrintableCv`: `name`, `headline`, `contactLine`, `links[]` (`label`, `url`), `summary`, `sections[]` in print order, where a section is experience (optional `heading`, printed in place of `Experience`, so a CV may hold several experience sections; `roles[]`: `title`, `years`, `blurb?`, `projects[]` of `{ heading, tech?, bullets[] }`, `bullets[]`), side projects (`{ name, linkLabel?, linkUrl?, bullets[] }[]`), skills (`{ category, items }[]` printed `Category: items`), education (`string[]` on one line joined with ` | `) or certifications.
