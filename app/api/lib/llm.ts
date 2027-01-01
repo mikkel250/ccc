@@ -121,7 +121,8 @@ function getAnthropic(options?: ChatOptions): Anthropic {
     if (!apiKey) {
       throw new Error('ANTHROPIC_API_KEY is not configured');
     }
-    anthropicClient = new Anthropic({ apiKey });
+    // chat() records redacted generations. Do not let the SDK export a second trace.
+    anthropicClient = new Anthropic({ apiKey, openTelemetry: false });
   }
   return anthropicClient;
 }
@@ -601,8 +602,8 @@ export async function callAnthropic(
   systemPrompt: string,
   options: ChatOptions = {}
 ): Promise<ChatResponse> {
-  const { maxTokens: defaultMaxTokens, temperature: defaultTemperature } = getLLMConfig();
-  const { temperature = defaultTemperature, maxTokens = defaultMaxTokens, model: rawModel } = options;
+  const { maxTokens: defaultMaxTokens } = getLLMConfig();
+  const { maxTokens = defaultMaxTokens, model: rawModel } = options;
 
   if (!rawModel) throw new Error('model is required for callAnthropic');
 
@@ -622,7 +623,6 @@ export async function callAnthropic(
       model,
       system: systemPrompt,
       messages: claudeMessages,
-      temperature,
       max_tokens: maxTokens,
     },
     options.signal ? { signal: options.signal } : undefined,
