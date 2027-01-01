@@ -459,7 +459,8 @@ export async function getCuratorPrompt(mode?: CurationMode): Promise<{
     };
   } catch (error) {
     console.warn(
-      `Langfuse prompt fetch failed for "${promptName}", using hardcoded fallback:`,
+      "Langfuse prompt fetch failed for \"%s\", using hardcoded fallback:",
+      promptName,
       error instanceof Error ? error.message : String(error)
     );
     return {
