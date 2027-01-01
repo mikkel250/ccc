@@ -2,7 +2,7 @@
 
 Working notes for the [CV pipeline plan](./2026-12-31-001-feat-cv-pipeline-plan.md), kept current so a new session can pick up. No private text here: no pack content, no generated documents, no client names.
 
-Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not created yet.
+Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: `ci/security-scans` in `~/coding/worktrees/ccc-frontend/security-scans`.
 
 ## Done
 
@@ -17,7 +17,9 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-**Astra shift, 2027-01-01: resume at step 5 under “Astra shift”.** PR #97 merged. Parent checks, both live probes, U2 character scan and all five reviews complete. U1 and U2 each need one fix round. No workers or evals running. See the shift checkpoint and review log before the original handoff below:
+**Astra shift, 2027-01-01: steps 1–7 done through quality round 1.** See “Shift results” below. Next: independent Opus review after switching back, private manifest review, then the remaining quality work. Do not start the blind comparison on this shift. The following December handoff is historical.
+
+### Original handoff (superseded)
 
 1. **PR #97 (security scans).** Fix worker finished at `e3bff84` in `~/coding/worktrees/CCC/security-scans`, not pushed. The parent has not rerun anything at that head yet. Rerun lint, tests, build, `npm run security` and the self-test there, do the privacy check on the diff, push, answer the three CodeRabbit threads, run one Astra recheck on `e5a6f2c..e3bff84`, merge when CI is green on the final head. Then side-lane steps 3 to 5. Worker notes: `tmp/handoff-notes.md` in that worktree.
 2. **U2 (fact checks).** Redesign finished at `9a1637b`; the worker reports lint, build and 1780 tests passing. The parent has not rerun them. First load the real pack and look for characters outside the checker's closed set (the worker's main open risk: an arrow or a comparison sign inside a fact blocks every line that cites it, and a revision cannot fix that). Then one Astra review plus one adversarial pass of `ac0cd41..9a1637b`, then merge into `feature/cv-pipeline`.
@@ -87,7 +89,16 @@ The owner is running this goal on Astra for a while to save Claude quota, then s
 
 Do not start the blind comparison during the shift: its judge must be a different family from the writer models under test, and it needs the cross-family setup decided with the Claude session back.
 
-**Shift checkpoint (2027-01-01)**
+**Shift results (2027-01-01)**
+
+- Merged `origin/main` including PRs #96 and #97 into the pipeline (`a7502d4`). Kept the two unused modules deleted, retained the document dependencies and excluded ignored `tmp/` artifacts from the production TS build. All 289 initial build errors were from detached snapshots and local scratch files. No tracked source was excluded.
+- U1 `2155eb2` and U2 `ce4dc54` merged as `b230ec6` and `5de1987`. Parent reran lint, tests and build: 1,241 and 1,797 passed respectively, eight skips each. Claude is the sole local provider. Cherry-picked `64d79b2` and `5448ff3` as `b8678a5` and `35ec418`. The live checker signature was compatible without changes.
+- First integrated trial `tmp/eval/astra-wiring/`: 226 s, two CV pages, one letter page, `needs_review` with four project-scope errors and six warnings. The integration checks also found ten CLI log-capture failures after the logging format change and Semgrep findings. `afd0712` fixed the capture, sanitized evaluator failures and addressed the scanner findings; two narrow regex exceptions documented in `docs/test/security-scans.md`.
+- Quality round 1 `4eb71a4..77d35cb`: support sections and links, normal name case, copied punctuation, scoped project evidence, tighter bullets, summary and letter guidance. `tmp/eval/astra-quality1/`: 197 s, **ready**, five successful steps, two CV pages and one letter page. Both experience headings present, no em dashes in either PDF. Two warnings remain: reviewer concern on the opening letter paragraph and one CV orphan. Both trials used Claude Sonnet at high effort on subscription (2 of 3 allowed; $0 incremental API spend). This is one invented JD, not a blind quality verdict.
+- Parent checked `77d35cb`: lint, build, 2,179 tests passed (3 skipped), all local scans and self-test passed. The private pack loads without a manifest; do not assume client-name rules or a reference example are configured. U4 still needs independent review. The live evaluator is wired, not the public route.
+- Queue triage: owner authorized safe merges. `review-pr` currently selects Claude as lead, so new mandatory PR reviews must wait until the Codex-only shift ends. Backend #84–86 and #91–94 need base updates; #85 and #86 conflict. #98 fails on an OpenTelemetry peer conflict, #101 on TS2769 in `llm.ts`; #99, #100 and #102 are unreviewed major updates. Frontend #39 and #41 conflict, #60 fails registration tests; no remaining PR had a verified current required review. No settings changes.
+
+**Earlier shift checkpoint (superseded)**
 
 - Parent reran lint, tests and build at all three clean heads. U1 `ce44c2a`: 1,377 passed; U2 `9a1637b`: 1,780 passed; #97 `e3bff84`: 1,030 passed. Each had eight skips and no failures. Logs in each worktree's `tmp/astra/`.
 - #97 `npm run security` and `bash scripts/security/selftest.sh` passed locally. Local zizmor 1.34.0 vs CI pin 1.33.1; no local online audits (`GH_TOKEN` unset). CI still required on the final head.
@@ -102,7 +113,12 @@ Do not start the blind comparison during the shift: its judge must be a differen
 
 | Branch | Commit range | What | Merged into `feature/cv-pipeline`? |
 |---|---|---|---|
-| `feature/cv-pipeline` | `e35d308` through the review checkpoint commit | Progress notes only; no code | Yes |
+| `feature/cv-pipeline` | `e35d308..73ee0c9` | Progress notes only | Yes |
+| `feature/cv-pipeline` | `a7502d4` | Main merge resolution and ignored scratch files | Yes |
+| `unit/u1-cli-provider` | `ce44c2a..2155eb2` | Claude only, wrapped echo protection | Yes |
+| `unit/u2-fact-checks` | `9a1637b..ce4dc54` | Seven tracing fixes | Yes |
+| `feature/cv-pipeline` | `35ec418..77d35cb` | Integration fixes, shared display fields, quality prompts | Yes |
+| Frontend `ci/security-scans` | `8df8132..e627ccd` | Scans, pinned CI, compatible lock updates | Separate repo |
 
 ## First end-to-end run (2026-12-31)
 
@@ -198,8 +214,7 @@ Collected here as they come up; none of them blocks the build.
 
 - Does production's `MASTER_CV_JSON` carry the `version` key? If it does, production tailoring is failing with a 503 today.
 - Your local `.env` has `TAILOR_REASONING_EFFORT=max`, which makes today's tailor fail on the configured model (see Findings). Set it to `high` unless you chose `max` on purpose.
-- The second Codex account is set up in Pi as a custom provider with a key, so the CV tool cannot tell it is a subscription and refuses it (decision 27). Only the first account (`openai-codex`, signed in through Pi's login) is usable by the tool. Nothing switches accounts either way.
-- OpenAI models run through Pi's `openai-codex` provider (decisions 9 and 15). OpenAI's published guidance allows ChatGPT-plan sign-in for local personal projects but does not name Pi. If you would rather not rely on that reading, remove the `cli/pi/openai-codex/...` entries from the model chains; nothing else depends on them.
+- The local provider accepts Claude only. Remove any `cli/pi`, `cli/cursor` or `cli/codex` entries before using it. The direct API integrations are unchanged.
 
 ## Review log
 
@@ -214,8 +229,8 @@ Collected here as they come up; none of them blocks the build.
 | U3 round 2, `c4f5453..233445e` | Astra recheck | All six closed. Residual: 1 P1 (output of one input block buffered past the limit), 1 P2 (an alias entry name could replace the document part) | P2 fixed in `aeffc82`; P1 accepted and documented (decision 32). Merged |
 | U1 redesign, `6e9f409..d18e2ea` | Astra review of the whole unit, plus Astra adversarial pass | Review: 4 P1, 3 P2. Adversarial: 1 P0 (Pi trusts a provider name, not a login), 6 P1, 1 P2; the two earlier P0s confirmed closed. Blocked | round 3 done at `ce44c2a` (worker's report: all addressed); recheck not run yet |
 | U2 fixes, `edb0f06..4bfd870` | Astra recheck, plus Astra adversarial pass | Recheck: 4 of 10 closed, 6 partly; 8 P1 remaining or new. Adversarial: 13 false passes (several P0). Blocked | redesign done at `9a1637b` (new gaps in the same contract, so no patch round); review of the redesign not run yet |
-| U1 `d18e2ea..ce44c2a` | Astra recheck and adversarial | Combined 1 P0 (relative HOME can change Pi credential location), 2 P1 (stale retry error from an earlier Pi run, wrapped prompt echo on all tools) | 0 fixed; Claude-only stop rule applies |
-| U2 `ac0cd41..9a1637b` | Astra review and adversarial | Combined 1 P0 (exact dotted-I client name), 5 P1 (monthly savings colon label, C++ vs C# role masks, semicolon followed by explicit ban, company Nine masks nine million, coordinated no outages or data loss), 1 P2 (fact ID range joined by dash) | 0 fixed; deterministic tracing cases, not deferred to semantic verify |
+| U1 `d18e2ea..ce44c2a` | Astra recheck and adversarial | Combined 1 P0 (relative HOME can change Pi credential location), 2 P1 (stale retry error from an earlier Pi run, wrapped prompt echo on all tools) | All 3 addressed in `2155eb2` by dropping Pi and Cursor and handling wrapped echoes |
+| U2 `ac0cd41..9a1637b` | Astra review and adversarial | Combined 1 P0 (exact dotted-I client name), 5 P1 (monthly savings colon label, C++ vs C# role masks, semicolon followed by explicit ban, company Nine masks nine million, coordinated no outages or data loss), 1 P2 (fact ID range joined by dash) | All 7 reproduced and fixed in `ce4dc54`; none deferred to semantic verify |
 | PR #97 `e5a6f2c..e3bff84` | Astra recheck and whole-PR privacy pass | All seven fixes verified, no new issues | Merged at `db042c9` |
 | PR #97 security scans | `review-pr --full`: Astra adversarial, CodeRabbit (local pass and on GitHub), frontier lead | Adversarial: 4 P2, 1 P3. CodeRabbit: 1 major, 3 minor (two repeat a P2). Frontier lead: failed to return a review, not retried | 7 items fixed locally at `e3bff84`, not pushed; recheck not run yet; declined: 1 P3 (see side lane, step 1) |
 | PR #96 dependency upgrade | `review-pr --full`: Astra adversarial, CodeRabbit, frontier lead | Adversarial: 2 P3 (test strength). CodeRabbit: 1 question. Frontier: 3 findings, none P0 or P1 | all fixed in the branch; CI green on the final head; merged |
