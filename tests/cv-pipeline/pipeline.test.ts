@@ -1261,7 +1261,7 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     assert.deepEqual(bulletsOf(result), ["E0-A with about 40", "E0-B", "E1-A"]);
   });
 
-  it("rewrites a line that still holds the words of a blocking reviewer problem, and no longer reports the problem", async () => {
+  it("makes no repair call for a blocking reviewer problem alone: the repair is never shown one, and it stands", async () => {
     const led = draftJson({ summary: "I led the migration." });
     const { deps, requests } = harness(
       {
@@ -1269,17 +1269,38 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
         write: [led],
         review: [reviewJson([{ where: "cv.summary", kind: "overclaim", quote: "led the migration", problem: "PROBLEM-MARKER The facts say he helped.", fix: "FIX-MARKER" }])],
         revise: [led],
-        repair: [repairJson([{ where: "cv.summary", text: "I helped with the migration." }])],
       },
       REPAIR_ON
     );
     const result = succeeded(await runCvPipeline(deps, INPUT));
-    const repair = requests[5].prompt.user;
-    assert.ok(repair.includes("wrong: [reviewer: overclaim]") && repair.includes("PROBLEM-MARKER") && repair.includes("FIX-MARKER"));
-    assert.equal(result.status, "ready");
-    assert.deepEqual(result.issues, []);
-    assert.deepEqual(result.reviewerNotes.filter((note) => note.includes("PROBLEM-MARKER")), []);
-    assert.deepEqual(askedLabels(requests[6].prompt), ["cv.summary"]);
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "revise", "verify"]);
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["review_unresolved@cv.summary"]);
+  });
+
+  it("repairs the verify fault of a line that also holds a blocking reviewer problem, and keeps the problem whatever the new line says", async () => {
+    // The reviewer's point is that the CV shows no training. Dropping "also" takes its quote out of the letter and answers nothing.
+    const trained = draftJson({ letter: ["I also trained staff OVERSTATED.", "Closing paragraph."] });
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [trained],
+        review: [reviewJson([{ where: "letter.p0", kind: "mismatch", quote: "I also trained staff", problem: "PROBLEM-MARKER The CV shows no training.", fix: "FIX-MARKER" }])],
+        revise: [trained],
+        unsupportedText: { OVERSTATED: "REASON-MARKER" },
+        repair: [repairJson([{ where: "letter.p0", text: "I trained staff." }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "revise", "verify", "repair", "verify"]);
+    const repair = requests[5].prompt;
+    assert.ok(repair.user.includes("wrong: [claim_unsupported]") && repair.user.includes("REASON-MARKER"), "the verify fault is sent");
+    for (const shown of ["PROBLEM-MARKER", "FIX-MARKER", "reviewer", "mismatch"]) assert.ok(!`${repair.system}\n${repair.user}`.includes(shown), `${shown} is not sent to the repair`);
+    assert.ok(result.letterText?.includes("I trained staff."), "the verify fault was repaired");
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["review_unresolved@letter.p0"]);
+    assert.ok(result.issues.some((issue) => issue.code === "review_unresolved" && issue.message.includes("PROBLEM-MARKER")));
   });
 
   it("makes no repair call when no line is at fault, or when the repair is turned off", async () => {

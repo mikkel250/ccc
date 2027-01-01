@@ -710,8 +710,15 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     stepIssues.push({ code: "step_failed", severity: "error", where: "verify", message: "The verify step did not complete, so the lines were not checked against their evidence." });
   }
 
-  // 8. Repair once the lines still at fault, each on its own, and verify again what changed. Without
-  // the first verdicts nothing vouches for the lines a repair leaves alone, so then there is none.
+  // The reviewer's problems that the revision and the cuts left in place, settled here: the repair
+  // below is not shown them and clears none. Dropping a quoted word answers no problem, and no check
+  // can confirm that a rewrite did, so each stands at its line whatever the repaired line says. The
+  // repair moves no line, so the labels still name the same lines afterwards.
+  const standingProblems = unresolvedProblems(problems, reviewedLines, printedLines(draft));
+
+  // 8. Repair once the lines still at fault (a code check error or a failed verdict), each on its
+  // own, and verify again what changed. Without the first verdicts nothing vouches for the lines a
+  // repair leaves alone, so then there is none.
   if (verified.ok) {
     const repaired = await repairOnce(
       {
@@ -741,7 +748,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       },
       { draft, built, cvLayout, ...(letterLayout ? { letterLayout } : {}) },
       verdicts,
-      { checkIssues: check(draft), blockingProblems: unresolvedProblems(problems, reviewedLines, printedLines(draft)).filter(blocking) }
+      check(draft)
     );
     if (!repaired.ok) return failure(repaired.step, "aborted", steps);
     ({ draft, built, cvLayout, letterLayout } = repaired.rendering);
@@ -782,9 +789,8 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     orphans("layout.letter", letterLayout.inspection);
   }
 
-  // 9. Result. Reviewer problems that the revision and the repair left in place are reported, never dropped.
-  const remaining = unresolvedProblems(problems, reviewedLines, printedLines(draft));
-  const reviewIssues: Issue[] = remaining.map((problem) => ({
+  // 9. Result. Reviewer problems that stood before the repair are reported, never dropped.
+  const reviewIssues: Issue[] = standingProblems.map((problem) => ({
     code: "review_unresolved",
     severity: blocking(problem) ? "error" : "warn",
     where: problem.where,
@@ -809,7 +815,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     curatedJson: built.curatedJson,
     gaps: plan.gaps,
     reviewerNotes: [
-      ...remaining.map((problem) => `${problem.kind} at ${problem.where === REVIEW_WHERE ? "the draft" : problem.where}: ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`),
+      ...standingProblems.map((problem) => `${problem.kind} at ${problem.where === REVIEW_WHERE ? "the draft" : problem.where}: ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`),
       ...notes,
     ],
     roleKind: roleKind.id,

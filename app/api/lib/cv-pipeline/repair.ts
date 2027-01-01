@@ -29,7 +29,7 @@ import {
   type StepPrompt,
 } from "./prompts";
 import type { StepResult } from "./step-runner";
-import type { CvPipelineInput, Draft, Issue, LineReplacement, Pack, PdfInspection, Plan, ReviewProblem, UnsupportedLine } from "./types";
+import type { CvPipelineInput, Draft, Issue, LineReplacement, Pack, PdfInspection, Plan, UnsupportedLine } from "./types";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -314,14 +314,6 @@ export interface RepairContext {
   cancelled: () => boolean;
 }
 
-/** What was at fault in the draft the verify step read. */
-export interface RepairFindings {
-  /** The code check's issues. */
-  checkIssues: Issue[];
-  /** The reviewer's problems of a blocking kind that still stand, each at the line that holds its words. */
-  blockingProblems: ReviewProblem[];
-}
-
 export type RepairOutcome =
   /** The caller's signal fired during `step`. */
   | { ok: false; step: "repair" | "verify" }
@@ -336,7 +328,12 @@ function notCompleted(message: string): Issue {
  * Repairs, once, the lines of `first` that are at fault, and in the same call
  * asks for sound lines that print ending in a single word to be shortened.
  * `verdicts` holds the verify step's verdicts on `first` and is given those
- * of the second verify.
+ * of the second verify. `checkIssues` are the code check's issues on `first`.
+ *
+ * A fault is a code check error or a failed verdict, and nothing else. The
+ * reviewer's problems are not sent: whether one has been answered is a
+ * judgement no check here can confirm, so the repair clears none, and the
+ * caller reports every one that stood before it.
  *
  * The repaired draft is returned only when every replacement passed
  * `applyReplacements`, the documents still fit their pages, and the verify
@@ -352,7 +349,7 @@ function notCompleted(message: string): Issue {
  * which has its verdict from the first verify under the same label, text and
  * citations.
  */
-export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts, findings: RepairFindings): Promise<RepairOutcome> {
+export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts, checkIssues: Issue[]): Promise<RepairOutcome> {
   const unchanged = (notes: string[] = [], issues: Issue[] = []): RepairOutcome => ({ ok: true, rendering: first, notes, issues });
   if (ctx.settings.maxLines === 0) return unchanged();
 
@@ -362,15 +359,9 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
   };
   const replaceable = (draft: Draft): ReplaceableLine[] => listReplaceableLines(ctx.printed(draft), ctx.pack);
 
-  const faults: LineFault[] = [
-    ...[...findings.checkIssues, ...verdictIssues(verdicts, claimLines(first.draft))]
-      .filter((issue) => issue.severity === "error")
-      .map((issue) => ({ where: issue.where, report: `[${issue.code}] ${issue.message}` })),
-    ...findings.blockingProblems.map((problem) => ({
-      where: problem.where,
-      report: `[reviewer: ${problem.kind}] "${problem.quote}": ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`,
-    })),
-  ];
+  const faults: LineFault[] = [...checkIssues, ...verdictIssues(verdicts, claimLines(first.draft))]
+    .filter((issue) => issue.severity === "error")
+    .map((issue) => ({ where: issue.where, report: `[${issue.code}] ${issue.message}` }));
   const firstLines = replaceable(first.draft);
   const orphans = new Map([
     ...(first.cvLayout.ok ? orphanLines(firstLines, "cv.", first.cvLayout.inspection.orphans) : []),
