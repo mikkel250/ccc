@@ -196,11 +196,26 @@ export function modelRuns(): FakeCliInvocation[] {
   return invocations().filter((i) => i.argv[0] !== "auth");
 }
 
-/** Wait until the fake has written a record with `key` set. */
-export async function untilRecorded(key: string): Promise<void> {
-  while (!records().some((r) => r[key])) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+const WAIT_POLL_MS = 20;
+/** Under the 10 s limit the waiting tests set, so the wait fails with its own message first. */
+const WAIT_DEADLINE_MS = 8_000;
+
+/**
+ * Wait until `condition` holds, looking every few milliseconds. Throws at the
+ * deadline: a wait with no end turns one failing test into a test run that
+ * never finishes.
+ */
+export async function waitUntil(condition: () => boolean, what: string, deadlineMs: number = WAIT_DEADLINE_MS): Promise<void> {
+  const giveUpAt = Date.now() + deadlineMs;
+  while (!condition()) {
+    if (Date.now() >= giveUpAt) throw new Error(`Timed out after ${deadlineMs} ms waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
   }
+}
+
+/** Wait until the fake has written a record with `key` set. */
+export function untilRecorded(key: string): Promise<void> {
+  return waitUntil(() => records().some((r) => r[key]), `the fake CLI to record "${key}"`);
 }
 
 export function isAlive(pid: number): boolean {

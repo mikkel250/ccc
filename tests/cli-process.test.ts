@@ -18,6 +18,7 @@ import {
   runCliProcess,
   type CliProcessInput,
 } from "../app/api/lib/cli-process";
+import { waitUntil } from "./helpers/fake-cli";
 
 let workDir: string;
 
@@ -207,10 +208,8 @@ describe("runCliProcess process tree", () => {
     ];
   }
 
-  async function untilExists(file: string): Promise<void> {
-    while (!existsSync(file)) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+  function untilExists(file: string): Promise<void> {
+    return waitUntil(() => existsSync(file), "the helper's pid file");
   }
 
   /** A killed helper stays visible until init reaps it; wait a bounded moment. */
@@ -398,9 +397,7 @@ describe("runCliProcess process listing", () => {
       processListBin: script("listing", 'exec /bin/ps "$@"'),
       signal: controller.signal,
     });
-    while (!existsSync(pidFile)) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await waitUntil(() => existsSync(pidFile), "the helper's pid file");
     controller.abort();
     assert.equal((await pending).aborted, true);
     const giveUpAt = Date.now() + 2_000;
