@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   readFileSync,
   writeFileSync,
@@ -117,6 +118,33 @@ describe("loadMasterCv", () => {
     assert.equal(result.ok, false);
     if (!result.ok) {
       assert.match(result.error, /unavailable/i);
+    }
+  });
+
+  it("fails closed on a FIFO without waiting for a writer (sync and preload)", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "master-cv-fifo-"));
+    const path = join(tempDir, "master.json");
+    execFileSync("mkfifo", ["-m", "600", path]);
+
+    // A blocking open cannot be interrupted in-process, so each loader runs in a child with a timeout.
+    for (const loader of ["loadMasterCv", "preloadMasterCv"]) {
+      const probe = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "tests/fixtures/load-master-cv-probe.ts", loader],
+        {
+          encoding: "utf8",
+          timeout: 15_000,
+          env: { ...process.env, MASTER_CV_JSON: "", MASTER_CV_PATH: path },
+        }
+      );
+      const output = `${loader}: ${probe.stdout}${probe.stderr}`;
+      assert.equal(probe.error, undefined, output);
+      assert.equal(probe.status, 0, output);
+      assert.deepEqual(
+        JSON.parse(probe.stdout),
+        { ok: false, error: "Master CV configuration is unavailable" },
+        output
+      );
     }
   });
 
