@@ -460,11 +460,17 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     kept = again;
   }
 
-  const faultsLeft = (draft: Draft): number => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error").length;
-  if (faultsLeft(kept.draft) > faultsLeft(first.draft)) return unchanged(["The repair was not kept: it left more lines at fault than before."]);
+  const errorsIn = (draft: Draft): Issue[] => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error");
+  const errorsLeft = errorsIn(kept.draft);
+  if (errorsLeft.length > errorsIn(first.draft).length) return unchanged(["The repair was not kept: it left more lines at fault than before."]);
 
+  // Only a line with no error left in the draft that is returned was repaired. One that was rewritten and still fails says so.
+  const atFault = new Set(errorsLeft.map((issue) => issue.where));
+  const repairedNow = mended.filter((where) => !atFault.has(where));
+  const stillAtFault = mended.filter((where) => atFault.has(where));
   const notes = [
-    ...(mended.length > 0 ? [`Repaired after the final checks, then checked and verified again: ${mended.join(", ")}.`] : []),
+    ...(repairedNow.length > 0 ? [`Repaired after the final checks, then checked and verified again: ${repairedNow.join(", ")}.`] : []),
+    ...(stillAtFault.length > 0 ? [`Rewritten after the final checks and still at fault: ${stillAtFault.join(", ")}.`] : []),
     ...(shortened.length > 0 ? [`Shortened to lift a single-word last line, then checked and verified again: ${shortened.join(", ")}.`] : []),
   ];
   return { ok: true, rendering: kept, notes, issues: [] };

@@ -1363,6 +1363,29 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     assert.equal(result.status, "needs_review");
     assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
     assert.deepEqual(bulletsOf(result), ["E0-A still OVERSTATED", "E0-B", "E1-A"]);
+    assert.ok(!result.reviewerNotes.some((note) => /repaired/i.test(note)), "a line that still fails is not called repaired");
+    assert.ok(result.reviewerNotes.some((note) => /still at fault/.test(note) && note.includes("cv.e0.b0")), "a note says the line was rewritten");
+  });
+
+  it("calls repaired only the lines whose fault is gone, when one replacement passes and another still fails", async () => {
+    const { deps } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B OVERSTATED", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON-MARKER" },
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A as the fact has it" }, { where: "cv.e0.b1", text: "E0-B still OVERSTATED" }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b1"]);
+    const repaired = result.reviewerNotes.filter((note) => /^repaired/i.test(note));
+    assert.equal(repaired.length, 1);
+    assert.ok(repaired[0].includes("cv.e0.b0") && !repaired[0].includes("cv.e0.b1"));
+    const rewritten = result.reviewerNotes.filter((note) => /still at fault/.test(note));
+    assert.equal(rewritten.length, 1);
+    assert.ok(rewritten[0].includes("cv.e0.b1") && !rewritten[0].includes("cv.e0.b0"));
   });
 
   it("gives a rejected claim no second opinion when the repair hands back the same words: spaced, capitalised or punctuated otherwise", async () => {
