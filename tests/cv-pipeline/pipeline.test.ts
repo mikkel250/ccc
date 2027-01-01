@@ -765,6 +765,17 @@ describe("runCvPipeline: layout", () => {
     assert.deepEqual(requests.find((request) => request.step === "trim")?.models, ["x/reviser"]);
   });
 
+  it("keeps the longer letter when the shorter one could not be printed, instead of failing the request", async () => {
+    const long = ["one two three four", "five six seven eight"];
+    const { deps } = harness(
+      { plan: [planJson()], write: [draftJson({ letter: long })], review: [reviewJson()], trim: [draftJson({ letter: ["- one two"] })] },
+      { letterWordsPerPage: 5 }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
+    assert.equal(result.letterText, long.join("\n\n"));
+  });
+
   it("keeps the longer letter and needs review when the cut fails, is still too long or breaks a check", async () => {
     const long = ["one two three four", "five six seven eight"];
     for (const trim of [{ fail: "timeout" as const }, draftJson({ letter: ["one two three four five six"] }), draftJson({ letter: ["INVENTED-42"] })]) {
@@ -774,6 +785,22 @@ describe("runCvPipeline: layout", () => {
       assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
       assert.equal(result.letterText, long.join("\n\n"));
     }
+  });
+});
+
+describe("runCvPipeline: a revision that cannot be printed", () => {
+  it("keeps the first draft and needs review, instead of failing the request", async () => {
+    // A leading list mark passes the marker check here, as it passes the code check's character rule; the document guard refuses it.
+    const { deps } = harness({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["FIRST WARNME", 5]] })],
+      review: [reviewJson()],
+      revise: [draftJson({ e0: [["- REVISED", 5]] })],
+    });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["step_failed@revise"]);
+    assert.deepEqual(result.curatedJson, { bullets: ["FIRST WARNME", "E1-A"] });
   });
 });
 

@@ -20,7 +20,8 @@ import {
   type ReasoningEffort,
 } from "../../../../lib/env";
 import { parseNamespacedProvider } from "../../../../lib/providers";
-import { printedDraft } from "./assemble";
+import { assembleDocuments, printedDraft } from "./assemble";
+import { toPrintableText } from "./printable";
 import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
@@ -461,6 +462,17 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   const printed = (candidate: Draft): Draft => printedDraft(candidate, plan, pack, roleKind);
   const printedLines = (candidate: Draft): DraftLineView[] => listDraftLines(printed(candidate), pack);
 
+  /** Whether the .docx builders would print the documents made from a draft: the same guard they apply. */
+  const canPrint = (candidate: Draft): boolean => {
+    const { cv, letter } = assembleDocuments(candidate, plan, pack, roleKind);
+    try {
+      toPrintableText({ cv, letter });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // 4. Review in a fresh context: the job, the draft and the facts, not the plan.
   let problems: ReviewProblem[] = [];
   const reviewedLines = printedLines(draft);
@@ -484,7 +496,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     stepIssues.push({ code: "step_failed", severity: "error", where: REVIEW_WHERE, message: "The review step did not complete, so this draft was not reviewed." });
   }
 
-  // 5. Revise once, then check again. A revision that checks worse is not kept.
+  // 5. Revise once, then check again. A revision that checks worse, or that could not be printed, is not kept.
   let revisionKept = false;
   if (firstIssues.length > 0 || problems.length > 0) {
     const revised = await run(
@@ -494,7 +506,9 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       (answer) => parseDraft(answer, wants)
     );
     if (revised.ok) {
-      if (errorCount(check(revised.data)) <= errorCount(firstIssues)) {
+      if (!canPrint(revised.data)) {
+        stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision held text that cannot be printed, so it was not kept and the problems found were not fixed." });
+      } else if (errorCount(check(revised.data)) <= errorCount(firstIssues)) {
         draft = revised.data;
         revisionKept = true;
       } else {
@@ -555,7 +569,8 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         if (trimmed.ok && trimmed.data.letter) {
           // Only the letter is taken: the CV already fits and has been checked.
           const candidate: Draft = { ...draft, letter: trimmed.data.letter };
-          if (errorCount(check(candidate)) <= errorCount(check(draft))) {
+          // A letter that could not be printed is not taken either: the overrun stays and is reported.
+          if (canPrint(candidate) && errorCount(check(candidate)) <= errorCount(check(draft))) {
             const rebuilt = await deps.build(candidate, plan, roleKind);
             const refit = rebuilt.letterDocx ? await deps.layout(rebuilt.letterDocx) : undefined;
             if (refit?.ok && refit.inspection.pages <= config.maxLetterPages) {
