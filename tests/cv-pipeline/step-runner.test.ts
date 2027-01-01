@@ -118,6 +118,24 @@ describe("runStep", () => {
     assert.deepEqual(result.telemetry.map((row) => row.outcome), ["bad_output", "ok"]);
   });
 
+  it("treats a refused, filtered or otherwise unfinished answer as unusable, even if it parses", async () => {
+    for (const finishReason of ["refusal", "content_filter", "other"] as const) {
+      const { deps, calls } = harness([answer("12", { finishReason }), answer("12", { finishReason }), answer("7")]);
+      const result = await runStep(deps, request(["a/one", "b/two"]));
+      assert.ok(result.ok, finishReason);
+      assert.equal(result.data, 7);
+      assert.equal(result.model, "b/two");
+      assert.deepEqual(result.telemetry.map((row) => row.outcome), ["bad_output", "bad_output", "ok"]);
+      assert.ok(!calls[1].user.includes("12"), "the retry does not quote the answer");
+    }
+  });
+
+  it("reads an answer whose ending the provider did not report", async () => {
+    const { deps } = harness([answer("12", { finishReason: null })]);
+    const result = await runStep(deps, request(["a/one"]));
+    assert.ok(result.ok);
+  });
+
   it("fails with the last outcome when every model is used up, and never invents an answer", async () => {
     const { deps, calls } = harness([answer("x"), answer("y"), new Fail("usage_limit")]);
     const result = await runStep(deps, request(["a/one", "b/two"]));

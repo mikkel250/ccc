@@ -760,8 +760,22 @@ async function callGoogle(
       totalTokens: usage.totalTokens || (usage.promptTokens || 0) + (usage.completionTokens || 0),
     },
     model: model,
-    finishReason: (response as { finishReason?: string | null }).finishReason || null,
+    finishReason: googleFinishReason(response),
   };
+}
+
+/**
+ * How the first candidate ended (`STOP`, `MAX_TOKENS`, `SAFETY`, ...). The SDK
+ * reports it per candidate; a top-level value is read as a fallback.
+ */
+function googleFinishReason(response: unknown): string | null {
+  if (response === null || typeof response !== 'object') return null;
+  const candidates: unknown = Reflect.get(response, 'candidates');
+  const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
+  const perCandidate: unknown = first !== null && typeof first === 'object' ? Reflect.get(first, 'finishReason') : undefined;
+  if (typeof perCandidate === 'string' && perCandidate !== '') return perCandidate;
+  const topLevel: unknown = Reflect.get(response, 'finishReason');
+  return typeof topLevel === 'string' && topLevel !== '' ? topLevel : null;
 }
 
 /** Routes to the provider-specific API integration. Adding a provider = new case + env key, not routing if-chains elsewhere. */

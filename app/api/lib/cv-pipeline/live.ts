@@ -21,7 +21,7 @@ import { getCvPackDir, loadPack } from "./pack";
 import { getPipelineConfig, type CvPipelineDeps, type LayoutResult, type PipelineConfig } from "./pipeline";
 import { inspectPdf, renderPdf } from "./render";
 import { getRoleKindsDir, loadRoleKinds } from "./role-kinds";
-import { runStep, type FailureKind, type StepChat } from "./step-runner";
+import { runStep, type FailureKind, type StepChat, type StepFinish } from "./step-runner";
 
 // ---------------------------------------------------------------------------
 // Model calls
@@ -66,6 +66,35 @@ export function classifyChatError(error: unknown): FailureKind {
   return "error";
 }
 
+/**
+ * Each provider's word for how an answer ended (lower-cased) in the step
+ * runner's vocabulary: OpenAI-compatible `finish_reason`, Anthropic
+ * `stop_reason`, Google `finishReason`, and the CLI tools, which already say
+ * `stop` or `length`. `chat()` passes the provider's own word through, and v1
+ * callers do not read it, so the translation lives here and not in `llm.ts`.
+ */
+const FINISH_REASONS = new Map<string, StepFinish>([
+  ["stop", "stop"],
+  ["end_turn", "stop"],
+  ["stop_sequence", "stop"],
+  ["length", "length"],
+  ["max_tokens", "length"],
+  ["model_context_window_exceeded", "length"],
+  ["refusal", "refusal"],
+  ["content_filter", "content_filter"],
+  ["safety", "content_filter"],
+  ["recitation", "content_filter"],
+  ["prohibited_content", "content_filter"],
+  ["blocklist", "content_filter"],
+  ["spii", "content_filter"],
+  ["image_safety", "content_filter"],
+]);
+
+/** Null stays null (the provider did not say). A word not in the table is `other`, never a normal stop. */
+function stepFinish(raw: string | null): StepFinish | null {
+  return raw === null ? null : FINISH_REASONS.get(raw.trim().toLowerCase()) ?? "other";
+}
+
 export type ChatFn = (messages: ChatMessage[], systemPrompt: string, options?: ChatOptions) => Promise<ChatResponse>;
 
 /** A pipeline step's model call, sent through `chat()` so every configured provider works. */
@@ -83,7 +112,7 @@ export function createStepChat(chatFn: ChatFn = chat): StepChat {
     return {
       content: response.content,
       usage: { promptTokens, completionTokens, ...(cachedPromptTokens === undefined ? {} : { cachedPromptTokens }) },
-      finishReason: response.finishReason,
+      finishReason: stepFinish(response.finishReason),
       ...(response.costUsd === undefined ? {} : { costUsd: response.costUsd }),
     };
   };

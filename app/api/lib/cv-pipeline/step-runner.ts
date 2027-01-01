@@ -20,10 +20,18 @@ export interface StepUsage {
   cachedPromptTokens?: number;
 }
 
+/**
+ * How an answer ended, in one vocabulary for every provider. `other` is an
+ * ending the caller of the provider does not know; only `stop` is a finished
+ * answer.
+ */
+export type StepFinish = "stop" | "length" | "refusal" | "content_filter" | "other";
+
 export interface StepChatResult {
   content: string;
   usage: StepUsage;
-  finishReason: string | null;
+  /** Null when the provider did not say how the answer ended. */
+  finishReason: StepFinish | null;
   /** Cost reported by the provider itself. */
   costUsd?: number;
 }
@@ -142,6 +150,14 @@ export function estimateCostUsd(model: string, usage: StepUsage, table: PriceTab
 
 const NO_USAGE: StepUsage = { promptTokens: 0, completionTokens: 0 };
 
+/** An answer that did not finish is never parsed, however complete it looks. The text goes into the retry. */
+const UNFINISHED: Record<Exclude<StepFinish, "stop">, string> = {
+  length: "the answer was cut off at the length limit; be more concise",
+  refusal: "the answer was a refusal, not the requested JSON",
+  content_filter: "the answer was stopped by a content filter before it was complete",
+  other: "the answer did not finish normally",
+};
+
 function retryPrompt(prompt: StepPrompt, parseError: string): StepPrompt {
   return {
     system: prompt.system,
@@ -197,10 +213,9 @@ export async function runStep<T>(deps: StepRunnerDeps, request: StepRequest<T>):
         continue;
       }
 
+      const ending = result.finishReason;
       const parsed: ParseResult<T> =
-        result.finishReason === "length"
-          ? { ok: false, error: "the answer was cut off at the length limit; be more concise" }
-          : request.parse(result.content);
+        ending === null || ending === "stop" ? request.parse(result.content) : { ok: false, error: UNFINISHED[ending] };
       if (parsed.ok) {
         record(model, attempt, "ok", started, result);
         return { ok: true, data: parsed.data, model, telemetry };

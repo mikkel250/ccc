@@ -151,4 +151,25 @@ describe("callGoogle via dispatchProvider", () => {
       /No text content in response from Google/
     );
   });
+
+  it("reports how the first candidate ended, so a caller can tell a cut-off answer from a finished one", async () => {
+    process.env.GOOGLE_API_KEY = "test-google-key";
+    const googleClient = {
+      models: {
+        generateContent: async () => ({
+          text: "partial answer",
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+          candidates: [{ index: 0, finishReason: "MAX_TOKENS" }],
+        }),
+      },
+    } as unknown as GoogleGenAI;
+
+    const response = await dispatchProvider("google", [{ role: "user", content: "hello" }], "sys", {
+      model: "google/gemini-2.5-flash",
+      temperature: 0.2,
+      maxTokens: 128,
+      googleClient,
+    });
+    assert.equal(response.finishReason, "MAX_TOKENS");
+  });
 });

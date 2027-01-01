@@ -103,6 +103,40 @@ describe("createStepChat", () => {
   });
 });
 
+describe("createStepChat: how the answer ended", () => {
+  async function endingFor(finishReason: string | null): Promise<string | null> {
+    const stepChat = createStepChat(async () => ({ content: "A", usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 }, model: "m", finishReason }));
+    const result = await stepChat({ system: "S", user: "U" }, { model: "a/b", maxTokens: 1, temperature: 0, source: "s" });
+    return result.finishReason;
+  }
+
+  it("puts every provider's word for the same ending into one vocabulary", async () => {
+    const cases: [string | null, string | null][] = [
+      ["stop", "stop"],
+      ["end_turn", "stop"],
+      ["stop_sequence", "stop"],
+      ["STOP", "stop"],
+      ["length", "length"],
+      ["max_tokens", "length"],
+      ["MAX_TOKENS", "length"],
+      ["model_context_window_exceeded", "length"],
+      ["refusal", "refusal"],
+      ["content_filter", "content_filter"],
+      ["SAFETY", "content_filter"],
+      ["RECITATION", "content_filter"],
+      ["PROHIBITED_CONTENT", "content_filter"],
+      [null, null],
+    ];
+    for (const [raw, want] of cases) assert.equal(await endingFor(raw), want, String(raw));
+  });
+
+  it("calls an ending it does not know 'other', never a normal stop", async () => {
+    for (const raw of ["tool_use", "pause_turn", "MALFORMED_FUNCTION_CALL", "error", "", "something new"]) {
+      assert.equal(await endingFor(raw), "other", raw);
+    }
+  });
+});
+
 describe("layoutWith", () => {
   const inspection: PdfInspection = { pages: 2, orphans: [], lastPageLines: 9 };
   const pdf = Buffer.from("PDF");
