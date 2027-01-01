@@ -97,6 +97,14 @@ function stepFinish(raw: string | null): StepFinish | null {
   return raw === null ? null : FINISH_REASONS.get(raw.trim().toLowerCase()) ?? "other";
 }
 
+/**
+ * A provider's count as a number that is safe to add up and print. An SDK
+ * passes on what the provider sent unchecked, so a "count" can be any text.
+ */
+function reported(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 export type ChatFn = (messages: ChatMessage[], systemPrompt: string, options?: ChatOptions) => Promise<ChatResponse>;
 
 /** A pipeline step's model call, sent through `chat()` so every configured provider works. */
@@ -114,12 +122,17 @@ export function createStepChat(chatFn: ChatFn = chat): StepChat {
       ...(options.effort ? { reasoningEffort: options.effort } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    const { promptTokens, completionTokens, cachedPromptTokens } = response.usage;
+    const cachedPromptTokens = reported(response.usage.cachedPromptTokens);
+    const costUsd = reported(response.costUsd);
     return {
       content: response.content,
-      usage: { promptTokens, completionTokens, ...(cachedPromptTokens === undefined ? {} : { cachedPromptTokens }) },
+      usage: {
+        promptTokens: reported(response.usage.promptTokens) ?? 0,
+        completionTokens: reported(response.usage.completionTokens) ?? 0,
+        ...(cachedPromptTokens === undefined ? {} : { cachedPromptTokens }),
+      },
       finishReason: stepFinish(response.finishReason),
-      ...(response.costUsd === undefined ? {} : { costUsd: response.costUsd }),
+      ...(costUsd === undefined ? {} : { costUsd }),
     };
   };
 }

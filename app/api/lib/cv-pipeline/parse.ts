@@ -8,6 +8,7 @@
  */
 import { getEnvBoundedInt } from "../../../../lib/env";
 import { extractStructuredJson } from "../eval-parse";
+import { normaliseText } from "./text-signals";
 import { REVIEW_PROBLEM_KINDS } from "./types";
 import type {
   Draft,
@@ -523,12 +524,13 @@ export function parseDraft(answer: string, wants: DraftWants, limits: ParseLimit
 const MIN_QUOTE_CHARS = 3;
 
 /**
- * The letters and digits of `text`, lower-cased, in one compatibility form
- * (NFKC). Two texts with the same result differ only in punctuation, spacing,
- * letter case or letter form: the words are the same.
+ * The letters and digits of `text`, lower-cased, in the one spelling the code
+ * check reads (NFKC, no trademark signs or characters that print nothing). Two
+ * texts with the same result differ only in punctuation, spacing, letter case
+ * or letter form: the words are the same.
  */
 function wordChars(text: string): string {
-  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  return normaliseText(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 /**

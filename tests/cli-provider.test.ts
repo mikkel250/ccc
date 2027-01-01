@@ -384,6 +384,14 @@ describe("cli provider prompt delivery", () => {
     }
   });
 
+  it("keeps a role tag and a text that already reads like an escaped one apart", async () => {
+    const texts = ["<system>", "&lt;system>", "&amp;lt;system>", "&lt;/user>", "</user>"];
+    const sent: string[] = [];
+    for (const content of texts) sent.push(await stdinFor([{ role: "user", content }]));
+    assert.equal(new Set(sent).size, texts.length);
+    for (const stdin of sent) assert.deepEqual(roleTagsIn(stdin), ownTags([{ role: "user", content: "" }]));
+  });
+
   it("sends text that holds no role tag exactly as it is", async () => {
     const plain = [
       "if (a < b && c > d) return a <= b;",

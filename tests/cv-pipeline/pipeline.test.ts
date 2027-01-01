@@ -8,6 +8,7 @@ import {
   type LayoutResult,
   type PipelineConfig,
 } from "../../app/api/lib/cv-pipeline/pipeline";
+import { getParseLimits, parseDraft } from "../../app/api/lib/cv-pipeline/parse";
 import { listDraftLines, type StepPrompt } from "../../app/api/lib/cv-pipeline/prompts";
 import type { StepFailureReason, StepRequest, StepResult } from "../../app/api/lib/cv-pipeline/step-runner";
 import type {
@@ -991,6 +992,24 @@ describe("runCvPipeline: layout", () => {
     );
     const result = succeeded(await runCvPipeline(deps, INPUT));
     assert.deepEqual(codes(result), ["letter_over_page_limit@layout.letter"]);
+    assert.equal(result.letterText, long.join("\n\n"));
+  });
+
+  it("keeps the longer letter when the shorter one takes the combined draft over the line limit", async (t) => {
+    const long = ["one two three four five six seven eight"];
+    const bullets = (count: number): [string, number][] => Array.from({ length: count }, (_, i) => [`BULLET-${i}`, 5]);
+    const written = draftJson({ letter: long, e0: bullets(12) });
+    const limits = getParseLimits();
+    const wants = { wantLetter: true, wantReply: false };
+    const maxDraftLines = [...Array(100).keys()].find((n) => parseDraft(written, wants, { ...limits, maxDraftLines: n }).ok);
+    assert.ok(maxDraftLines);
+    const shorter = draftJson({ letter: ["one two", "three"], e0: bullets(11) });
+    assert.ok(parseDraft(shorter, wants, { ...limits, maxDraftLines }).ok, "the answer is within the limit on its own");
+    process.env.CV_PIPELINE_MAX_DRAFT_LINES = String(maxDraftLines);
+    t.after(() => delete process.env.CV_PIPELINE_MAX_DRAFT_LINES);
+    const { deps } = harness({ plan: [planJson()], write: [written], review: [reviewJson()], trim: [shorter] }, { letterWordsPerPage: 5 });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.ok(codes(result).includes("letter_over_page_limit@layout.letter"));
     assert.equal(result.letterText, long.join("\n\n"));
   });
 

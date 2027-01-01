@@ -626,8 +626,9 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         if (shortened) {
           // Only the letter is taken: the CV already fits and has been checked.
           const candidate: Draft = { ...draft, letter: shortened };
-          // A letter that could not be printed is not taken either: the overrun stays and is reported.
-          if (canPrint(candidate) && errorCount(check(candidate)) <= errorCount(check(draft))) {
+          // A letter that could not be printed, or that takes the two answers together over the limits
+          // one draft must keep, is not taken either: the overrun stays and is reported.
+          if (canPrint(candidate) && parseDraft(JSON.stringify(candidate), wants).ok && errorCount(check(candidate)) <= errorCount(check(draft))) {
             const rebuilt = await deps.build(candidate, plan, roleKind);
             const refit = rebuilt.letterDocx ? await deps.layout(rebuilt.letterDocx) : undefined;
             if (refit?.ok && refit.inspection.pages <= config.maxLetterPages) {

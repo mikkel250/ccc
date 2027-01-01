@@ -95,6 +95,15 @@ function stepsDownTo(dir: string): string[] {
   return steps;
 }
 
+/** The one folder runs write to. It is in `.gitignore`, and what a run writes is private. */
+const EVAL_ROOT = join("tmp", "eval");
+
+/** True when `dir` is a folder below `tmp/eval` of the working folder (not that folder itself). */
+export function isInsideEvalRoot(dir: string): boolean {
+  const inside = relative(resolve(EVAL_ROOT), resolve(dir));
+  return inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+}
+
 /**
  * Throws when a step of the path down to `dir` is there and is anything but a
  * real folder: a link (even to a folder, even to nothing) or a file. A step

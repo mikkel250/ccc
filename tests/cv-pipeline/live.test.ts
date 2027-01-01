@@ -107,6 +107,20 @@ describe("createStepChat", () => {
   });
 });
 
+describe("createStepChat: counts a provider reported", () => {
+  it("passes on numbers only, so no text a provider sent reaches a total that is printed", async () => {
+    const reply = {
+      content: "A",
+      usage: { promptTokens: "INVENTED-CLIENT", completionTokens: Number.NaN, totalTokens: 1, cachedPromptTokens: "INVENTED-CLIENT" },
+      model: "m",
+      finishReason: null,
+      costUsd: "INVENTED-CLIENT",
+    } as unknown as ChatResponse;
+    const result = await createStepChat(async () => reply)({ system: "S", user: "U" }, { model: "a/b", maxTokens: 1, temperature: 0, source: "s" });
+    assert.deepEqual(result, { content: "A", usage: { promptTokens: 0, completionTokens: 0 }, finishReason: null });
+  });
+});
+
 describe("createStepChat: how the answer ended", () => {
   async function endingFor(finishReason: string | null): Promise<string | null> {
     const stepChat = createStepChat(async () => ({ content: "A", usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 }, model: "m", finishReason }));

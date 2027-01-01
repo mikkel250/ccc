@@ -1389,6 +1389,17 @@ describe("chat — allTextBlocks", () => {
     });
   }
 
+  it("reports the ending of a later choice that was cut off, since its text is used too", async () => {
+    const choices = [{ message: { content: "" }, finish_reason: "stop" }, { message: { content: FIRST }, finish_reason: "length" }];
+    const openaiClient = { chat: { completions: { create: async () => ({ model: "m", choices }) } } } as unknown as OpenAI;
+    const response = await quietly(() => chat(...ASK, { model: "openai/gpt-4o", openaiClient, allTextBlocks: true }));
+    assert.equal(response.finishReason, "length");
+    for (const { name, options } of providers) {
+      const normal = (await quietly(() => chat(...ASK, { ...options, allTextBlocks: true }))).finishReason;
+      assert.ok(normal === null || ["stop", "STOP", "end_turn"].includes(normal), name);
+    }
+  });
+
   it("gives a one-block answer unchanged, and still fails when no block holds text", async () => {
     const one = providers[3].options;
     const single: ChatOptions = {

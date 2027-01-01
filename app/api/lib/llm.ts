@@ -312,8 +312,9 @@ async function callOpenAICompatible(options: {
       totalTokens: usage?.total_tokens || 0,
     },
     model: modelName,
-    finishReason:
-      typeof choice.finish_reason === "string" ? choice.finish_reason : null,
+    finishReason: allTextBlocks
+      ? jointFinishReason(openAICompatibleFinishReasons(response))
+      : typeof choice.finish_reason === "string" ? choice.finish_reason : null,
   };
 }
 
@@ -375,6 +376,21 @@ function openAICompatibleAllText(response: unknown): string {
         .join("");
     })
     .join("");
+}
+
+/**
+ * How an answer made of several choices or candidates ended, when the text of
+ * all of them is used: the first ending that is not the provider's normal
+ * `stop`, so a cut-off or refused one is never hidden behind a finished one.
+ */
+function jointFinishReason(reasons: unknown[]): string | null {
+  const given = reasons.filter((reason): reason is string => typeof reason === "string" && reason !== "");
+  return given.find((reason) => reason.toLowerCase() !== "stop") ?? given[0] ?? null;
+}
+
+function openAICompatibleFinishReasons(response: unknown): unknown[] {
+  if (!isPlainObject(response) || !Array.isArray(response.choices)) return [];
+  return response.choices.map((choice: unknown) => (isPlainObject(choice) ? choice.finish_reason : undefined));
 }
 
 function openAICompatibleUsage(
@@ -864,7 +880,7 @@ async function callGoogle(
       totalTokens: usage.totalTokens || (usage.promptTokens || 0) + (usage.completionTokens || 0),
     },
     model: model,
-    finishReason: googleFinishReason(response),
+    finishReason: googleFinishReason(response, options.allTextBlocks === true),
   };
 }
 
@@ -892,11 +908,18 @@ function googleAllText(response: unknown): string {
 
 /**
  * How the first candidate ended (`STOP`, `MAX_TOKENS`, `SAFETY`, ...). The SDK
- * reports it per candidate; a top-level value is read as a fallback.
+ * reports it per candidate; a top-level value is read as a fallback. With
+ * `all`, every candidate counts, since the text of every one is used.
  */
-function googleFinishReason(response: unknown): string | null {
+function googleFinishReason(response: unknown, all: boolean): string | null {
   if (response === null || typeof response !== 'object') return null;
   const candidates: unknown = Reflect.get(response, 'candidates');
+  if (all && Array.isArray(candidates)) {
+    const joint = jointFinishReason(
+      candidates.map((each: unknown) => (each !== null && typeof each === 'object' ? Reflect.get(each, 'finishReason') : undefined)),
+    );
+    if (joint !== null) return joint;
+  }
   const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
   const perCandidate: unknown = first !== null && typeof first === 'object' ? Reflect.get(first, 'finishReason') : undefined;
   if (typeof perCandidate === 'string' && perCandidate !== '') return perCandidate;

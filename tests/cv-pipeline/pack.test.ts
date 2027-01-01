@@ -206,12 +206,12 @@ describe("packFromSources", () => {
     it("does not ban what a sentence says to use", () => {
       const lines = [
         '- "Worked at Glimmer." Say "Glimmer Labs (contract)".',
-        '- "4-tier" for the final version, which had three. "Multi-tier" is always safe',
-        '- "Zero downtime" for the cutover. Say "only a few minutes of downtime" for the first and "minimal downtime" for the second.',
+        '- "4-stage" for the kiln line; it ran two. "Multi-stage" is always safe',
+        '- "Zero waste" for the bakery. Say "hardly any waste" for the first and "little waste" for the second.',
       ];
       const banned = quotes(lines);
-      for (const text of ["worked at Glimmer", "a 4-tier app", "zero downtime"]) assert.equal(banned(text), true, text);
-      for (const text of ["Glimmer Labs (contract)", "a multi-tier app", "only a few minutes of downtime", "minimal downtime"]) {
+      for (const text of ["worked at Glimmer", "a 4-stage line", "zero waste"]) assert.equal(banned(text), true, text);
+      for (const text of ["Glimmer Labs (contract)", "a multi-stage line", "hardly any waste", "little waste"]) {
         assert.equal(banned(text), false, text);
       }
     });

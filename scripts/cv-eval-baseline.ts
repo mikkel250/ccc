@@ -13,7 +13,7 @@
  * The console shows case ids, status, mode, model, time and token counts
  * only; an error is shown as a fixed word, since its text can hold a private
  * path or private text. A run never writes into a case folder that is already
- * there: use a new --out. Nothing is written outside the real --out folder:
+ * there: use a new --out. --out must be below tmp/eval, and nothing is written outside it:
  * a link at any step of the path down to it (from the working folder, or from
  * the root for a folder elsewhere), at a case folder or at the summary stops
  * the run before the first case, and every file is created new, never through
@@ -26,6 +26,7 @@ import { config as loadDotenv } from "dotenv";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  isInsideEvalRoot,
   abortOnStopSignals,
   argValue,
   disableTracing,
@@ -70,6 +71,7 @@ async function main(): Promise<void> {
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
   const outDir = resolve(argValue("--out") ?? "tmp/eval/baseline");
   const only = argValue("--only");
+  if (!isInsideEvalRoot(outDir)) throw new EvalSetupError("the output folder must be inside tmp/eval, which git ignores; use a new --out");
 
   // Settle where every case writes, and refuse the run, before anything is created or any model is called.
   const cases = parseEvalSet(readFileSync(setPath, "utf8")).filter((c) => !only || c.id === only);

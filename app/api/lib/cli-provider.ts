@@ -537,12 +537,13 @@ const CLI_PROMPT_ROLES: Record<ChatMessage["role"], true> = {
  * Whatever comes after the name (`>`, attributes, `-reminder`, nothing) makes
  * no difference.
  */
-const ROLE_TAG_BRACKET = new RegExp(
-  `<(?=[^\\p{L}\\p{N}<>]*(?:${Object.keys(CLI_PROMPT_ROLES).join("|")}))`,
-  "giu"
-);
+const ROLE_NAME_NEXT = `[^\\p{L}\\p{N}<>]*(?:${Object.keys(CLI_PROMPT_ROLES).join("|")})`;
+const ROLE_TAG_BRACKET = new RegExp(`<(?=${ROLE_NAME_NEXT})`, "giu");
 /** What that `<` is sent as. A model reads it as the same character; it starts no tag. */
 const ESCAPED_BRACKET = "&lt;";
+
+/** The `&` of text that already reads like an escaped role tag: `&lt;system`, `&amp;lt;system`. */
+const LITERAL_ESCAPE = new RegExp(`&(?=(?:amp;)*lt;${ROLE_NAME_NEXT})`, "giu");
 
 /**
  * The prompt as the CLI reads it on stdin: one `<role>` block per message,
@@ -550,8 +551,9 @@ const ESCAPED_BRACKET = "&lt;";
  *
  * Only this function writes a role tag. In every message's text the `<` of a
  * would-be role tag is escaped, so text from a job posting or a model cannot
- * close its own block or open another one. Nothing else in the text changes
- * and nothing is removed. A tag cannot be put together from two messages
+ * close its own block or open another one. A text's own `&lt;system` is sent
+ * as `&amp;lt;system`, so the two stay apart. Nothing else in the text changes and
+ * nothing is removed. A tag cannot be put together from two messages
  * either: each text is followed by a line break and its own closing tag.
  */
 function formatCliPrompt(
@@ -560,7 +562,7 @@ function formatCliPrompt(
 ): string {
   return [{ role: "system", content: systemPrompt }, ...messages]
     .map(({ role, content }) => {
-      const text = content.replace(ROLE_TAG_BRACKET, ESCAPED_BRACKET);
+      const text = content.replace(LITERAL_ESCAPE, "&amp;").replace(ROLE_TAG_BRACKET, ESCAPED_BRACKET);
       return `<${role}>\n${text}\n</${role}>\n`;
     })
     .join("\n");

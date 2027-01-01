@@ -94,12 +94,14 @@ it("refuses the run and writes nothing anywhere when a step of the output path i
     },
     // The same, with the folder named by --out.
     (dir, outside) => {
-      symlinkSync(outside, join(dir, "elsewhere"));
-      return ["--out", "elsewhere/run"];
+      mkdirSync(join(dir, "tmp/eval"), { recursive: true });
+      symlinkSync(outside, join(dir, "tmp/eval/elsewhere"));
+      return ["--out", "tmp/eval/elsewhere/run"];
     },
     (dir, outside) => {
-      symlinkSync(outside, join(dir, "elsewhere"));
-      return ["--out", "elsewhere"];
+      mkdirSync(join(dir, "tmp/eval"), { recursive: true });
+      symlinkSync(outside, join(dir, "tmp/eval/elsewhere"));
+      return ["--out", "tmp/eval/elsewhere"];
     },
   ];
   for (const [position, plant] of plants.entries()) {
@@ -116,6 +118,17 @@ it("refuses the run and writes nothing anywhere when a step of the output path i
     assert.deepEqual(readdirSync(outside), before, `plant ${position}: nothing is added outside the working folder`);
     if (before.includes("kept.json")) assert.equal(readFileSync(join(outside, "kept.json"), "utf8"), "KEPT");
   }
+});
+
+it("writes nowhere but below tmp/eval, which git ignores", (t) => {
+  const dir = workDir(t);
+  writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "sample", jd: "PRIVATE-jd.txt" }]));
+  for (const out of ["docs/trial", "tmp/eval", "tmp/eval/../trial", "..", join(tmpdir(), "eval-elsewhere")]) {
+    const refused = runBaseline(dir, ["--out", out]);
+    assert.equal(refused.status, 1, out);
+    assert.equal(refused.stdout + refused.stderr, "EVAL_FAILED: the output folder must be inside tmp/eval, which git ignores; use a new --out\n", out);
+  }
+  assert.deepEqual(["docs", "tmp"].filter((name) => existsSync(join(dir, name))), []);
 });
 
 it("refuses a flag with no value, and starts no case", (t) => {

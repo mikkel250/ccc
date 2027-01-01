@@ -431,6 +431,13 @@ describe("parseDraft", () => {
 });
 
 describe("followableQuote and linesHolding", () => {
+  it("still finds the words when a revision only drops a trademark sign or an invisible character", () => {
+    const pieces = followableQuote("Led the Java\u2122 migration", ["Led the Java\u2122 migration."]);
+    assert.deepEqual(linesHolding(pieces, ["Led the Java migration"]), [0]);
+    assert.deepEqual(linesHolding(followableQuote("Led the Ja\u200Bva migration", ["Led the Ja\u200Bva migration"]), ["Led the Java migration"]), [0]);
+    assert.deepEqual(linesHolding(pieces, ["Helped with the Java migration"]), []);
+  });
+
   const LINES = ["Led the harbor migration.", "Cut export time to 40 minutes.", "I build tools."];
 
   it("gives the quoted letters and digits, one piece for each line the quote runs through", () => {
