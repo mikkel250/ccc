@@ -17,7 +17,7 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend branch: not creat
 
 ## In progress
 
-**Paused by the owner late on 2026-12-31 to save usage. Nothing is running: no workers, no reviews, no eval runs.** Every unit's work is committed on its branch (none of the unit branches is pushed). A new session resumes in this order:
+**Astra shift, 2027-01-01: resume at step 2 under “Astra shift”.** Parent checks and the U2 character scan below are complete. No workers, reviews or evals are running. The original handoff follows for branch and fix details:
 
 1. **PR #97 (security scans).** Fix worker finished at `e3bff84` in `~/coding/worktrees/CCC/security-scans`, not pushed. The parent has not rerun anything at that head yet. Rerun lint, tests, build, `npm run security` and the self-test there, do the privacy check on the diff, push, answer the three CodeRabbit threads, run one Astra recheck on `e5a6f2c..e3bff84`, merge when CI is green on the final head. Then side-lane steps 3 to 5. Worker notes: `tmp/handoff-notes.md` in that worktree.
 2. **U2 (fact checks).** Redesign finished at `9a1637b`; the worker reports lint, build and 1780 tests passing. The parent has not rerun them. First load the real pack and look for characters outside the checker's closed set (the worker's main open risk: an arrow or a comparison sign inside a fact blocks every line that cites it, and a revision cannot fix that). Then one Astra review plus one adversarial pass of `ac0cd41..9a1637b`, then merge into `feature/cv-pipeline`.
@@ -87,11 +87,18 @@ The owner is running this goal on Astra for a while to save Claude quota, then s
 
 Do not start the blind comparison during the shift: its judge must be a different family from the writer models under test, and it needs the cross-family setup decided with the Claude session back.
 
+**Shift checkpoint (2027-01-01)**
+
+- Parent reran lint, tests and build at all three clean heads. U1 `ce44c2a`: 1,377 passed; U2 `9a1637b`: 1,780 passed; #97 `e3bff84`: 1,030 passed. Each had eight skips and no failures. Logs in each worktree's `tmp/astra/`.
+- #97 `npm run security` and `bash scripts/security/selftest.sh` passed locally. Local zizmor 1.34.0 vs CI pin 1.33.1; no local online audits (`GH_TOKEN` unset). CI still required on the final head.
+- Loaded the real pack with U2 and the U3 extractor: 529 facts, no disallowed characters after checker normalization and no digit/superscript pairs. No pack edits needed for this check.
+- Review batch rejected before launch: `adversarial-reviewer` is a skill, not an installed agent. Use fresh `reviewer` agents with the adversarial skill for those passes. Diff files and source snapshots are in `tmp/review/astra/{security-scans,u2,u1}/{fix.diff,src/}`; #97 also has `full.diff` for privacy review. No push, merge, live probe or eval yet. No additional API spend.
+
 **Astra-authored work awaiting Opus review**
 
 | Branch | Commit range | What | Merged into `feature/cv-pipeline`? |
 |---|---|---|---|
-| (none yet) | | | |
+| `feature/cv-pipeline` | `e35d308` to the shift checkpoint commit | Progress notes only; no code | Yes |
 
 ## First end-to-end run (2026-12-31)
 
