@@ -17,7 +17,19 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 
 ## In progress
 
-**Astra shift, 2027-01-01: steps 1–7 done through quality round 1.** See “Shift results” below. Next: independent Opus review after switching back, private manifest review, then the remaining quality work. Do not start the blind comparison on this shift. The following December handoff is historical.
+**Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
+
+- **Paused at 10:40 for the Claude five-hour limit** (92%; owner: stop at 95%; resets 14:10 local). Nothing is running. The first pause (07:55 to 09:10) ended with the reset.
+- **U4 fix round done at `72df0bc`, PR #103 fix round done at `667cb86`** (`unit/u4-review-fixes`, worktree `~/coding/worktrees/CCC/u4-fix`, tree clean, not pushed, not merged into `feature/cv-pipeline`). Parent's own run at `667cb86`: lint clean, 2,333 tests passing with 8 skipped, build clean, all five security scans clean. Round 1 (`tmp/review/u4/fix-brief.md`, `fix-notes.md`): every finding of the unit review and its adversarial pass fixed, R9 declined (decision 10). Round 2 (`tmp/review/pr103-consolidated.md`, `tmp/review/u4/fix-brief-2.md`, `fix-notes-2.md`): N1 to N23 fixed except N22 (minus signs, declined: ranges and hyphens would raise false errors), doc edits made except C16 and C20 (declined).
+- **Still to do on that branch before it merges:** (1) read the round-2 diff `72df0bc..667cb86` in the session; (2) one Astra recheck of the fix diff `9016dad..667cb86` (P0 and P1 fixes were made; Codex was at its usage limit at 07:45, check before launching; if still out, a fresh Opus reviewer at `xhigh` and the Astra pass marked pending); (3) merge into `feature/cv-pipeline`, push, answer the CodeRabbit threads on #103, rerun its checks.
+- **Found in round 2, not fixed (needs its own security-boundary unit):** `formatCliPrompt` in `app/api/lib/cli-provider.ts` lets message text containing `</user>` and `<system>` lines produce a second `<system>` block on the CLI's stdin. The pipeline's nonce fences limit it there; the single-call tailor with a `cli/...` model has no second layer. Fix in `cli-provider.ts` with a failing test first, then reviewer plus adversarial pass.
+- **Round-2 worker ran `pkill -f fake-cli-test-`** and killed five stand-in CLI test processes, one of which predated its own runs (left by an earlier test run). Nothing of the owner's was affected.
+- **Frontend #67 fixes pushed at `8af6d84`** (`ci/security-scans`): all 8 review findings held and are fixed (raw scanner stderr is never printed; auto-loaded configs, inline allow comments, a root `.gitleaksignore`, `-diff` attributes and skipped directories no longer pass silently; each override has a documented reason and a cross-file test). The parent's rerun caught a self-test failure the worker had missed: the export's `tar | tar` pipe failed at random; it now goes through a file, with a self-test case. Parent's run at `8af6d84`: lint, typecheck, 276 tests, build, `npm run security`, and the self-test three times, all passing. Left: wait for CI and CodeRabbit on the new head, answer threads, merge.
+- **Pack manifest written** (`pack.json` in the pack, outside git): the two fact files are tied to their projects and the reference example is set. Client names are empty (owner question below).
+- **Seven-JD run on Sonnet at high effort** (`tmp/eval/r2-sonnet/`, code before the U4 fixes): 4 `ready`, 3 `needs_review`, every CV within its page limit, every letter one page, 190 to 290 s and $0.66 to $0.98 API-equivalent per application (subscription, $0 spent). All three `needs_review` results are real catches that arrive after the one revision: a number in the summary without its citation, two letter sentences with tools the cited facts do not name, one bullet that joins two facts into a claim neither makes. Parent's read of the reference application (evidence, not proof): the letter opens on a real incident and reads like the owner's examples; the CV is specific and honest. Weaknesses for quality round 2: (1) a late check or verify failure has no repair, so a one-line fix becomes `needs_review`: add one repair call limited to the failing lines, then check and verify again; (2) projects print in master order, so the project the job wants can sit last in the role; (3) up to 13 single-word last lines on one CV; (4) one CV summary in first person beside impersonal bullets; (5) the newest role takes most of page one for non-engineering jobs.
+- **Frontend #38 and #40 merged** after the Opus review (no P0 or P1; the P2 and four small P3s fixed, each new assertion seen failing first; one P3 declined: port and credentials are caught by the CI job itself). CI green on `main` after #38. Worktrees and local branches removed.
+
+Next: merge #103 once both its reviews are handled, quality round 2 from the seven-JD read, writer matrix, blind comparison, then the `TAILOR_PIPELINE=v2` wiring.
 
 ### Original handoff (superseded)
 
@@ -164,7 +176,7 @@ Rules for this lane: fix findings, never tune a scanner to pass; an ignore entry
 
 1. Merge U1 to U3, build U4 (assembly, step runner, orchestrator), run the first end-to-end application.
 2. Quality rounds (at most three): read rendered pages, find the commonest weakness, fix its cause, repeat.
-3. Writer matrix for the blind comparison: Opus at low and high effort, Sonnet, one OpenAI model through the Codex subscription, one OpenRouter alternative if credit allows. Recommend the cheapest that holds the bar.
+3. Writer matrix for the blind comparison: Opus at low and high effort, Sonnet, the Codex subscription candidate deferred (U1 stop rule), one OpenRouter alternative if credit allows. Recommend the cheapest that holds the bar.
 4. Blind comparison old vs new by a different model family, both orders; owner folder with neutral names, answer key and form.
 5. Wire `TAILOR_PIPELINE=v2` into the tailor route, the inbox worker and the frontend.
 6. Stretch: application queue API and local worker.
@@ -219,6 +231,7 @@ Collected here as they come up; none of them blocks the build.
 
 - Does production's `MASTER_CV_JSON` carry the `version` key? If it does, production tailoring is failing with a 503 today.
 - Your local `.env` has `TAILOR_REASONING_EFFORT=max`, which makes today's tailor fail on the configured model (see Findings). Set it to `high` unless you chose `max` on purpose.
+- Which client names must never print? `pack.json` in the pack has an empty `clientNames` list. The fact files say the NL-to-SQL client is under an NDA but do not name it, so the check cannot catch the name. Add the names there (the file is outside git).
 - The local provider accepts Claude only. Remove any `cli/pi`, `cli/cursor` or `cli/codex` entries before using it. The direct API integrations are unchanged.
 
 ## Review log
