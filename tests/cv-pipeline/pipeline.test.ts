@@ -1750,6 +1750,26 @@ describe("runCvPipeline: lines that end in a single word are shortened in the on
     assert.deepEqual(bulletsOf(succeeded(await runCvPipeline(deps, INPUT))), ["Cut export time from about 40 minutes to 6 on the tail", "E0-B", "E1-A"], "one that keeps them all is taken");
   });
 
+  it("goes back to the draft as it was when an original put back takes the draft over a limit its shortened form made room under", async (t) => {
+    const write = ragged({ e0: [["E0-A runs on to a tail.", 5], ["E0-B OVERSTATED", 3]], e1: [["E1-A", 2]], letter: [`Opening ${"z".repeat(700)}.`] });
+    const first = parseDraft(write, { wantLetter: true, wantReply: false });
+    assert.ok(first.ok);
+    // The draft is exactly at the limit. The shortened line gives up three characters and the mended one takes three.
+    const limit = JSON.stringify(first.data).length;
+    assert.ok(write.length <= limit, "the writer's answer is itself within the limit");
+    process.env.CV_PIPELINE_MAX_ANSWER_CHARS = String(limit);
+    t.after(() => delete process.env.CV_PIPELINE_MAX_ANSWER_CHARS);
+    const { deps, requests } = harness(
+      { ...scripted(write, [{ where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }, { where: "cv.e0.b1", text: "E0-B took about 40" }]), unsupportedText: { OVERSTATED: "REASON" } },
+      on(1)
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"], "both replacements were taken and verified");
+    assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B OVERSTATED", "E1-A"]);
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b1"]);
+    assert.ok(result.reviewerNotes.some((note) => /not kept/.test(note)));
+  });
+
   it("goes back to the draft as it was when the documents no longer fit with an original put back", async () => {
     const tight = [{ where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }, TIGHT[1], TIGHT[2]];
     const layoutsSeen: string[] = [];

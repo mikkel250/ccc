@@ -451,6 +451,8 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
       entry.line.text = original.text;
       entry.line.factIds = [...original.factIds];
     }
+    // The lines were taken one at a time, and a longer one may have fitted only in the room a shortened one gave up.
+    if (!ctx.acceptable(restored)) return unchanged(["The repair was not kept: with a shortened line put back, the draft no longer kept its limits."]);
     if (ctx.cancelled()) return { ok: false, step: "repair" };
     const again = await rendered(restored);
     if (!again) return unchanged([notFitting]);
