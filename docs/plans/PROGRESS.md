@@ -17,6 +17,14 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 
 ## In progress
 
+**Latest, 2027-01-01 23:40.** Start here; the notes below are older.
+
+- **Owner:** another project has priority on the Claude quota. Run one Claude worker at a time, check `claude -p '/usage'` between units, and pause this goal if it uses the quota fast.
+- **Astra recheck of `unit/u5-repair`: block** (2 P1, 1 P2; six of eight items closed). The guard that compares what a shortened line kept failed twice, so it is replaced: a line holding any number, hedge, status or negation is no longer shortened at all. Brief: `tmp/review/u5/brief-repair-3.md`, part A.
+- **Astra review of `unit/u5-blind`: block** (1 P0, 4 P1, 4 P2, all accepted). Brief: `tmp/review/u5/brief-blind-2.md`. `tmp/eval/blind1/` must be prepared again after the fix.
+- **Thin CVs, cause found** with one traced run (`tmp/eval/t0/` in the repair worktree): the planner is never told the word target and planned 29 facts, 7 of 11 from the key role; the writer and the revision may use planned facts only. Fix: part B of the repair brief.
+- **Order:** repair worker, blind worker, Astra check of each fix diff, merge both, one seven-job run, prepare and judge a new blind set, then the v2 wiring. Dependabot PRs #104 to #108 wait until after that.
+
 **Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
 
 - **Quality round 2 (2027-01-01, evening), not merged yet.** PR #103 is merged (`54f4ef3`). Two pushed unit branches, each from `main`; parent reran lint, tests, build and semgrep on both heads, all clean:
