@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { Document, Packer, Paragraph } from "docx";
+import JSZip from "jszip";
+import { runEvalScript } from "./helpers/eval-script";
+
+const SCRIPT = "scripts/cv-eval-blind.ts";
+const PREPARE = ["prepare", "--left", "tmp/eval/alpha", "--right", "tmp/eval/beta", "--out", "tmp/eval/blind", "--set", "set.json"];
+/** No renderer, whatever the machine has installed. */
+const NO_RENDERER = { SOFFICE_BIN: "/nonexistent/soffice" };
+
+type After = { after: (fn: () => void) => void };
+type Side = "left" | "right";
+
+function workDir(t: After): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "eval-blind-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A small invented document whose properties name the run that made it. */
+function docx(text: string, source = "SOURCE"): Promise<Buffer> {
+  return Packer.toBuffer(
+    new Document({
+      creator: `${source}-creator`,
+      lastModifiedBy: `${source}-editor`,
+      title: `${source}-title`,
+      description: `${source}-description`,
+      customProperties: [{ name: "generator", value: `${source}-generator` }],
+      sections: [{ children: [new Paragraph(text)] }],
+    })
+  );
+}
+
+interface CaseFiles {
+  letter?: boolean;
+}
+
+async function writeCase(dir: string, run: string, id: string, files: CaseFiles = {}): Promise<void> {
+  const caseDir = join(dir, "tmp/eval", run, id);
+  mkdirSync(caseDir, { recursive: true });
+  writeFileSync(join(caseDir, "cv.docx"), await docx(`Robin Example CV ${run} ${id}`, run));
+  if (files.letter) {
+    writeFileSync(join(caseDir, "letter.docx"), await docx(`Robin Example letter ${run} ${id}`, run));
+    writeFileSync(join(caseDir, "letter.txt"), `Robin Example letter ${run} ${id}\n`);
+  }
+}
+
+function writeSet(dir: string, ids: string[]): void {
+  for (const id of ids) writeFileSync(join(dir, `${id}.txt`), `Harbor posting for ${id}\n`);
+  writeFileSync(join(dir, "set.json"), JSON.stringify(ids.map((id) => ({ id, jd: `${id}.txt` }))));
+}
+
+/** Two runs, `alpha` and `beta`, that both hold every case. */
+async function twoRuns(dir: string, ids: string[], files: CaseFiles = {}): Promise<void> {
+  writeSet(dir, ids);
+  for (const id of ids) {
+    await writeCase(dir, "alpha", id, files);
+    await writeCase(dir, "beta", id, files);
+  }
+}
+
+function blind(dir: string, args: string[], env: Record<string, string> = NO_RENDERER) {
+  return runEvalScript({ script: SCRIPT, args, cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: dir, ...env } });
+}
+
+interface Key {
+  cases: { id: string; letter: boolean; owner: { A: Side; B: Side }; judge: { folder: string; first: Side; second: Side }[] }[];
+}
+
+const readKey = (dir: string): Key => JSON.parse(readFileSync(join(dir, "tmp/eval/blind/key.json"), "utf8"));
+const runOf = (side: Side): string => (side === "left" ? "alpha" : "beta");
+
+/** Every file below `dir`, by its path from `dir`. */
+function filesBelow(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
+    .sort();
+}
+
+async function archiveText(path: string): Promise<string> {
+  const zip = await JSZip.loadAsync(readFileSync(path));
+  const parts = await Promise.all(Object.values(zip.files).filter((f) => !f.dir).map((f) => f.async("string")));
+  return parts.join("\n");
+}
+
+describe("prepare", () => {
+  const ids = ["harbor-clerk", "orchard-lead"];
+
+  it("lays out the owner's pairs, the judge's two orders and a key that maps both back", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ids);
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(
+      done.stdout + done.stderr,
+      "harbor-clerk: prepared letter=no\norchard-lead: prepared letter=no\ncases=2 skipped=0 format=docx\n"
+    );
+
+    const out = join(dir, "tmp/eval/blind");
+    assert.deepEqual(readdirSync(out).sort(), ["judge", "key.json", "owner"]);
+    assert.deepEqual(filesBelow(join(out, "owner")), [
+      "FORM.md",
+      ...ids.flatMap((id) => [`${id}/A.docx`, `${id}/B.docx`, `${id}/posting.txt`]),
+    ]);
+
+    const key = readKey(dir);
+    assert.deepEqual(key.cases.map((c) => c.id), ids);
+    const folders = key.cases.flatMap((c) => c.judge.map((j) => j.folder)).sort();
+    assert.deepEqual(folders, ["case-01-1", "case-01-2", "case-02-1", "case-02-2"]);
+    assert.deepEqual(readdirSync(join(out, "judge")).sort(), ["INSTRUCTIONS.md", ...folders]);
+
+    for (const c of key.cases) {
+      assert.deepEqual([c.owner.A, c.owner.B].sort(), ["left", "right"]);
+      assert.equal(readFileSync(join(out, "owner", c.id, "posting.txt"), "utf8"), `Harbor posting for ${c.id}\n`);
+      for (const name of ["A", "B"] as const) {
+        const text = await archiveText(join(out, "owner", c.id, `${name}.docx`));
+        assert.ok(text.includes(`CV ${runOf(c.owner[name])} ${c.id}`), `${c.id} ${name} is the side the key says`);
+      }
+      const [one, two] = c.judge;
+      assert.ok(one.folder.endsWith("-1") && two.folder.endsWith("-2"));
+      assert.equal(one.folder.slice(0, -2), two.folder.slice(0, -2));
+      assert.deepEqual([two.first, two.second], [one.second, one.first], "the second folder swaps the order");
+      for (const judged of c.judge) {
+        const folder = join(out, "judge", judged.folder);
+        assert.deepEqual(readdirSync(folder).sort(), ["first.txt", "posting.txt", "second.txt"]);
+        assert.equal(readFileSync(join(folder, "first.txt"), "utf8"), `Robin Example CV ${runOf(judged.first)} ${c.id}`);
+        assert.equal(readFileSync(join(folder, "second.txt"), "utf8"), `Robin Example CV ${runOf(judged.second)} ${c.id}`);
+      }
+    }
+
+    const form = readFileSync(join(out, "owner/FORM.md"), "utf8");
+    for (const id of ids) assert.ok(form.includes(id));
+    assert.ok(!/alpha|beta|left|right|case-0/i.test(form));
+    const instructions = readFileSync(join(out, "judge/INSTRUCTIONS.md"), "utf8");
+    assert.ok(instructions.includes('"winner":"first|second|tie"'));
+    assert.ok(!/alpha|beta|left|right|harbor|orchard/i.test(instructions));
+  });
+
+  it("removes document properties and archive dates that could name the source", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"], { letter: true });
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const owner = join(dir, "tmp/eval/blind/owner/harbor-clerk");
+    for (const file of ["A.docx", "B.docx", "A-letter.docx", "B-letter.docx"]) {
+      const text = await archiveText(join(owner, file));
+      assert.ok(!/(alpha|beta)-(creator|editor|title|description|generator)/.test(text), file);
+      const zip = await JSZip.loadAsync(readFileSync(join(owner, file)));
+      const dates = new Set(Object.values(zip.files).map((entry) => entry.date.getTime()));
+      assert.equal(dates.size, 1, `${file}: every entry carries the same fixed date`);
+      assert.ok([...dates][0] < Date.UTC(2001, 0, 1));
+    }
+  });
+
+  it("assigns names, order and judge ids at random", async (t) => {
+    const dir = workDir(t);
+    const many = Array.from({ length: 24 }, (_, i) => `case${String(i).padStart(2, "0")}`);
+    await twoRuns(dir, many);
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const { cases } = readKey(dir);
+    assert.deepEqual(new Set(cases.map((c) => c.owner.A)), new Set(["left", "right"]));
+    assert.deepEqual(new Set(cases.map((c) => c.judge[0].first)), new Set(["left", "right"]));
+    const judgeIds = cases.map((c) => c.judge[0].folder);
+    assert.notDeepEqual(judgeIds, [...judgeIds].sort(), "judge ids do not follow the order of the cases");
+  });
+
+  it("includes letters when both runs have one and leaves them out when only one does", async (t) => {
+    const dir = workDir(t);
+    writeSet(dir, ["both", "one"]);
+    await writeCase(dir, "alpha", "both", { letter: true });
+    await writeCase(dir, "beta", "both", { letter: true });
+    await writeCase(dir, "alpha", "one", { letter: true });
+    await writeCase(dir, "beta", "one");
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.ok(done.stdout.startsWith("both: prepared letter=yes\none: prepared letter=no\n"));
+    const out = join(dir, "tmp/eval/blind");
+    assert.deepEqual(readdirSync(join(out, "owner/one")).sort(), ["A.docx", "B.docx", "posting.txt"]);
+    assert.deepEqual(readdirSync(join(out, "owner/both")).sort(), ["A-letter.docx", "A.docx", "B-letter.docx", "B.docx", "posting.txt"]);
+    const [both, one] = readKey(dir).cases;
+    assert.deepEqual([both.letter, one.letter], [true, false]);
+    assert.ok((await archiveText(join(out, "owner/both/A-letter.docx"))).includes(`letter ${runOf(both.owner.A)} both`));
+    for (const judged of both.judge) {
+      const folder = join(out, "judge", judged.folder);
+      assert.equal(readFileSync(join(folder, "first-letter.txt"), "utf8"), `Robin Example letter ${runOf(judged.first)} both`);
+      assert.equal(readFileSync(join(folder, "second-letter.txt"), "utf8"), `Robin Example letter ${runOf(judged.second)} both`);
+    }
+    for (const judged of one.judge) {
+      assert.deepEqual(readdirSync(join(out, "judge", judged.folder)).sort(), ["first.txt", "posting.txt", "second.txt"]);
+    }
+  });
+
+  it("compares text letters as text when a run has no letter.docx", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"], { letter: true });
+    unlinkSync(join(dir, "tmp/eval/beta/harbor-clerk/letter.docx"));
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const owner = join(dir, "tmp/eval/blind/owner/harbor-clerk");
+    assert.deepEqual(readdirSync(owner).sort(), ["A-letter.txt", "A.docx", "B-letter.txt", "B.docx", "posting.txt"]);
+    const [c] = readKey(dir).cases;
+    for (const name of ["A", "B"] as const) {
+      assert.equal(readFileSync(join(owner, `${name}-letter.txt`), "utf8"), `Robin Example letter ${runOf(c.owner[name])} harbor-clerk\n`);
+    }
+  });
+
+  it("takes only the cases both runs have and says which it left out", async (t) => {
+    const dir = workDir(t);
+    writeSet(dir, ["harbor-clerk"]);
+    await writeCase(dir, "alpha", "harbor-clerk");
+    await writeCase(dir, "beta", "harbor-clerk");
+    await writeCase(dir, "alpha", "alpha-only");
+    mkdirSync(join(dir, "tmp/eval/beta/crashed"));
+    writeFileSync(join(dir, "tmp/eval/beta/summary.json"), "{}");
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(
+      done.stdout,
+      "alpha-only: skipped, no cv.docx in both runs\ncrashed: skipped, no cv.docx in both runs\nharbor-clerk: prepared letter=no\ncases=1 skipped=2 format=docx\n"
+    );
+  });
+
+  const soffice = spawnSync("soffice", ["--version"], { stdio: "ignore" }).error === undefined;
+  it("renders both documents to PDF without the source's document properties", { skip: soffice ? false : "soffice not on PATH", timeout: 120_000 }, async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    const done = blind(dir, PREPARE, {});
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.ok(done.stdout.endsWith("cases=1 skipped=0 format=pdf\n"));
+    const owner = join(dir, "tmp/eval/blind/owner/harbor-clerk");
+    assert.deepEqual(readdirSync(owner).sort(), ["A.pdf", "B.pdf", "posting.txt"]);
+    for (const file of ["A.pdf", "B.pdf"]) {
+      const pdf = readFileSync(join(owner, file));
+      assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+      const info = spawnSync("pdfinfo", [join(owner, file)], { encoding: "utf8" });
+      if (!info.error) assert.ok(!/(alpha|beta)-/.test(info.stdout), file);
+    }
+  });
+
+  /** Runs a refused `prepare` and asserts one printable line, no private text and no output folder. */
+  function refused(dir: string, args: string[], secrets: string[] = []): string {
+    const result = blind(dir, args);
+    const shown = result.stdout + result.stderr;
+    assert.equal(result.status, 1, shown);
+    assert.match(shown, /^EVAL_FAILED(: [^\n]*)?\n$/);
+    for (const secret of [...secrets, dir]) assert.ok(!shown.includes(secret), shown);
+    return shown;
+  }
+
+  it("refuses folders outside tmp/eval and an output folder that is already there", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    for (const flag of ["--left", "--right", "--out"]) {
+      const args = [...PREPARE];
+      for (const bad of ["tmp/elsewhere", "tmp/eval"]) {
+        args[args.indexOf(flag) + 1] = bad;
+        assert.ok(refused(dir, args).includes(flag));
+      }
+    }
+    assert.ok(!existsSync(join(dir, "tmp/elsewhere")));
+    mkdirSync(join(dir, "tmp/eval/blind"));
+    assert.ok(refused(dir, PREPARE).includes("--out"));
+    assert.deepEqual(readdirSync(join(dir, "tmp/eval/blind")), []);
+  });
+
+  it("refuses links on the way in or out and writes nothing through them", async (t) => {
+    const dir = workDir(t);
+    const outside = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    symlinkSync(outside, join(dir, "tmp/eval/blind"));
+    refused(dir, PREPARE, [outside]);
+    assert.deepEqual(readdirSync(outside), []);
+    unlinkSync(join(dir, "tmp/eval/blind"));
+
+    const cv = join(dir, "tmp/eval/alpha/harbor-clerk/cv.docx");
+    writeFileSync(join(outside, "PRIVATE.docx"), readFileSync(cv));
+    rmSync(cv);
+    symlinkSync(join(outside, "PRIVATE.docx"), cv);
+    refused(dir, PREPARE, ["PRIVATE"]);
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+  });
+
+  it("stops before writing anything when a document cannot be read or a case is not in the set", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk", "orchard-lead"]);
+    writeFileSync(join(dir, "tmp/eval/beta/orchard-lead/cv.docx"), "PRIVATE-TEXT, not an archive");
+    assert.ok(refused(dir, PREPARE, ["PRIVATE"]).includes("orchard-lead"));
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+    writeSet(dir, ["harbor-clerk"]);
+    assert.ok(refused(dir, PREPARE).includes("orchard-lead"));
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+  });
+
+  it("refuses an unknown subcommand", (t) => {
+    assert.match(refused(workDir(t), ["PRIVATE-WORD"], ["PRIVATE"]), /prepare or score/);
+  });
+});
