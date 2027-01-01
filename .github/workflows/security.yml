@@ -1,0 +1,62 @@
+name: Security
+
+# Each job runs scripts/security/scan.sh, the same entry point `npm run security`
+# uses locally, on scanners installed at the versions pinned under
+# scripts/security/. The job names are required status checks on main: do not
+# rename them. See docs/test/security-scans.md.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    # Mondays 06:17 UTC: new advisories and rules arrive without a commit.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: scan (${{ matrix.scanner }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scanner: [shellcheck, gitleaks, trivy, semgrep, zizmor, selftest]
+    env:
+      SCANNER: ${{ matrix.scanner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # gitleaks and the self-test read the full history.
+          fetch-depth: ${{ (matrix.scanner == 'gitleaks' || matrix.scanner == 'selftest') && '0' || '1' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.scanner == 'semgrep' || matrix.scanner == 'zizmor' || matrix.scanner == 'selftest'
+        with:
+          python-version-file: scripts/security/requirements/.python-version
+      - name: Install pinned scanners
+        run: bash scripts/security/install-tools.sh "$TOOLS" "$RUNNER_TEMP/security-tools"
+        env:
+          TOOLS: ${{ matrix.scanner == 'selftest' && 'all' || matrix.scanner }}
+      - name: Scan
+        if: matrix.scanner != 'selftest'
+        run: npm run --silent security -- "$SCANNER"
+        env:
+          # zizmor's online audits read public GitHub data with this token.
+          GH_TOKEN: ${{ matrix.scanner == 'zizmor' && github.token || '' }}
+      - name: Self-test
+        if: matrix.scanner == 'selftest'
+        run: npm run --silent security:selftest
