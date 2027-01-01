@@ -20,7 +20,7 @@ import {
   type ReasoningEffort,
 } from "../../../../lib/env";
 import { parseNamespacedProvider } from "../../../../lib/providers";
-import { parseDraft, parsePlan, parseReview, parseVerify, type ParseResult, type PlanContext } from "./parse";
+import { getParseLimits, parseDraft, parsePlan, parseReview, parseVerify, quoteOccurs, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
   buildReviewPrompt,
@@ -165,6 +165,7 @@ export function getPipelineConfig(): PipelineConfig {
   getMaxPlanFacts();
   getMaxReviewProblems();
   getAttemptsPerModel();
+  getParseLimits();
   return {
     steps: {
       plan: stepSettings("plan"),
@@ -225,23 +226,37 @@ function errorCount(issues: Issue[]): number {
   return issues.filter((issue) => issue.severity === "error").length;
 }
 
-function squash(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, " ").trim();
-}
-
 function failure(step: PipelineStepName, reason: StepFailureReason, steps: StepTelemetry[]): CvPipelineFailure {
   if (reason === "aborted") return { ok: false, error: "The run was cancelled", status: 503, steps };
   if (reason === "bad_output") return { ok: false, error: `The model did not return a usable answer for the ${step} step`, status: 422, steps };
   return { ok: false, error: `No model was available for the ${step} step`, status: 503, steps };
 }
 
-/** Problems whose quoted words are still in the draft. A problem with no quote cannot be checked and counts as dealt with. */
+/**
+ * Problems whose quoted words are still in the draft. A problem with no quote
+ * cannot be checked and counts as dealt with; `parseReview` refuses a blocking
+ * problem without a quote from the draft, so only advisory ones can lack it.
+ */
 function stillPresent(problems: ReviewProblem[], draft: Draft): ReviewProblem[] {
-  const text = listDraftLines(draft).map((line) => squash(line.text));
-  return problems.filter((problem) => {
-    const quote = squash(problem.quote);
-    return quote !== "" && text.some((line) => line.includes(quote));
-  });
+  const lines = listDraftLines(draft).map((line) => line.text);
+  return problems.filter((problem) => quoteOccurs(problem.quote, lines));
+}
+
+/** For each fact inside a role's project, the id of that project's heading fact. */
+function projectHeadingFacts(pack: Pack): Map<string, string> {
+  const headingOf = new Map<string, string>();
+  for (const role of pack.roles) {
+    for (const subrole of role.subroles) {
+      const heading = subrole.factIds.find((factId) => pack.facts[factId]?.kind === "heading");
+      if (heading !== undefined) headingOf.set(`project:${subrole.id}`, heading);
+    }
+  }
+  const out = new Map<string, string>();
+  for (const fact of Object.values(pack.facts)) {
+    const heading = headingOf.get(fact.scope);
+    if (heading !== undefined && heading !== fact.id) out.set(fact.id, heading);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +357,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     factIds: new Set(Object.keys(pack.facts)),
     roles: pack.roles.map((role) => ({ id: role.id, subroleIds: role.subroles.map((subrole) => subrole.id) })),
     sideProjectIds: pack.sideProjects.map((project) => project.id),
+    projectHeadings: projectHeadingFacts(pack),
     exampleNames: examples.map((example) => example.name),
     maxFacts: getMaxPlanFacts(),
     ...(input.roleKind === undefined ? {} : { forcedRoleKind: input.roleKind }),
@@ -404,7 +420,12 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     "review",
     "review",
     buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft, pack, factIds: plan.factIds, nonce }),
-    (answer) => parseReview(answer, getMaxReviewProblems())
+    (answer) =>
+      parseReview(answer, {
+        max: getMaxReviewProblems(),
+        blockingKinds: config.blockingReviewKinds,
+        draftLines: listDraftLines(draft).map((line) => line.text),
+      })
   );
   if (reviewed.ok) {
     problems = reviewed.data;

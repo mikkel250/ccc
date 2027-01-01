@@ -533,6 +533,8 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
     "- Do not ask for facts that are missing from the list. If the posting wants something the facts cannot support, that is a gap, not a problem with the draft.",
     `- At most ${max} problems, most serious first. If the draft has no real problems, return an empty list. Do not invent problems to fill the list, and do not praise.`,
     "- `where` is the location label at the start of the line you quote.",
+    "- `quote` is copied word for word from one line of the draft; a few words are enough. Do not paraphrase it, shorten it with an ellipsis or join words from two lines: the quote is how the fix is checked afterwards, and a problem without a usable quote cannot be acted on.",
+    "- `kind` is one of the seven names above, spelled as shown.",
     "",
     "# Output",
     "",

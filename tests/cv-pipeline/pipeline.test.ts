@@ -347,6 +347,29 @@ describe("runCvPipeline: examples", () => {
   });
 });
 
+describe("runCvPipeline: facts handed to the writer", () => {
+  const heading: Fact = { id: "e0.s0.h", scope: "project:e0.s0", text: "Depot map HEADING-MARKER", kind: "heading" };
+  const inProject = fact("e0.s0.b0", "project:e0.s0", "Drew the depot map used by 12 drivers.");
+  const pack: Pack = {
+    ...PACK,
+    roles: [{ ...PACK.roles[0], subroles: [{ id: "e0.s0", heading: heading.text, factIds: [heading.id, inProject.id] }] }, PACK.roles[1]],
+    facts: { ...PACK.facts, [heading.id]: heading, [inProject.id]: inProject },
+  };
+
+  it("adds a project's heading fact when the plan takes any fact of that project", async () => {
+    const { deps, requests } = harness({ plan: [planJson({ factIds: ["e0.b0", "e0.s0.b0"] })], write: [draftJson()], review: [reviewJson()] });
+    succeeded(await runCvPipeline({ ...deps, pack }, INPUT));
+    assert.ok(requests[1].prompt.user.includes("[e0.s0.h] Depot map HEADING-MARKER"), "the heading is a selected fact, not only a label");
+    assert.ok(requests[1].prompt.user.includes("[e0.s0.b0]"));
+  });
+
+  it("shows no heading of a project the plan took nothing from", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    succeeded(await runCvPipeline({ ...deps, pack }, INPUT));
+    assert.ok(!requests[1].prompt.user.includes("HEADING-MARKER"));
+  });
+});
+
 describe("runCvPipeline: role kind", () => {
   it("uses a forced role kind whatever the planner answers", async () => {
     const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
@@ -442,6 +465,22 @@ describe("runCvPipeline: check, review, one revision", () => {
     assert.deepEqual(codes(result, "warn"), ["review_unresolved@cv.summary"]);
     assert.equal(result.reviewerNotes.length, 2);
     assert.ok(result.reviewerNotes[0].includes("The facts say he helped, not led."));
+  });
+
+  it("does not take a broken review for a clean one: the draft needs review", async () => {
+    const broken = [
+      JSON.stringify({ problems: [null, { kind: "overclaim", quote: "build tools" }] }),
+      reviewJson([{ where: "cv.summary", kind: "blame", quote: "build tools", problem: "Unknown kind." }]),
+      reviewJson([{ where: "cv.summary", kind: "overclaim", quote: "words that are not in the draft", problem: "Says more than the fact." }]),
+      reviewJson([{ where: "cv.summary", kind: "overclaim", quote: "", problem: "Says more than the fact." }]),
+    ];
+    for (const review of broken) {
+      const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [review] });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "needs_review", review);
+      assert.deepEqual(codes(result), ["step_failed@review"]);
+      assert.deepEqual(requests.map((request) => request.step), ["plan", "write", "review", "verify"]);
+    }
   });
 
   it("does not send the plan to the reviewer", async () => {

@@ -6,6 +6,7 @@
  * Error text names the field or location at fault and never quotes the
  * answer, so it is safe to log.
  */
+import { getEnvBoundedInt } from "../../../../lib/env";
 import { extractStructuredJson } from "../eval-parse";
 import { REVIEW_PROBLEM_KINDS } from "./types";
 import type {
@@ -20,6 +21,7 @@ import type {
   Plan,
   PlanNeed,
   ReviewProblem,
+  ReviewProblemKind,
   RoleTreatment,
   UnsupportedLine,
 } from "./types";
@@ -62,14 +64,86 @@ function looseText(value: unknown): string {
 
 /** Strings only, trimmed, empties and repeats removed. */
 function strings(value: unknown, where: string): string[] {
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const entry of optionalList(value, where)) {
     if (typeof entry !== "string") return fail(where, "a list of text");
     const trimmed = entry.trim();
-    if (trimmed !== "" && !out.includes(trimmed)) out.push(trimmed);
+    if (trimmed !== "") out.add(trimmed);
   }
-  return out;
+  return [...out];
 }
+
+/**
+ * The shape of every id the pack hands out (`e0.s1.b2`, `e1.blurb`, `d.notes.57`):
+ * letters, digits, dots and hyphens. Ids are quoted in check messages and
+ * prompts, so text of any other shape is refused here and never gets that far.
+ */
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.-]{0,119}$/;
+
+function id(value: unknown, where: string): string {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return ID_PATTERN.test(trimmed) ? trimmed : fail(where, "an id made of letters, digits, dots and hyphens");
+}
+
+/** Ids only, repeats removed. */
+function ids(value: unknown, where: string): string[] {
+  const out = new Set<string>();
+  for (const entry of optionalList(value, where)) out.add(id(entry, where));
+  return [...out];
+}
+
+// ---------------------------------------------------------------------------
+// Limits on an answer
+// ---------------------------------------------------------------------------
+
+/** Most an answer may hold. Checked before anything else reads it. */
+export interface ParseLimits {
+  /** Characters in the whole answer. */
+  maxAnswerChars: number;
+  /** Entries in any one list, and members in any one object. */
+  maxListItems: number;
+  /** Characters in any one text field or member name. */
+  maxFieldChars: number;
+  /** Fact ids one written line may cite. */
+  maxCitationsPerLine: number;
+}
+
+/** A value that is not a whole number in range throws. */
+export function getParseLimits(): ParseLimits {
+  return {
+    maxAnswerChars: getEnvBoundedInt("CV_PIPELINE_MAX_ANSWER_CHARS", 400_000, 1000, 8_000_000),
+    maxListItems: getEnvBoundedInt("CV_PIPELINE_MAX_LIST_ITEMS", 1000, 10, 100_000),
+    maxFieldChars: getEnvBoundedInt("CV_PIPELINE_MAX_FIELD_CHARS", 6000, 100, 1_000_000),
+    maxCitationsPerLine: getEnvBoundedInt("CV_PIPELINE_MAX_CITATIONS_PER_LINE", 40, 1, 1000),
+  };
+}
+
+/** Walks the whole value, read or not, without recursion. */
+function assertBounded(root: unknown, limits: ParseLimits): void {
+  const longList = `The answer must hold no list or object with more than ${limits.maxListItems} entries`;
+  const longText = `The answer must hold no text longer than ${limits.maxFieldChars} characters`;
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      if (value.length > limits.maxFieldChars) throw new ShapeError(longText);
+    } else if (Array.isArray(value)) {
+      if (value.length > limits.maxListItems) throw new ShapeError(longList);
+      for (const entry of value) pending.push(entry);
+    } else if (value !== null && typeof value === "object") {
+      const members = Object.entries(value);
+      if (members.length > limits.maxListItems) throw new ShapeError(longList);
+      for (const [name, member] of members) {
+        if (name.length > limits.maxFieldChars) throw new ShapeError(longText);
+        pending.push(member);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reading JSON
+// ---------------------------------------------------------------------------
 
 /** The whole answer when it is JSON already (a bare list included), else the object found inside it. */
 function readJson(answer: string): unknown {
@@ -80,14 +154,85 @@ function readJson(answer: string): unknown {
   }
 }
 
-function run<T>(answer: string, read: (value: unknown) => T): ParseResult<T> {
+/** The text inside one Markdown code fence that wraps the whole answer, else the answer. */
+function unfence(answer: string): string {
+  const trimmed = answer.trim();
+  const mark = "```";
+  if (trimmed.length < mark.length * 2 || !trimmed.startsWith(mark) || !trimmed.endsWith(mark)) return trimmed;
+  const inner = trimmed.slice(mark.length, -mark.length);
+  const firstBreak = inner.indexOf("\n");
+  if (firstBreak < 0 || !/^[A-Za-z]*$/.test(inner.slice(0, firstBreak).trim())) return trimmed;
+  return inner.slice(firstBreak + 1);
+}
+
+/**
+ * True when some object in `json` names a member twice. `JSON.parse` keeps the
+ * last of two such members and says nothing, so `"supported": false` followed
+ * by `"supported": true` would read as true. `json` must already have passed
+ * `JSON.parse`; this only walks its tokens.
+ */
+function hasRepeatedMember(json: string): boolean {
+  /** One entry per open object (the names seen so far) or list (null). */
+  const open: (Set<string> | null)[] = [];
+  let nameNext = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const char = json[i];
+    if (char === '"') {
+      const start = i;
+      i += 1;
+      while (json[i] !== '"') i += json[i] === "\\" ? 2 : 1;
+      const names = open[open.length - 1];
+      if (nameNext && names) {
+        const name: unknown = JSON.parse(json.slice(start, i + 1));
+        if (typeof name !== "string" || names.has(name)) return true;
+        names.add(name);
+        nameNext = false;
+      }
+    } else if (char === "{") {
+      open.push(new Set());
+      nameNext = true;
+    } else if (char === "[") {
+      open.push(null);
+      nameNext = false;
+    } else if (char === "}" || char === "]") {
+      open.pop();
+      nameNext = false;
+    } else if (char === ",") {
+      nameNext = open[open.length - 1] !== null && open.length > 0;
+    }
+  }
+  return false;
+}
+
+/**
+ * For the steps whose answer decides whether a draft is released. The answer
+ * must be exactly one JSON value, in at most one code fence, with nothing
+ * before or after it and no member named twice.
+ */
+function readOneJson(answer: string): unknown {
+  const body = unfence(answer);
   let value: unknown;
   try {
-    value = readJson(answer);
+    value = JSON.parse(body);
   } catch {
-    return { ok: false, error: "The answer is not valid JSON" };
+    throw new ShapeError("The answer must be one JSON value with nothing before or after it");
+  }
+  if (hasRepeatedMember(body)) throw new ShapeError("The answer must not name a member twice in one object");
+  return value;
+}
+
+function run<T>(answer: string, limits: ParseLimits, read: (value: unknown) => T, exact = false): ParseResult<T> {
+  if (answer.length > limits.maxAnswerChars) {
+    return { ok: false, error: `The answer is too long: at most ${limits.maxAnswerChars} characters` };
+  }
+  let value: unknown;
+  try {
+    value = exact ? readOneJson(answer) : readJson(answer);
+  } catch (cause) {
+    return { ok: false, error: cause instanceof ShapeError ? cause.message : "The answer is not valid JSON" };
   }
   try {
+    assertBounded(value, limits);
     return { ok: true, data: read(value) };
   } catch (cause) {
     if (cause instanceof ShapeError) return { ok: false, error: cause.message };
@@ -105,6 +250,11 @@ export interface PlanContext {
   factIds: ReadonlySet<string>;
   roles: { id: string; subroleIds: string[] }[];
   sideProjectIds: string[];
+  /**
+   * For each fact that belongs to a project inside a role, the id of that
+   * project's heading fact. The heading is shown with any fact of its project.
+   */
+  projectHeadings: ReadonlyMap<string, string>;
   /** Examples on offer to the writer (withheld ones removed). */
   exampleNames: string[];
   /** Most facts the writer may be given. */
@@ -130,19 +280,19 @@ function readPlan(value: unknown, ctx: PlanContext): Plan {
 
   const needs: PlanNeed[] = list(fields.get("needs"), "needs").map((entry, i) => {
     const need = object(entry, `needs[${i}]`);
-    return { need: text(need.get("need"), `needs[${i}].need`), factIds: known(strings(need.get("factIds"), `needs[${i}].factIds`)) };
+    return { need: text(need.get("need"), `needs[${i}].need`), factIds: known(ids(need.get("factIds"), `needs[${i}].factIds`)) };
   });
   if (needs.length === 0) fail("needs", "a list with at least one need");
 
   const roles: Plan["roles"] = [];
   list(fields.get("roles"), "roles").forEach((entry, i) => {
     const role = object(entry, `roles[${i}]`);
-    const roleId = looseText(role.get("roleId"));
+    const roleId = id(role.get("roleId"), `roles[${i}].roleId`);
     const source = ctx.roles.find((candidate) => candidate.id === roleId);
     const treatment = role.get("treatment");
     if (!isTreatment(treatment)) return fail(`roles[${i}].treatment`, `one of: ${TREATMENTS.join(", ")}`);
+    const subroleIds = ids(role.get("subroleIds"), `roles[${i}].subroleIds`).filter((subroleId) => source?.subroleIds.includes(subroleId));
     if (!source || roles.some((seen) => seen.roleId === roleId)) return;
-    const subroleIds = strings(role.get("subroleIds"), `roles[${i}].subroleIds`).filter((id) => source.subroleIds.includes(id));
     const reason = looseText(role.get("reason"));
     roles.push({
       roleId,
@@ -157,11 +307,24 @@ function readPlan(value: unknown, ctx: PlanContext): Plan {
     if (!roles.some((role) => role.roleId === source.id)) roles.push({ roleId: source.id, treatment: "omit" });
   }
 
-  // Evidence named under a need is always usable, and survives the cut.
+  // Evidence named under a need is usable and is taken first when the list is cut. A fact of a
+  // project brings the project's heading fact with it, because the heading is shown beside it;
+  // a fact that no longer fits together with its heading is left out.
   const evidence = needs.flatMap((need) => need.factIds);
-  const listed = known(strings(fields.get("factIds"), "factIds"));
-  const factIds = [...new Set([...evidence, ...listed])].slice(0, Math.max(1, ctx.maxFacts));
+  const listed = known(ids(fields.get("factIds"), "factIds"));
   if (listed.length === 0) fail("factIds", "a list with at least one known fact id");
+  const cap = Math.max(1, ctx.maxFacts);
+  const retained = new Set<string>();
+  for (const factId of [...evidence, ...listed]) {
+    const heading = ctx.projectHeadings.get(factId);
+    const wanted = [...(heading === undefined ? [] : [heading]), factId].filter((wantedId) => !retained.has(wantedId));
+    if (retained.size + wanted.length > cap) continue;
+    for (const wantedId of wanted) retained.add(wantedId);
+  }
+  const factIds = [...retained];
+  if (factIds.length === 0) fail("factIds", "a list with at least one known fact id that fits the limit");
+  // A need never advertises evidence the writer was not given.
+  for (const need of needs) need.factIds = need.factIds.filter((factId) => retained.has(factId));
 
   const jdAsksForAiCoding = fields.get("jdAsksForAiCoding");
   if (typeof jdAsksForAiCoding !== "boolean") fail("jdAsksForAiCoding", "true or false");
@@ -178,7 +341,7 @@ function readPlan(value: unknown, ctx: PlanContext): Plan {
     needs,
     leadWith: looseText(fields.get("leadWith")),
     roles,
-    sideProjectIds: strings(fields.get("sideProjectIds"), "sideProjectIds").filter((id) => ctx.sideProjectIds.includes(id)),
+    sideProjectIds: ids(fields.get("sideProjectIds"), "sideProjectIds").filter((projectId) => ctx.sideProjectIds.includes(projectId)),
     factIds,
     leaveOut: strings(fields.get("leaveOut"), "leaveOut"),
     gaps: strings(fields.get("gaps"), "gaps"),
@@ -188,8 +351,8 @@ function readPlan(value: unknown, ctx: PlanContext): Plan {
   };
 }
 
-export function parsePlan(answer: string, ctx: PlanContext): ParseResult<Plan> {
-  return run(answer, (value) => readPlan(value, ctx));
+export function parsePlan(answer: string, ctx: PlanContext, limits: ParseLimits = getParseLimits()): ParseResult<Plan> {
+  return run(answer, limits, (value) => readPlan(value, ctx));
 }
 
 // ---------------------------------------------------------------------------
@@ -199,8 +362,10 @@ export function parsePlan(answer: string, ctx: PlanContext): ParseResult<Plan> {
 const MIN_PRIORITY = 1;
 const MAX_PRIORITY = 5;
 
-function line(value: unknown, where: string): DraftLine {
+function line(value: unknown, where: string, maxCitations: number): DraftLine {
   const fields = object(value, where);
+  const factIds = ids(fields.get("factIds"), where);
+  if (factIds.length > maxCitations) fail(where, `a line citing at most ${maxCitations} facts`);
   const raw = fields.get("priority");
   const priority =
     typeof raw === "number" && Number.isFinite(raw)
@@ -208,56 +373,56 @@ function line(value: unknown, where: string): DraftLine {
       : undefined;
   return {
     text: text(fields.get("text"), where),
-    factIds: strings(fields.get("factIds"), where),
+    factIds,
     ...(priority === undefined ? {} : { priority }),
   };
 }
 
 /** An optional line: absent, null or empty text all mean "not written". */
-function optionalLine(value: unknown, where: string): DraftLine | undefined {
+function optionalLine(value: unknown, where: string, maxCitations: number): DraftLine | undefined {
   if (value === undefined || value === null) return undefined;
   const fields = object(value, where);
-  return looseText(fields.get("text")) === "" ? undefined : line(value, where);
+  return looseText(fields.get("text")) === "" ? undefined : line(value, where, maxCitations);
 }
 
-function lines(value: unknown, where: string): DraftLine[] {
-  return optionalList(value, where).map((entry, i) => line(entry, `${where}[${i}]`));
+function lines(value: unknown, where: string, maxCitations: number): DraftLine[] {
+  return optionalList(value, where).map((entry, i) => line(entry, `${where}[${i}]`, maxCitations));
 }
 
-function readProject(value: unknown, where: string): DraftProject {
+function readProject(value: unknown, where: string, maxCitations: number): DraftProject {
   const fields = object(value, where);
-  const tech = optionalLine(fields.get("tech"), `${where}.tech`);
+  const tech = optionalLine(fields.get("tech"), `${where}.tech`, maxCitations);
   return {
-    subroleId: text(fields.get("subroleId"), `${where}.subroleId`),
-    heading: line(fields.get("heading"), `${where}.heading`),
+    subroleId: id(fields.get("subroleId"), `${where}.subroleId`),
+    heading: line(fields.get("heading"), `${where}.heading`, maxCitations),
     ...(tech ? { tech } : {}),
-    bullets: lines(fields.get("bullets"), `${where}.bullets`),
+    bullets: lines(fields.get("bullets"), `${where}.bullets`, maxCitations),
   };
 }
 
-function readRole(value: unknown, where: string): DraftRole {
+function readRole(value: unknown, where: string, maxCitations: number): DraftRole {
   const fields = object(value, where);
-  const blurb = optionalLine(fields.get("blurb"), `${where}.blurb`);
-  const bullets = lines(fields.get("bullets"), `${where}.bullets`);
-  const projects = optionalList(fields.get("projects"), `${where}.projects`).map((entry, i) => readProject(entry, `${where}.projects[${i}]`));
+  const blurb = optionalLine(fields.get("blurb"), `${where}.blurb`, maxCitations);
+  const bullets = lines(fields.get("bullets"), `${where}.bullets`, maxCitations);
+  const projects = optionalList(fields.get("projects"), `${where}.projects`).map((entry, i) => readProject(entry, `${where}.projects[${i}]`, maxCitations));
   return {
-    roleId: text(fields.get("roleId"), `${where}.roleId`),
+    roleId: id(fields.get("roleId"), `${where}.roleId`),
     ...(blurb ? { blurb } : {}),
     ...(projects.length ? { projects } : {}),
     ...(bullets.length ? { bullets } : {}),
   };
 }
 
-function readCv(value: unknown): DraftCv {
+function readCv(value: unknown, maxCitations: number): DraftCv {
   const fields = object(value, "cv");
-  const roles = list(fields.get("roles"), "cv.roles").map((entry, i) => readRole(entry, `cv.roles[${i}]`));
+  const roles = list(fields.get("roles"), "cv.roles").map((entry, i) => readRole(entry, `cv.roles[${i}]`, maxCitations));
   if (roles.length === 0) fail("cv.roles", "a list with at least one role");
 
   const sideProjects: DraftSideProject[] = optionalList(fields.get("sideProjects"), "cv.sideProjects").map((entry, i) => {
     const project = object(entry, `cv.sideProjects[${i}]`);
     return {
-      projectId: text(project.get("projectId"), `cv.sideProjects[${i}].projectId`),
-      bullets: lines(project.get("bullets"), `cv.sideProjects[${i}].bullets`),
+      projectId: id(project.get("projectId"), `cv.sideProjects[${i}].projectId`),
+      bullets: lines(project.get("bullets"), `cv.sideProjects[${i}].bullets`, maxCitations),
     };
   });
 
@@ -270,18 +435,18 @@ function readCv(value: unknown): DraftCv {
 
   return {
     headline: text(fields.get("headline"), "cv.headline"),
-    summary: line(fields.get("summary"), "cv.summary"),
+    summary: line(fields.get("summary"), "cv.summary", maxCitations),
     roles,
     sideProjects,
     skills,
-    educationIds: strings(fields.get("educationIds"), "cv.educationIds"),
-    certificationIds: strings(fields.get("certificationIds"), "cv.certificationIds"),
+    educationIds: ids(fields.get("educationIds"), "cv.educationIds"),
+    certificationIds: ids(fields.get("certificationIds"), "cv.certificationIds"),
   };
 }
 
-function readLetter(value: unknown): DraftLetter {
+function readLetter(value: unknown, maxCitations: number): DraftLetter {
   const fields = object(value, "letter");
-  const paragraphs = lines(fields.get("paragraphs"), "letter.paragraphs");
+  const paragraphs = lines(fields.get("paragraphs"), "letter.paragraphs", maxCitations);
   if (paragraphs.length === 0) fail("letter.paragraphs", "a list with at least one paragraph");
   return {
     greeting: text(fields.get("greeting"), "letter.greeting"),
@@ -295,19 +460,20 @@ export interface DraftWants {
   wantReply: boolean;
 }
 
-export function parseDraft(answer: string, wants: DraftWants): ParseResult<Draft> {
-  return run(answer, (value) => {
+export function parseDraft(answer: string, wants: DraftWants, limits: ParseLimits = getParseLimits()): ParseResult<Draft> {
+  const maxCitations = limits.maxCitationsPerLine;
+  return run(answer, limits, (value) => {
     const fields = object(value, "The draft");
     if (fields.get("cv") === undefined) fail("cv", "present");
-    const cv = readCv(fields.get("cv"));
+    const cv = readCv(fields.get("cv"), maxCitations);
     const draft: Draft = { cv };
     if (wants.wantLetter) {
       if (fields.get("letter") === undefined || fields.get("letter") === null) fail("letter", "present");
-      draft.letter = readLetter(fields.get("letter"));
+      draft.letter = readLetter(fields.get("letter"), maxCitations);
     }
     if (wants.wantReply) {
       if (fields.get("reply") === undefined || fields.get("reply") === null) fail("reply", "present");
-      draft.reply = line(fields.get("reply"), "reply");
+      draft.reply = line(fields.get("reply"), "reply", maxCitations);
     }
     return draft;
   });
@@ -317,34 +483,60 @@ export function parseDraft(answer: string, wants: DraftWants): ParseResult<Draft
 // Review
 // ---------------------------------------------------------------------------
 
-function problemKind(value: unknown): ReviewProblem["kind"] {
-  return REVIEW_PROBLEM_KINDS.find((kind) => kind === value) ?? "other";
+function squash(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** True when `quote` is not empty and its words occur in one of `lines`, whatever the case or spacing. */
+export function quoteOccurs(quote: string, lines: readonly string[]): boolean {
+  const wanted = squash(quote);
+  return wanted !== "" && lines.some((line) => squash(line).includes(wanted));
+}
+
+export interface ReviewRules {
+  /** Most problems kept. */
+  max: number;
+  /** Kinds that block `ready` while their quoted words are still in the draft. */
+  blockingKinds: readonly ReviewProblemKind[];
+  /** The text of each line of the draft the reviewer read. */
+  draftLines: readonly string[];
 }
 
 /**
- * Entries that name no problem are dropped; an answer with no problems list
- * at all is refused, so a reviewer that answered with something else (a
- * score, praise) is not mistaken for a clean review.
+ * An empty problems list is a clean review. Anything else must be usable in
+ * full: every entry an object that names a problem and a known kind, and for
+ * a blocking kind a quote found in the draft, because that quote is how code
+ * later tells whether the problem was dealt with. One bad entry refuses the
+ * whole answer, so a broken review is retried and never read as a clean one.
  */
-export function parseReview(answer: string, max: number): ParseResult<ReviewProblem[]> {
-  return run(answer, (value) => {
-    const entries = Array.isArray(value) ? value : list(object(value, "The review").get("problems"), "problems");
-    const problems: ReviewProblem[] = [];
-    for (const entry of entries) {
-      const fields = fieldsOf(entry);
-      const problem = looseText(fields?.get("problem"));
-      if (!fields || problem === "") continue;
-      const fix = looseText(fields.get("fix"));
-      problems.push({
-        where: looseText(fields.get("where")),
-        kind: problemKind(fields.get("kind")),
-        quote: looseText(fields.get("quote")),
-        problem,
-        ...(fix ? { fix } : {}),
+export function parseReview(answer: string, rules: ReviewRules, limits: ParseLimits = getParseLimits()): ParseResult<ReviewProblem[]> {
+  return run(
+    answer,
+    limits,
+    (value) => {
+      const entries = Array.isArray(value) ? value : list(object(value, "The review").get("problems"), "problems");
+      const problems = entries.map((entry, i): ReviewProblem => {
+        const at = `problems[${i}]`;
+        const fields = object(entry, at);
+        const named = looseText(fields.get("kind")).toLowerCase();
+        const kind = REVIEW_PROBLEM_KINDS.find((candidate) => candidate === named) ?? fail(`${at}.kind`, `one of: ${REVIEW_PROBLEM_KINDS.join(", ")}`);
+        const quote = looseText(fields.get("quote"));
+        if (rules.blockingKinds.includes(kind) && !quoteOccurs(quote, rules.draftLines)) {
+          fail(`${at}.quote`, "the exact words at fault, copied from one line of the draft");
+        }
+        const fix = looseText(fields.get("fix"));
+        return {
+          where: looseText(fields.get("where")),
+          kind,
+          quote,
+          problem: text(fields.get("problem"), `${at}.problem`),
+          ...(fix ? { fix } : {}),
+        };
       });
-    }
-    return problems.slice(0, Math.max(0, max));
-  });
+      return problems.slice(0, Math.max(0, rules.max));
+    },
+    true
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -356,10 +548,11 @@ export function parseReview(answer: string, max: number): ParseResult<ReviewProb
  * about: an answer that leaves one out, or gives it anything but `true` or
  * `false`, is refused, so a skipped line is never taken as supported. When a
  * line has two verdicts, one `false` is enough. Labels not asked about are
- * ignored.
+ * ignored. The answer must be one JSON value with no member named twice, so
+ * a second `supported` cannot overwrite the first.
  */
-export function parseVerify(answer: string, labels: readonly string[]): ParseResult<UnsupportedLine[]> {
-  return run(answer, (value) => {
+export function parseVerify(answer: string, labels: readonly string[], limits: ParseLimits = getParseLimits()): ParseResult<UnsupportedLine[]> {
+  return run(answer, limits, (value) => {
     const entries = Array.isArray(value) ? value : list(object(value, "The verification").get("lines"), "lines");
     const asked = new Set(labels);
     const seen = new Set<string>();
@@ -377,5 +570,5 @@ export function parseVerify(answer: string, labels: readonly string[]): ParseRes
     }
     if (labels.some((label) => !seen.has(label))) fail("lines", "a verdict for every line");
     return [...new Set(labels)].flatMap((label) => unsupported.get(label) ?? []);
-  });
+  }, true);
 }
