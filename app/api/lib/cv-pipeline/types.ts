@@ -341,8 +341,12 @@ export interface LineReplacement {
 
 export interface PdfInspection {
   pages: number;
-  /** Lines holding a single short word at the end of a paragraph. */
-  orphans: { page: number; text: string }[];
+  /**
+   * Lines holding a single short word at the end of a paragraph. `paragraph`
+   * is the whole paragraph as printed, words joined by single spaces, without
+   * a leading bullet glyph: it is how the line of the draft is found again.
+   */
+  orphans: { page: number; text: string; paragraph: string }[];
   /** Number of text lines on the last page. */
   lastPageLines: number;
 }

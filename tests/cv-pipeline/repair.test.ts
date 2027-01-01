@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { listClaimLines, listReplaceableLines, type DraftLineView } from "../../app/api/lib/cv-pipeline/prompts";
 import {
   applyReplacements,
+  orphanLines,
   recordVerdicts,
   selectRepairLines,
   verdictIssues,
@@ -151,7 +152,8 @@ describe("selectRepairLines", () => {
         { where: "cv.e0.b1", report: "[number_untraced] A" },
         { where: "cv.e0.b1", report: "[claim_unsupported] B" },
       ],
-      { maxLines: 20 }
+      new Map(),
+      { maxLines: 20, minOrphans: 4 }
     );
     assert.deepEqual(selected, [
       { where: "cv.e0.b1", text: "Ran the on-call handover", factIds: ["e0.b1"], scopes: ["role:e0", "global"], faults: ["[number_untraced] A", "[claim_unsupported] B"] },
@@ -161,13 +163,60 @@ describe("selectRepairLines", () => {
 
   it("leaves out a fault on anything that is not one line of the draft", () => {
     const faults = ["cv.headline", "cv.skills.0", "letter.greeting", "cv.e0", "draft", "layout.cv", "cv.e0.b7"].map((where) => ({ where, report: "R" }));
-    assert.deepEqual(selectRepairLines(lines(), faults, { maxLines: 20 }), []);
+    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 20, minOrphans: 4 }), []);
   });
 
   it("lists no more lines than the setting allows, the first in print order", () => {
     const faults = ["reply", "letter.p0", "cv.e1.b0", "cv.e0.b0", "cv.summary"].map((where) => ({ where, report: "R" }));
-    assert.deepEqual(selectRepairLines(lines(), faults, { maxLines: 2 }).map((line) => line.where), ["cv.summary", "cv.e0.b0"]);
-    assert.deepEqual(selectRepairLines(lines(), faults, { maxLines: 0 }), []);
+    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 2, minOrphans: 4 }).map((line) => line.where), ["cv.summary", "cv.e0.b0"]);
+    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 0, minOrphans: 4 }), []);
+  });
+
+  const ORPHANS = new Map([["cv.summary", "teams."], ["cv.e0.b1", "handover"], ["letter.p0", "minutes."]]);
+  const where = (selected: { where: string }[]): string[] => selected.map((line) => line.where);
+
+  it("adds the lines that end in a single word after the lines at fault, each with the word and nothing wrong", () => {
+    const selected = selectRepairLines(lines(), [{ where: "cv.e0.b1", report: "R" }, { where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 4 });
+    assert.deepEqual(where(selected), ["cv.e0.b1", "cv.e1.b0", "cv.summary", "letter.p0"]);
+    assert.deepEqual(selected.map((line) => [line.faults, line.orphan]), [[["R"], "handover"], [["R"], undefined], [[], "teams."], [[], "minutes."]]);
+  });
+
+  it("asks about such lines alone only when there are at least as many as the setting says", () => {
+    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 4 }), []);
+    assert.deepEqual(where(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 3 })), ["cv.summary", "cv.e0.b1", "letter.p0"]);
+  });
+
+  it("never lists such a line when the setting is 0, and still lists the lines at fault", () => {
+    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 0 }), []);
+    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 0 })), ["cv.e1.b0"]);
+  });
+
+  it("counts both kinds against the most lines one call may hold, the lines at fault first", () => {
+    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "letter.p0", report: "R" }], ORPHANS, { maxLines: 2, minOrphans: 1 })), ["letter.p0", "cv.summary"]);
+  });
+});
+
+describe("orphanLines", () => {
+  const lines = () => listReplaceableLines(draft(), PACK);
+  const orphan = (paragraph: string) => ({ page: 1, text: paragraph.split(" ").pop() ?? "", paragraph });
+
+  it("finds the one line of the document whose text is the paragraph, however its spaces were printed", () => {
+    const source = draft();
+    source.cv.roles[0].bullets![1].text = "Ran  the first on-call\u00a0handover";
+    // A PDF may hold "fi" as one ligature character.
+    const found = orphanLines(listReplaceableLines(source, PACK), "cv.", [orphan("Ran the \ufb01rst on-call handover"), orphan("I build tools for small teams.")]);
+    assert.deepEqual([...found], [["cv.e0.b1", "handover"], ["cv.summary", "teams."]]);
+  });
+
+  it("skips a paragraph that is no line's text, that is only part of one, or that is a line of the other document", () => {
+    assert.deepEqual([...orphanLines(lines(), "cv.", [orphan("Some heading text"), orphan("the on-call handover"), orphan("An export once took 40 minutes.")])], []);
+    assert.deepEqual([...orphanLines(lines(), "letter.", [orphan("An export once took 40 minutes.")])], [["letter.p0", "minutes."]]);
+  });
+
+  it("skips a paragraph that is the text of two lines: which one ends in the word is not known", () => {
+    const source = draft();
+    source.cv.roles[1].bullets![0].text = "Ran the on-call handover";
+    assert.deepEqual([...orphanLines(listReplaceableLines(source, PACK), "cv.", [orphan("Ran the on-call handover")])], []);
   });
 });
 

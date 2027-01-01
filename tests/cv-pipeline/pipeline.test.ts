@@ -186,7 +186,7 @@ const CONFIG: PipelineConfig = {
     repair: { models: ["x/repairer"], maxTokens: 100, temperature: 0 },
   },
   // Off here, so the tests of the other steps say what those steps do. `REPAIR_ON` turns it on.
-  repair: { maxLines: 0 },
+  repair: { maxLines: 0, minOrphans: 0 },
   // Off here too: the drafts in this file are a few words long. `THIN_ON` turns the warning on.
   minCvWordsPercent: 0,
   maxTrims: 8,
@@ -228,6 +228,8 @@ interface HarnessOptions {
   letterWordsPerPage?: number;
   layoutFails?: boolean;
   orphan?: boolean;
+  /** Every CV bullet and letter paragraph ending in this word prints with it alone on its last line. */
+  orphanWord?: string;
   buildThrows?: boolean;
   roleKinds?: RoleKind[];
   pack?: Pack;
@@ -241,6 +243,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
   const lettersPerPage = options.letterWordsPerPage ?? 50;
   let clock = 0;
   let markers = 0;
+  let lastBuilt: Draft | undefined;
 
   const runStep = async <T>(request: StepRequest<T>): Promise<StepResult<T>> => {
     requests.push({ step: request.step, models: request.models, effort: request.effort, prompt: request.prompt });
@@ -257,6 +260,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
 
   const build = async (draft: Draft): Promise<BuiltDocuments> => {
     if (options.buildThrows) throw new Error("Could not build .docx: unprintable text at summary");
+    lastBuilt = draft;
     return {
       cvDocx: Buffer.from(`cv:${bulletTexts(draft).length}`),
       ...(draft.letter ? { letterDocx: Buffer.from(`letter:${letterWords(draft)}`), letterText: draft.letter.paragraphs.map((p) => p.text).join("\n\n") } : {}),
@@ -271,10 +275,13 @@ function harness(script: Script, options: HarnessOptions = {}) {
     const count = Number(raw);
     const pages = kind === "cv" ? Math.max(1, Math.ceil(count / perPage)) : count > lettersPerPage ? 2 : 1;
     const lastPageLines = kind === "cv" ? (((count - 1) % perPage) + 1) * 2 : 10;
+    const word = options.orphanWord;
+    const paragraphs = lastBuilt === undefined ? [] : kind === "cv" ? bulletTexts(lastBuilt) : (lastBuilt.letter?.paragraphs ?? []).map((paragraph) => paragraph.text);
+    const ragged = word === undefined ? [] : paragraphs.filter((text) => text.endsWith(` ${word}`)).map((paragraph) => ({ page: 1, text: word, paragraph }));
     return {
       ok: true,
       pdf: Buffer.from(`pdf-of-${docx.toString()}`),
-      inspection: { pages, lastPageLines, orphans: options.orphan ? [{ page: 1, text: "teams." }] : [] },
+      inspection: { pages, lastPageLines, orphans: options.orphan ? [{ page: 1, text: "teams.", paragraph: "UNMATCHED teams." }] : ragged },
     };
   };
 
@@ -1206,7 +1213,7 @@ describe("runCvPipeline: verify each line against its evidence", () => {
 });
 
 describe("runCvPipeline: one repair of single lines after the verify step", () => {
-  const REPAIR_ON: HarnessOptions = { config: { repair: { maxLines: 20 } } };
+  const REPAIR_ON: HarnessOptions = { config: { repair: { maxLines: 20, minOrphans: 0 } } };
   const stepsOf = (requests: { step: PipelineStepName }[]) => requests.map((request) => request.step);
   const bulletsOf = (result: CvPipelineSuccess): unknown => (result.curatedJson as { bullets: string[] }).bullets;
 
@@ -1280,7 +1287,7 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     assert.equal(succeeded(await runCvPipeline(clean.deps, INPUT)).status, "ready");
     assert.deepEqual(stepsOf(clean.requests), ["plan", "write", "review", "verify"]);
 
-    const off = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()], unsupported: { "cv.e0.b1": "REASON" } }, { config: { repair: { maxLines: 0 } } });
+    const off = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()], unsupported: { "cv.e0.b1": "REASON" } }, { config: { repair: { maxLines: 0, minOrphans: 4 } } });
     assert.deepEqual(codes(succeeded(await runCvPipeline(off.deps, INPUT))), ["claim_unsupported@cv.e0.b1"]);
     assert.deepEqual(stepsOf(off.requests), ["plan", "write", "review", "verify"]);
   });
@@ -1560,6 +1567,126 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
   });
 });
 
+describe("runCvPipeline: lines that end in a single word are shortened in the one repair", () => {
+  const on = (minOrphans: number, maxLines = 20): HarnessOptions => ({ config: { repair: { maxLines, minOrphans } }, orphanWord: "tail." });
+  const stepsOf = (requests: { step: PipelineStepName }[]) => requests.map((request) => request.step);
+  const bulletsOf = (result: CvPipelineSuccess): unknown => (result.curatedJson as { bullets: string[] }).bullets;
+  const ragged = (spec: DraftSpec = {}) => draftJson({ e0: [["E0-A runs on to a tail.", 5], ["E0-B", 3]], e1: [["E1-A runs on to a tail.", 2]], letter: ["Opening paragraph.", "Closing runs to a tail."], ...spec });
+  const scripted = (write: string, repair: Parameters<typeof repairJson>[0]): Script => ({ plan: [planJson()], write: [write], review: [reviewJson()], repair: [repairJson(repair)] });
+  const TIGHT = [
+    { where: "cv.e0.b0", text: "E0-A runs to a tail" },
+    { where: "cv.e1.b0", text: "E1-A runs to a tail", factIds: ["e1.b0"] },
+    { where: "letter.p1", text: "Closing runs short." },
+  ];
+
+  it("makes no repair call for them alone when there are fewer than the setting asks for", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [ragged()], review: [reviewJson()] }, on(4));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify"]);
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result, "warn"), ["orphan_line@layout.cv", "orphan_line@layout.cv", "orphan_line@layout.letter"]);
+  });
+
+  it("asks for each to be shortened when there are enough, verifies the new lines and keeps them", async () => {
+    const { deps, requests } = harness(scripted(ragged(), TIGHT), on(3));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"]);
+    const asked = requests[4].prompt.user;
+    for (const label of ["cv.e0.b0", "cv.e1.b0", "letter.p1"]) assert.ok(asked.includes(label), label);
+    assert.equal(asked.match(/shorten: its last printed line holds only "tail\."/g)?.length, 3);
+    assert.ok(!asked.includes("E0-B") && !asked.includes("wrong:"), "only the lines that end in one word are sent, and nothing is called wrong");
+    assert.deepEqual(askedLabels(requests[5].prompt), ["cv.e0.b0", "cv.e1.b0", "letter.p1"]);
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.issues, [], "the single-word last lines are gone");
+    assert.deepEqual(bulletsOf(result), ["E0-A runs to a tail", "E0-B", "E1-A runs to a tail"]);
+    assert.equal(result.letterText, "Opening paragraph.\n\nClosing runs short.");
+    assert.ok(result.reviewerNotes.some((note) => /shortened/i.test(note) && note.includes("cv.e0.b0") && note.includes("letter.p1")));
+  });
+
+  it("sends even one along when a line at fault is being repaired anyway", async () => {
+    const write = ragged({ e0: [["E0-A runs on to a tail.", 5], ["E0-B with INVENTED-42", 3]], e1: [["E1-A", 2]], letter: ["Opening paragraph."] });
+    const { deps, requests } = harness(
+      { ...scripted(write, [{ where: "cv.e0.b1", text: "E0-B with about 40" }, TIGHT[0]]), revise: [write] },
+      on(4)
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "revise", "verify", "repair", "verify"]);
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(bulletsOf(result), ["E0-A runs to a tail", "E0-B with about 40", "E1-A"]);
+  });
+
+  it("puts the original line back when the verifier fails its shortened form, and is still ready", async () => {
+    const tight = [{ where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }, TIGHT[1], TIGHT[2]];
+    const { deps, requests, layouts } = harness({ ...scripted(ragged(), tight), unsupportedText: { OVERSTATED: "REASON-MARKER" } }, on(3));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"], "no third verify: the original already passed");
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result), []);
+    assert.deepEqual(codes(result, "warn"), ["orphan_line@layout.cv"], "the line that was put back still ends in one word");
+    assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B", "E1-A runs to a tail"]);
+    assert.ok(!result.reviewerNotes.some((note) => note.includes("REASON-MARKER") || note.includes("unsupported at")));
+    assert.equal(layouts.filter((entry) => entry.startsWith("cv:")).length, 3, "the documents are laid out again with the line put back");
+  });
+
+  it("returns the draft as it was, laid out no third time, when every shortened line is put back", async () => {
+    const write = ragged({ e1: [["E1-A", 2]], letter: ["Opening paragraph."] });
+    const { deps, layouts } = harness({ ...scripted(write, [{ where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }]), unsupportedText: { OVERSTATED: "REASON" } }, on(1));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B", "E1-A"]);
+    assert.equal(layouts.filter((entry) => entry.startsWith("cv:")).length, 2);
+    assert.ok(!result.reviewerNotes.some((note) => /shortened|repaired|unsupported/i.test(note)));
+  });
+
+  it("puts the original back and keeps the repair of a line at fault made in the same call", async () => {
+    const write = ragged({ e0: [["E0-A runs on to a tail.", 5], ["E0-B took OVERSTATED 40 minutes", 3]], e1: [["E1-A", 2]], letter: ["Opening paragraph."] });
+    const { deps } = harness(
+      { ...scripted(write, [{ where: "cv.e0.b1", text: "E0-B took about 40 minutes" }, { where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }]), unsupportedText: { OVERSTATED: "REASON" } },
+      on(4)
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result), []);
+    assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B took about 40 minutes", "E1-A"]);
+  });
+
+  it("keeps the original when the shortened form is no shorter, cites other facts or fails the code check", async () => {
+    const replies = [
+      { where: "cv.e0.b0", text: "E0-A runs on and on to a tail" },
+      { where: "cv.e1.b0", text: "E1-A runs to a tail", factIds: ["e1.b0", "e0.b0"] },
+      { where: "letter.p1", text: "Closing INVENTED-42." },
+    ];
+    const { deps, requests } = harness(scripted(ragged(), replies), on(3));
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"], "nothing changed, so nothing is verified again");
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result), []);
+    assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B", "E1-A runs on to a tail."]);
+    assert.equal(result.letterText, "Opening paragraph.\n\nClosing runs to a tail.");
+  });
+
+  it("goes back to the draft as it was when the documents no longer fit with an original put back", async () => {
+    const tight = [{ where: "cv.e0.b0", text: "E0-A OVERSTATED tail" }, TIGHT[1], TIGHT[2]];
+    const layoutsSeen: string[] = [];
+    const { deps } = harness({ ...scripted(ragged(), tight), unsupportedText: { OVERSTATED: "REASON" } }, on(3));
+    const layout = deps.layout;
+    // The third layout of the CV, with the original put back, takes a page too many.
+    deps.layout = async (docx) => {
+      const laid = await layout(docx);
+      layoutsSeen.push(docx.toString());
+      const third = layoutsSeen.filter((entry) => entry.startsWith("cv:")).length === 3 && docx.toString().startsWith("cv:");
+      return third && laid.ok ? { ...laid, inspection: { ...laid.inspection, pages: 3 } } : laid;
+    };
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.equal(result.cv.pages, 1);
+    assert.deepEqual(bulletsOf(result), ["E0-A runs on to a tail.", "E0-B", "E1-A runs on to a tail."]);
+    assert.equal(result.letterText, "Opening paragraph.\n\nClosing runs to a tail.");
+    assert.ok(result.reviewerNotes.some((note) => /not kept/.test(note)));
+  });
+});
+
 describe("runCvPipeline: a CV well short of its target length", () => {
   const THIN_ON: HarnessOptions = { config: { minCvWordsPercent: 75 } };
   // The printed CV lines of `draftJson()` hold 16 words with these bullets: headline 2, summary 6, bullets 3 + 3, skills 2.
@@ -1628,6 +1755,7 @@ describe("getPipelineConfig", () => {
     "CV_PIPELINE_REPAIR_MAX_TOKENS",
     "CV_PIPELINE_REPAIR_TEMPERATURE",
     "CV_PIPELINE_REPAIR_MAX_LINES",
+    "CV_PIPELINE_REPAIR_MIN_ORPHANS",
     "CV_PIPELINE_MIN_CV_WORDS_PERCENT",
     "CV_PIPELINE_WRITE_EFFORT",
     "CV_PIPELINE_REVIEW_EFFORT",
@@ -1692,6 +1820,8 @@ describe("getPipelineConfig", () => {
       ["CV_PIPELINE_REPAIR_MAX_LINES", "-1"],
       ["CV_PIPELINE_REPAIR_MAX_LINES", "2.5"],
       ["CV_PIPELINE_REPAIR_MAX_LINES", "many"],
+      ["CV_PIPELINE_REPAIR_MIN_ORPHANS", "-1"],
+      ["CV_PIPELINE_REPAIR_MIN_ORPHANS", "1.5"],
       ["CV_PIPELINE_MIN_CV_WORDS_PERCENT", "101"],
       ["CV_PIPELINE_MIN_CV_WORDS_PERCENT", "0.75"],
     ];
@@ -1756,9 +1886,16 @@ describe("getPipelineConfig", () => {
   });
 
   it("reads how many lines one repair may be asked about: 20 unless set, and 0 turns the repair off", () => {
-    assert.deepEqual(getPipelineConfig().repair, { maxLines: 20 });
+    assert.deepEqual(getPipelineConfig().repair, { maxLines: 20, minOrphans: 4 });
     process.env.CV_PIPELINE_REPAIR_MAX_LINES = "0";
-    assert.deepEqual(getPipelineConfig().repair, { maxLines: 0 });
+    assert.deepEqual(getPipelineConfig().repair, { maxLines: 0, minOrphans: 4 });
+  });
+
+  it("reads how many single-word last lines warrant a repair call of their own: 4 unless set, 0 for never shortening", () => {
+    process.env.CV_PIPELINE_REPAIR_MIN_ORPHANS = "0";
+    assert.equal(getPipelineConfig().repair.minOrphans, 0);
+    process.env.CV_PIPELINE_REPAIR_MIN_ORPHANS = "7";
+    assert.equal(getPipelineConfig().repair.minOrphans, 7);
   });
 
   it("refuses blocking review kinds that are there but blank, and takes the default only when they are absent", () => {

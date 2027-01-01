@@ -3,6 +3,7 @@
  * the final text used to have no remedy, because the only revision was
  * already spent; here the lines at fault are rewritten once, each on its own,
  * and every replacement is checked in code and verified before it is kept.
+ * The same call shortens sound lines that print ending in a single word.
  *
  * The rule this module keeps: every claim line of the draft that is returned
  * has a verify verdict on exactly the label, text, citations and evidence it
@@ -28,7 +29,7 @@ import {
   type StepPrompt,
 } from "./prompts";
 import type { StepResult } from "./step-runner";
-import type { CvPipelineInput, Draft, Issue, LineReplacement, Pack, Plan, ReviewProblem, UnsupportedLine } from "./types";
+import type { CvPipelineInput, Draft, Issue, LineReplacement, Pack, PdfInspection, Plan, ReviewProblem, UnsupportedLine } from "./types";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -37,13 +38,22 @@ import type { CvPipelineInput, Draft, Issue, LineReplacement, Pack, Plan, Review
 export interface RepairSettings {
   /** Most lines one repair call is asked about. 0 turns the repair off. */
   maxLines: number;
+  /**
+   * Fewest sound lines ending in a single word that get a repair call when no
+   * line is at fault. With a line at fault they are sent along whatever their
+   * number. 0: such lines are never sent.
+   */
+  minOrphans: number;
 }
 
 const MAX_REPAIR_LINES_LIMIT = 200;
 
 /** A value that is not a whole number in range throws. */
 export function getRepairSettings(): RepairSettings {
-  return { maxLines: getEnvBoundedInt("CV_PIPELINE_REPAIR_MAX_LINES", 20, 0, MAX_REPAIR_LINES_LIMIT) };
+  return {
+    maxLines: getEnvBoundedInt("CV_PIPELINE_REPAIR_MAX_LINES", 20, 0, MAX_REPAIR_LINES_LIMIT),
+    minOrphans: getEnvBoundedInt("CV_PIPELINE_REPAIR_MIN_ORPHANS", 4, 0, MAX_REPAIR_LINES_LIMIT),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -118,19 +128,54 @@ export interface LineFault {
   report: string;
 }
 
+/** Text as it is compared with a printed paragraph: compatibility forms folded, each run of white space one space. */
+function printedForm(text: string): string {
+  return text.normalize("NFKC").split(/\s+/).filter((word) => word !== "").join(" ");
+}
+
 /**
- * The lines to ask the repair step about: those with a fault that are one
- * draft line each, in print order, at most `settings.maxLines`. A fault on
- * anything else (the headline, a skill group, a whole entry) is not listed
- * and stays an error.
+ * The lines of one document (labels starting `cv.` or `letter.`) that print
+ * ending in a single word, each with that word. A one-word last line is tied
+ * to a line only when its paragraph is the text of exactly one line of the
+ * document; otherwise which line to shorten is not known and it is skipped.
  */
-export function selectRepairLines(lines: ReplaceableLine[], faults: LineFault[], settings: RepairSettings): RepairLineView[] {
-  const selected = lines.flatMap((entry): RepairLineView[] => {
+export function orphanLines(lines: ReplaceableLine[], document: "cv." | "letter.", orphans: PdfInspection["orphans"]): Map<string, string> {
+  const inDocument = lines.filter((entry) => entry.where.startsWith(document));
+  const found = new Map<string, string>();
+  for (const orphan of orphans) {
+    const paragraph = printedForm(orphan.paragraph);
+    const matches = inDocument.filter((entry) => printedForm(entry.line.text) === paragraph);
+    if (matches.length === 1) found.set(matches[0].where, orphan.text);
+  }
+  return found;
+}
+
+/**
+ * The lines to ask the repair step about, at most `settings.maxLines`: first
+ * those with a fault that are one draft line each, in print order, then the
+ * sound lines that end in a single word (`orphans`: label to word), which are
+ * only to be shortened. Sound lines alone are listed only when there are at
+ * least `settings.minOrphans`. A fault on anything else (the headline, a
+ * skill group, a whole entry) is not listed and stays an error.
+ */
+export function selectRepairLines(lines: ReplaceableLine[], faults: LineFault[], orphans: ReadonlyMap<string, string>, settings: RepairSettings): RepairLineView[] {
+  const atFault: RepairLineView[] = [];
+  const sound: RepairLineView[] = [];
+  for (const entry of lines) {
     const reports = faults.filter((fault) => fault.where === entry.where).map((fault) => fault.report);
-    if (reports.length === 0) return [];
-    return [{ where: entry.where, text: entry.line.text, factIds: entry.line.factIds, ...(entry.scopes ? { scopes: entry.scopes } : {}), faults: reports }];
-  });
-  return selected.slice(0, settings.maxLines);
+    const orphan = settings.minOrphans > 0 ? orphans.get(entry.where) : undefined;
+    if (reports.length === 0 && orphan === undefined) continue;
+    (reports.length > 0 ? atFault : sound).push({
+      where: entry.where,
+      text: entry.line.text,
+      factIds: entry.line.factIds,
+      ...(entry.scopes ? { scopes: entry.scopes } : {}),
+      faults: reports,
+      ...(orphan === undefined ? {} : { orphan }),
+    });
+  }
+  if (atFault.length === 0 && sound.length < settings.minOrphans) return [];
+  return [...atFault, ...sound].slice(0, settings.maxLines);
 }
 
 // ---------------------------------------------------------------------------
@@ -277,15 +322,24 @@ function notCompleted(message: string): Issue {
 }
 
 /**
- * Repairs, once, the lines of `first` that are at fault. `verdicts` holds the
- * verify step's verdicts on `first` and is given those of the second verify.
+ * Repairs, once, the lines of `first` that are at fault, and in the same call
+ * asks for sound lines that print ending in a single word to be shortened.
+ * `verdicts` holds the verify step's verdicts on `first` and is given those
+ * of the second verify.
  *
  * The repaired draft is returned only when every replacement passed
  * `applyReplacements`, the documents still fit their pages, and the verify
  * step gave a verdict on every claim line whose text, citations or evidence
  * changed, and no more errors are left than before. Otherwise `first` is
- * returned as it was, with its verdicts and its faults. A replacement the second verify fails keeps its error: there is no
+ * returned as it was, with its verdicts and its faults. A replacement for a
+ * line at fault that the second verify fails keeps its error: there is no
  * second repair.
+ *
+ * A shortened line is polish and never costs the run anything. It must be
+ * shorter and cite exactly what its original cited, so the facts the draft
+ * cites stay the same; if the second verify fails it, the original goes back,
+ * which has its verdict from the first verify under the same label, text and
+ * citations.
  */
 export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts, findings: RepairFindings): Promise<RepairOutcome> {
   const unchanged = (notes: string[] = [], issues: Issue[] = []): RepairOutcome => ({ ok: true, rendering: first, notes, issues });
@@ -306,8 +360,15 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
       report: `[reviewer: ${problem.kind}] "${problem.quote}": ${problem.problem}${problem.fix ? ` Suggested: ${problem.fix}` : ""}`,
     })),
   ];
-  const lines = selectRepairLines(replaceable(first.draft), faults, ctx.settings);
+  const firstLines = replaceable(first.draft);
+  const orphans = new Map([
+    ...(first.cvLayout.ok ? orphanLines(firstLines, "cv.", first.cvLayout.inspection.orphans) : []),
+    ...(first.letterLayout?.ok ? orphanLines(firstLines, "letter.", first.letterLayout.inspection.orphans) : []),
+  ]);
+  const lines = selectRepairLines(firstLines, faults, orphans, ctx.settings);
   if (lines.length === 0) return unchanged();
+  /** The lines with nothing wrong, sent only to be shortened. */
+  const sound = new Map(lines.filter((line) => line.faults.length === 0).map((line) => [line.where, line]));
 
   const labels = lines.map((line) => line.where);
   const answered = await ctx.run(
@@ -320,16 +381,25 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     return unchanged([], [notCompleted("The repair step did not complete, so the lines at fault were left as they were.")]);
   }
 
-  const applied = applyReplacements(first.draft, answered.data, { check: ctx.check, replaceable, acceptable: ctx.acceptable });
-  if (applied.replaced.length === 0) return unchanged(["The repair step gave no replacement that passed the checks, so the lines at fault were left as they were."]);
+  const replacements = answered.data.filter((replacement) => {
+    const original = sound.get(replacement.where);
+    return !original || (replacement.text.length < original.text.length && replacement.factIds.join("\n") === original.factIds.join("\n"));
+  });
+  const applied = applyReplacements(first.draft, replacements, { check: ctx.check, replaceable, acceptable: ctx.acceptable });
+  if (applied.replaced.length === 0) return unchanged(["The repair step gave no replacement that passed the checks, so the lines were left as they were."]);
 
+  const notFitting = "The repair was not kept: with its lines the documents could not be built or no longer fit their pages.";
+  const rendered = async (draft: Draft): Promise<Rendering | undefined> => {
+    const rendering = await ctx.render(draft);
+    const fits =
+      rendering !== undefined &&
+      fitsAsBefore(first.cvLayout, rendering.cvLayout, ctx.maxCvPages) &&
+      fitsAsBefore(first.letterLayout, rendering.letterLayout, ctx.maxLetterPages);
+    return fits ? rendering : undefined;
+  };
   if (ctx.cancelled()) return { ok: false, step: "repair" };
-  const repaired = await ctx.render(applied.draft);
-  const fits =
-    repaired !== undefined &&
-    fitsAsBefore(first.cvLayout, repaired.cvLayout, ctx.maxCvPages) &&
-    fitsAsBefore(first.letterLayout, repaired.letterLayout, ctx.maxLetterPages);
-  if (!repaired || !fits) return unchanged(["The repair was not kept: with its lines the documents could not be built or no longer fit their pages."]);
+  const repaired = await rendered(applied.draft);
+  if (!repaired) return unchanged([notFitting]);
 
   const repairedLines = claimLines(repaired.draft);
   const pending = withoutVerdict(verdicts, repairedLines);
@@ -356,8 +426,33 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     recordVerdicts(verdicts, repairedLines, new Set(asked), verified.data);
   }
 
-  const faultsLeft = (draft: Draft): number => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error").length;
-  if (faultsLeft(repaired.draft) > faultsLeft(first.draft)) return unchanged(["The repair was not kept: it left more lines at fault than before."]);
+  // A shortened line the verifier did not pass goes back to its original.
+  const failed = new Set(verdictIssues(verdicts, repairedLines).map((issue) => issue.where));
+  const putBack = new Set(applied.replaced.filter((where) => sound.has(where) && failed.has(where)));
+  const mended = applied.replaced.filter((where) => !sound.has(where));
+  const shortened = applied.replaced.filter((where) => sound.has(where) && !putBack.has(where));
+  let kept = repaired;
+  if (putBack.size > 0) {
+    if (mended.length + shortened.length === 0) return unchanged();
+    const restored = structuredClone(repaired.draft);
+    for (const entry of replaceable(restored)) {
+      const original = putBack.has(entry.where) ? sound.get(entry.where) : undefined;
+      if (!original) continue;
+      entry.line.text = original.text;
+      entry.line.factIds = [...original.factIds];
+    }
+    if (ctx.cancelled()) return { ok: false, step: "repair" };
+    const again = await rendered(restored);
+    if (!again) return unchanged([notFitting]);
+    kept = again;
+  }
 
-  return { ok: true, rendering: repaired, notes: [`Repaired after the final checks, then checked and verified again: ${applied.replaced.join(", ")}.`], issues: [] };
+  const faultsLeft = (draft: Draft): number => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error").length;
+  if (faultsLeft(kept.draft) > faultsLeft(first.draft)) return unchanged(["The repair was not kept: it left more lines at fault than before."]);
+
+  const notes = [
+    ...(mended.length > 0 ? [`Repaired after the final checks, then checked and verified again: ${mended.join(", ")}.`] : []),
+    ...(shortened.length > 0 ? [`Shortened to lift a single-word last line, then checked and verified again: ${shortened.join(", ")}.`] : []),
+  ];
+  return { ok: true, rendering: kept, notes, issues: [] };
 }
