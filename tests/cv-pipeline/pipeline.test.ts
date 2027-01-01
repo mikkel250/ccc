@@ -1168,6 +1168,22 @@ describe("runCvPipeline: verify each line against its evidence", () => {
     assert.ok(verify.includes("[e1.b0] Answered around 30 customer tickets a day."));
   });
 
+  it("tells the reviewer which printed skills are not on the skills list, so a listed skill no planned fact mentions is not an overclaim", async () => {
+    const unlisted = harness(
+      { plan: [planJson()], write: [draftJson()], review: [reviewJson()] },
+      { skillEvidence: (draft) => [{ where: "cv.skills.0", skills: [draft.cv.skills[0].items[0]], factIds: ["e1.b0"] }] }
+    );
+    succeeded(await runCvPipeline(unlisted.deps, INPUT));
+    const review = unlisted.requests.find((request) => request.step === "review")?.prompt;
+    assert.ok(review?.user.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: e1.b0)"));
+    assert.match(review.system, /skills list[^\n]*needs no other evidence/);
+
+    const listed = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] });
+    succeeded(await runCvPipeline(listed.deps, INPUT));
+    const plain = listed.requests.find((request) => request.step === "review")?.prompt.user ?? "";
+    assert.ok(plain.includes("cv.skills.0: Languages: TypeScript\n") && !plain.includes("not on the skills list"));
+  });
+
   it("verifies the text that will be sent: after the revision and after the letter is cut", async () => {
     const { deps, requests } = harness(
       {

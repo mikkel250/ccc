@@ -241,7 +241,7 @@ export interface CvPipelineDeps {
   runStep: <T>(request: StepRequest<T>) => Promise<StepResult<T>>;
   /** The code check. No model involved. */
   check: (draft: Draft, plan: Plan, roleKind: RoleKind, input: CvPipelineInput) => Issue[];
-  /** The draft's skills that are not on the master skills list, with the planned facts that mention them. For the verify step. */
+  /** The draft's skills that are not on the master skills list, with the planned facts that mention them. For the review and verify steps. */
   skillEvidence: (draft: Draft, plan: Plan) => SkillEvidence[];
   /** Whether a line reworded to be shorter still has every number, hedge, status and absolute of the original. For the repair step. */
   keepsNumbersAndQualifiers: (original: string, shortened: string) => boolean;
@@ -572,7 +572,15 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
   const reviewed = await run(
     "review",
     "review",
-    buildReviewPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, factIds: plan.factIds, nonce: deps.nonce() }),
+    buildReviewPrompt({
+      jobDescription: input.jobDescription,
+      research: input.research,
+      draft: printed(draft),
+      pack,
+      factIds: plan.factIds,
+      skillEvidence: deps.skillEvidence(printed(draft), plan),
+      nonce: deps.nonce(),
+    }),
     (answer) =>
       parseReview(answer, {
         max: getMaxReviewProblems(),

@@ -572,12 +572,22 @@ export function listReplaceableLines(draft: Draft, pack: Pack): ReplaceableLine[
  * it is held to a closed form (`letter-forms.ts`) and cannot hold a claim.
  */
 export function listClaimLines(draft: Draft, pack: Pack, skillEvidence: SkillEvidence[] = []): DraftLineView[] {
-  return listDraftLines(draft, pack)
-    .filter((line) => line.where !== "letter.greeting")
-    .map((line) => {
-      const evidence = skillEvidence.find((entry) => entry.where === line.where);
-      return evidence ? { ...line, factIds: evidence.factIds, unlistedSkills: evidence.skills } : line;
-    });
+  return withSkillEvidence(listDraftLines(draft, pack).filter((line) => line.where !== "letter.greeting"), skillEvidence);
+}
+
+/**
+ * The lines with each skill group told apart from its evidence: a group that
+ * holds skills which are not on the master skills list names them and carries
+ * the planned facts that mention them. A group without an entry holds listed
+ * skills only. The reviewer and the verifier both read a skill group this
+ * way, so neither takes a listed skill that no planned fact mentions for a
+ * claim without evidence.
+ */
+function withSkillEvidence(lines: DraftLineView[], skillEvidence: SkillEvidence[]): DraftLineView[] {
+  return lines.map((line) => {
+    const evidence = skillEvidence.find((entry) => entry.where === line.where);
+    return evidence ? { ...line, factIds: evidence.factIds, unlistedSkills: evidence.skills } : line;
+  });
 }
 
 function renderDraftLines(lines: DraftLineView[]): string {
@@ -597,6 +607,8 @@ export interface ReviewPromptInput {
   pack: Pack;
   /** Ids of the facts the draft was allowed to use. The reviewer gets nothing else from the plan. */
   factIds: string[];
+  /** The draft's skills that are not on the master skills list, with the planned facts that mention them (`skillsFromFacts`). */
+  skillEvidence?: SkillEvidence[];
   nonce: string;
 }
 
@@ -630,6 +642,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
     "- Do not ask for facts that are missing from the list. If the posting wants something the facts cannot support, that is a gap, not a problem with the draft.",
     `- At most ${max} problems, most serious first. If the draft has no real problems, return an empty list. Do not invent problems to fill the list, and do not praise.`,
     "- The summary (`cv.summary`) may be written in the first person (I, me, my). That is how this candidate writes it: do not report it as a problem.",
+    "- A `cv.skills.` line is a group label, a colon, then the skills in the group. It cites no facts: its skills come from the candidate's own skills list, which is not among the facts below. A skill on that list needs no other evidence, so do not report one because no fact mentions it. Only a skill named after \"not on the skills list\" needs a fact: report it as an `overclaim` unless a fact in the line's evidence shows the candidate used or knows it. A line with such a skill and no evidence has none.",
     "- `where` is the location label at the start of the line you quote.",
     "- `quote` is copied word for word from one line of the draft; a few words are enough. Do not paraphrase it, shorten it with an ellipsis or join words from two lines: the quote is how the fix is checked afterwards, and a problem without a usable quote cannot be acted on.",
     "- `kind` is one of the seven names above, spelled as shown.",
@@ -648,7 +661,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): StepPrompt {
     ...roleTitles,
     "",
     "Draft, one line per entry, each with its location label and the ids of its evidence:",
-    fence("DRAFT", renderDraftLines(listDraftLines(draft, pack)), nonce),
+    fence("DRAFT", renderDraftLines(withSkillEvidence(listDraftLines(draft, pack), input.skillEvidence ?? [])), nonce),
     "",
     "Facts the draft was allowed to use:",
     fence("FACTS", renderFacts(pack, new Set(input.factIds)), nonce),

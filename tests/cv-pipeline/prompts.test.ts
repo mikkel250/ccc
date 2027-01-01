@@ -512,6 +512,32 @@ describe("buildReviewPrompt", () => {
   });
 });
 
+describe("buildReviewPrompt: skill groups", () => {
+  const skillEvidence = [{ where: "cv.skills.0", skills: ["TypeScript"], factIds: ["d.kiln.0"] }];
+  const listed = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, nonce: NONCE });
+  const unlisted = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, skillEvidence, nonce: NONCE });
+
+  it("says a skill on the candidate's own skills list needs no other evidence, so a fact that does not mention it is no problem", () => {
+    assert.match(listed.system, /`cv\.skills\.`[^\n]*skills list[^\n]*needs no other evidence[^\n]*do not report/i);
+  });
+
+  it("shows a group whose skills are all on the list as it is, with nothing to look up", () => {
+    const skills = listDraftLines(DRAFT, PACK).find((line) => line.where === "cv.skills.0");
+    assert.ok(skills && listed.user.includes(`cv.skills.0: ${skills.text}\n`));
+    assert.ok(!listed.user.includes("not on the skills list"));
+  });
+
+  it("names each skill that is not on the list, with the facts that mention it, and still asks for it to be reported without support", () => {
+    assert.ok(unlisted.user.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: d.kiln.0)"));
+    assert.match(unlisted.system, /not on the skills list[^\n]*`overclaim`[^\n]*used or knows/);
+  });
+
+  it("marks only skill groups: every other line keeps the facts the writer cited", () => {
+    assert.ok(unlisted.user.includes("cv.e0.b0: Cut invoice export from about 40 minutes to 6  (evidence: e0.b0)"));
+    assert.ok(unlisted.user.includes("letter.greeting: "), "the greeting is still reviewed");
+  });
+});
+
 describe("buildRevisePrompt", () => {
   const prompt = buildRevisePrompt({
     jobDescription: JOB,
