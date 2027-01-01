@@ -7,8 +7,8 @@
  * with remaining = -1 when the request is denied. EVALSHA answers NOSCRIPT
  * so the SDK falls back to EVAL (same as a cold Upstash instance).
  *
- * String results are raw JSON unless the request sends `Upstash-Encoding: base64`
- * (the header @upstash/redis sets by default). `OK`, null, and numbers stay raw.
+ * String results are raw JSON unless the request sends `Upstash-Encoding: base64`.
+ * `OK`, null, and numbers stay raw.
  */
 import http from "node:http";
 import { guardMockRequest } from "./mock-request.mjs";
