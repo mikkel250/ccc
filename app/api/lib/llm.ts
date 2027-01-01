@@ -123,7 +123,8 @@ function getAnthropic(options?: ChatOptions): Anthropic {
     if (!apiKey) {
       throw new Error('ANTHROPIC_API_KEY is not configured');
     }
-    anthropicClient = new Anthropic({ apiKey });
+    // chat() records redacted generations. Do not let the SDK export a second trace.
+    anthropicClient = new Anthropic({ apiKey, openTelemetry: false });
   }
   return anthropicClient;
 }
