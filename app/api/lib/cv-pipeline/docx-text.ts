@@ -63,8 +63,8 @@ async function readDocumentPart(archive: Buffer): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-/** Elements whose content is a previous revision or a duplicate rendering of other content. */
-const SKIPPED_ELEMENTS = new Set(["w:pPrChange", "w:del", "w:tabs", "mc:Fallback"]);
+/** Elements whose content is a previous revision (deleted text, the old place of moved text) or a duplicate rendering of other content. */
+const SKIPPED_ELEMENTS = new Set(["w:pPrChange", "w:del", "w:moveFrom", "w:tabs", "mc:Fallback"]);
 
 function trimTrailingBreaks(line: string): string {
   let end = line.length;

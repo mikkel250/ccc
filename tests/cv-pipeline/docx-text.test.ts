@@ -71,6 +71,16 @@ describe("docxToText", () => {
     });
   }
 
+  it("reads a tracked change as the text it leaves: a deletion is gone and a moved paragraph is read once, where it now is", async () => {
+    const body = [
+      `<w:p><w:r><w:t>Kept line</w:t></w:r><w:del w:id="1"><w:r><w:delText> and a cut phrase</w:delText></w:r></w:del></w:p>`,
+      `<w:p><w:moveFromRangeStart w:id="2" w:name="move1"/><w:moveFrom w:id="3"><w:r><w:t>Moved line</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/></w:p>`,
+      `<w:p><w:r><w:t>Middle line</w:t></w:r></w:p>`,
+      `<w:p><w:moveToRangeStart w:id="4" w:name="move1"/><w:moveTo w:id="5"><w:r><w:t>Moved line</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="4"/></w:p>`,
+    ].join("");
+    assert.equal(await docxToText(await zipDocx(body, "DEFLATE")), "Kept line\nMiddle line\nMoved line");
+  });
+
   it("rejects a truncated buffer with a generic error", async () => {
     const whole = await zipDocx(BODY, "DEFLATE");
     for (const cut of [0, 10, Math.floor(whole.length / 2), whole.length - 1]) {
