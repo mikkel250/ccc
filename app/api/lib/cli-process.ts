@@ -21,7 +21,7 @@ export interface CliProcessResult {
   aborted: boolean;
   /** stdout and stderr together passed `maxOutputBytes`; the run was killed. */
   overflowed: boolean;
-  /** All of `stdin` was written and the pipe closed without an error. */
+  /** A spawned process had no input to receive, or its entire input flushed without error. */
   stdinDelivered: boolean;
   spawnError?: NodeJS.ErrnoException;
 }
@@ -271,7 +271,9 @@ export function runCliProcess(
         timedOut,
         aborted,
         overflowed,
-        stdinDelivered: stdinFinished && !stdinFailed,
+        // A fast login probe can exit before the pipe finishes. An empty
+        // write has no bytes to lose; a real prompt still requires a clean flush.
+        stdinDelivered: !spawnError && (input.stdin.length === 0 || (stdinFinished && !stdinFailed)),
         spawnError,
       });
     };
