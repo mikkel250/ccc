@@ -327,6 +327,13 @@ export interface UnsupportedLine {
   reason: string;
 }
 
+/** One line as the repair step rewrote it: the label of the line it replaces, and what stands there instead. */
+export interface LineReplacement {
+  where: string;
+  text: string;
+  factIds: string[];
+}
+
 export interface PdfInspection {
   pages: number;
   /** Lines holding a single short word at the end of a paragraph. */
@@ -339,7 +346,7 @@ export interface PdfInspection {
 // Telemetry and result
 // ---------------------------------------------------------------------------
 
-export type PipelineStepName = "plan" | "write" | "review" | "revise" | "trim" | "verify";
+export type PipelineStepName = "plan" | "write" | "review" | "revise" | "trim" | "verify" | "repair";
 
 export interface StepTelemetry {
   step: PipelineStepName;

@@ -1,6 +1,6 @@
 /**
- * Turns a model's text answer into a validated `Plan`, `Draft` or list of
- * `ReviewProblem`. Model output is external data: nothing reaches the rest of
+ * Turns a model's text answer into a validated `Plan`, `Draft`, list of
+ * `ReviewProblem`, list of verdicts or list of `LineReplacement`. Model output is external data: nothing reaches the rest of
  * the pipeline without passing through here.
  *
  * Error text names the field or location at fault and never quotes the
@@ -19,6 +19,7 @@ import type {
   DraftRole,
   DraftSideProject,
   DraftSkillGroup,
+  LineReplacement,
   Plan,
   PlanNeed,
   ReviewProblem,
@@ -689,5 +690,34 @@ export function parseVerify(answer: string, labels: readonly string[], limits: P
     }
     if (labels.some((label) => !seen.has(label))) fail("lines", "a verdict for every line");
     return [...new Set(labels)].flatMap((label) => unsupported.get(label) ?? []);
+  }, true);
+}
+
+// ---------------------------------------------------------------------------
+// Repair
+// ---------------------------------------------------------------------------
+
+/**
+ * The lines the repair step rewrote. `labels` are the lines it was asked
+ * about: it may leave any of them out (that line then stays as it is), but an
+ * answer that names another label, or one label twice, is refused, so the
+ * step can rewrite nothing it was not shown and which text is used never
+ * depends on order. Each replacement is read as a draft line is, under the
+ * same limits. The answer must be one JSON value with no member named twice.
+ */
+export function parseRepair(answer: string, labels: readonly string[], limits: ParseLimits = getParseLimits()): ParseResult<LineReplacement[]> {
+  return run(answer, limits, (value) => {
+    const budget: DraftBudget = { limits, lines: 0, citations: 0 };
+    const asked = new Set(labels);
+    const seen = new Set<string>();
+    return list(object(value, "The repair").get("lines"), "lines").map((entry, i): LineReplacement => {
+      const at = `lines[${i}]`;
+      const where = looseText(object(entry, at).get("where"));
+      if (!asked.has(where)) fail(`${at}.where`, "the label of a line that was listed");
+      if (seen.has(where)) fail(`${at}.where`, "a label given only once");
+      seen.add(where);
+      const { text: replaced, factIds } = line(entry, at, budget);
+      return { where, text: replaced, factIds };
+    });
   }, true);
 }

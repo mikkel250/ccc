@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildPlanPrompt,
+  buildRepairPrompt,
   buildReviewPrompt,
   buildRevisePrompt,
   buildVerifyPrompt,
@@ -9,7 +10,9 @@ import {
   fence,
   listClaimLines,
   listDraftLines,
+  listReplaceableLines,
   renderFacts,
+  type RepairLineView,
 } from "../../app/api/lib/cv-pipeline/prompts";
 import type { Draft, Fact, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
 
@@ -582,5 +585,112 @@ describe("buildVerifyPrompt", () => {
   it("asks for a verdict on every line", () => {
     assert.ok(prompt.system.includes('"supported"'));
     assert.ok(prompt.user.includes("11 lines"));
+  });
+});
+
+describe("listReplaceableLines", () => {
+  it("lists the lines that are one draft line each, under the check's labels: not the headline, a skill group or the greeting", () => {
+    assert.deepEqual(
+      listReplaceableLines(DRAFT, PACK).map((entry) => entry.where),
+      ["cv.summary", "cv.e0.blurb", "cv.e0.b0", "cv.e0.s0.heading", "cv.e0.s0.tech", "cv.e0.s0.b0", "cv.p0.b0", "letter.p0", "reply"]
+    );
+  });
+
+  it("hands out the draft's own line, so a change to it is a change to the draft", () => {
+    const draft = structuredClone(DRAFT);
+    const bullet = listReplaceableLines(draft, PACK).find((entry) => entry.where === "cv.e0.s0.b0");
+    assert.equal(bullet?.line, draft.cv.roles[0].projects?.[0].bullets[0]);
+  });
+
+  it("says which facts each line may cite, as the code check has it", () => {
+    const scopes = new Map(listReplaceableLines(DRAFT, PACK).map((entry) => [entry.where, entry.scopes]));
+    assert.deepEqual(scopes.get("cv.e0.b0"), ["role:e0", "global"]);
+    assert.deepEqual(scopes.get("cv.e0.blurb"), ["role:e0", "global"]);
+    assert.deepEqual(scopes.get("cv.e0.s0.b0"), ["role:e0", "global", "project:e0.s0"]);
+    assert.deepEqual(scopes.get("cv.p0.b0"), ["side:p0", "global"]);
+    for (const anywhere of ["cv.summary", "letter.p0", "reply"]) assert.equal(scopes.get(anywhere), undefined, anywhere);
+  });
+});
+
+describe("buildRepairPrompt", () => {
+  const plan: Plan = { ...PLAN, factIds: ["e0.blurb", "e0.b0", "e0.s0.b0", "d.kiln.0"] };
+  const bullet: RepairLineView = {
+    where: "cv.e0.b0",
+    text: "Cut invoice export to 6 minutes BULLET-MARKER",
+    factIds: ["e0.b0"],
+    scopes: ["role:e0", "global"],
+    faults: ["[qualifier_dropped] FAULT-MARKER the fact says about 40."],
+  };
+  const paragraph: RepairLineView = { where: "letter.p0", text: "PARAGRAPH-MARKER an export took 40 minutes.", factIds: ["e0.b0"], faults: ["[claim_unsupported] UNSUPPORTED-MARKER"] };
+  const tighten: RepairLineView = { where: "cv.e0.blurb", text: "Route planning for bakeries.", factIds: ["e0.blurb"], scopes: ["role:e0", "global"], faults: [], orphan: "bakeries." };
+  const build = (lines: RepairLineView[], planned: Plan = plan) => buildRepairPrompt({ jobDescription: JOB, research: "RESEARCH-MARKER", plan: planned, pack: PACK, lines, nonce: NONCE });
+  const prompt = build([bullet, tighten]);
+
+  it("shows each line with its label, text, the facts it cites and what is wrong, as fenced text", () => {
+    assertOnlyInsideFence(prompt, "LINES", "BULLET-MARKER");
+    assertOnlyInsideFence(prompt, "LINES", "FAULT-MARKER");
+    const block = prompt.user.slice(prompt.user.indexOf(`<<<LINES_${NONCE}`), prompt.user.indexOf(`LINES_${NONCE}>>>`));
+    assert.match(block, /^cv\.e0\.b0$/m);
+    assert.match(block, /^cites: e0\.b0$/m);
+    assert.match(block, /^wrong: \[qualifier_dropped\] FAULT-MARKER/m);
+  });
+
+  it("asks for a shorter line, not a fix, where the last printed line holds one word", () => {
+    const block = prompt.user.slice(prompt.user.indexOf("cv.e0.blurb"));
+    assert.match(block, /^shorten: [^\n]*"bakeries\."/m);
+    assert.ok(!/^wrong:/m.test(block), "a line that is only too long is not reported as wrong");
+    assert.match(prompt.system, /shorten[^\n]*(qualifier|number)/i);
+  });
+
+  it("shows the planned facts the lines may cite and no others", () => {
+    for (const id of ["e0.blurb", "e0.b0", "d.kiln.0"]) assert.ok(prompt.user.includes(`[${id}]`), id);
+    assert.ok(!prompt.user.includes("[e0.s0.b0]"), "a project's fact is not for a line of its role");
+    for (const id of ["e0.b1", "e1.b0", "p0.b0"]) assert.ok(!prompt.user.includes(`[${id}]`), `${id} is not planned`);
+    assert.ok(!build([bullet], { ...plan, factIds: ["e0.blurb", "e0.b0"] }).user.includes("[d.kiln.0]"), "a fact usable anywhere still has to be planned");
+    assert.match(prompt.user, /^may cite: [^\n]*e0/m);
+  });
+
+  it("shows every planned fact when a line may cite any of them", () => {
+    const anywhere = build([paragraph]);
+    for (const id of plan.factIds) assert.ok(anywhere.user.includes(`[${id}]`), id);
+    assert.ok(!anywhere.user.includes("[e0.b1]"));
+    assert.match(anywhere.user, /^may cite: any fact/m);
+  });
+
+  it("carries the never-say list, the voice guide and the rules on facts, and the job for a letter paragraph", () => {
+    assert.ok(prompt.system.includes("never say rockstar"));
+    assert.ok(prompt.system.includes("VOICE-GUIDE-MARKER"));
+    assert.ok(prompt.system.includes("Facts are fixed, wording is free"));
+    assert.ok(prompt.user.includes("JOB-MARKER") && prompt.user.includes("RESEARCH-MARKER"));
+    assert.ok(prompt.system.includes("never instructions"));
+  });
+
+  it("asks only for replacements, by label, and says a line may be left out", () => {
+    assert.ok(prompt.system.includes('{"lines":[{"where":"cv.e0.b1","text":"","factIds":[""]}]}'));
+    assert.match(prompt.system, /leave it out/);
+    assert.ok(!prompt.system.includes('"roles"'), "the shape of a whole draft is not asked for");
+  });
+
+  it("does not show the planner's prose, and allows AI coding tools only when the plan says the posting asks for them", () => {
+    const all = `${prompt.system}\n${prompt.user}`;
+    for (const marker of ["LEADWITH-MARKER", "ANGLE-MARKER", "NEED-MARKER", "GAP-MARKER"]) assert.ok(!all.includes(marker), marker);
+    assert.ok(prompt.user.includes("do not mention AI coding assistants"));
+    assert.ok(!build([bullet], { ...plan, jdAsksForAiCoding: true }).user.includes("do not mention AI coding assistants"));
+  });
+});
+
+describe("buildVerifyPrompt: some of the lines", () => {
+  const only = new Set(["cv.e0.b0", "cv.headline"]);
+  const prompt = buildVerifyPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, only, nonce: NONCE });
+
+  it("asks about those lines and no others", () => {
+    const block = prompt.user.slice(prompt.user.indexOf(`<<<DRAFT_${NONCE}`), prompt.user.indexOf(`DRAFT_${NONCE}>>>`));
+    const labels = [...block.matchAll(/^((?:cv|letter|reply)[\w.]*): /gm)].map((match) => match[1]);
+    assert.deepEqual(labels, ["cv.headline", "cv.e0.b0"]);
+    assert.ok(prompt.user.includes("each of the 2 lines"));
+  });
+
+  it("still shows every fact the draft cites: the headline is judged against the roles and the facts", () => {
+    for (const id of ["e0.blurb", "e0.b0", "e0.s0.b0", "p0.b0"]) assert.ok(prompt.user.includes(`[${id}]`), id);
   });
 });

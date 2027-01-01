@@ -143,12 +143,29 @@ function reviewJson(problems: Record<string, string>[] = []): string {
   return JSON.stringify({ problems });
 }
 
-/** A verdict for every labelled line in a verify prompt; the lines named in `unsupported` fail. */
-function verifyJson(prompt: StepPrompt, unsupported: Record<string, string> = {}): string {
-  const labels = [...prompt.user.matchAll(/^((?:cv|letter|reply)[\w.]*): /gm)].map((match) => match[1]);
+/**
+ * A verdict for every labelled line in a verify prompt. The lines named in
+ * `unsupported` fail, whatever they say; so does a line whose text holds one
+ * of the `unsupportedText` markers, until a repair takes the marker out.
+ */
+function verifyJson(prompt: StepPrompt, unsupported: Record<string, string> = {}, unsupportedText: Record<string, string> = {}): string {
+  const lines = [...prompt.user.matchAll(/^((?:cv|letter|reply)[\w.]*): (.*)$/gm)].map((match) => ({ where: match[1], text: match[2] }));
   return JSON.stringify({
-    lines: labels.map((where) => (where in unsupported ? { where, supported: false, quote: "QUOTE", reason: unsupported[where] } : { where, supported: true })),
+    lines: lines.map(({ where, text }) => {
+      const marker = Object.keys(unsupportedText).find((candidate) => text.includes(candidate));
+      const reason = where in unsupported ? unsupported[where] : marker === undefined ? undefined : unsupportedText[marker];
+      return reason === undefined ? { where, supported: true } : { where, supported: false, quote: "QUOTE", reason };
+    }),
   });
+}
+
+/** The labels a verify prompt asks about. */
+function askedLabels(prompt: StepPrompt): string[] {
+  return [...prompt.user.matchAll(/^((?:cv|letter|reply)[\w.]*): /gm)].map((match) => match[1]);
+}
+
+function repairJson(lines: { where: string; text: string; factIds?: string[] }[]): string {
+  return JSON.stringify({ lines: lines.map((line) => ({ factIds: ["e0.b0"], ...line })) });
 }
 
 // ---------------------------------------------------------------------------
@@ -157,7 +174,7 @@ function verifyJson(prompt: StepPrompt, unsupported: Record<string, string> = {}
 
 type Scripted = string | { fail: StepFailureReason };
 /** `verify` left out: every line is judged supported. `unsupported`: the verifier fails those lines. */
-type Script = Partial<Record<PipelineStepName, Scripted[]>> & { unsupported?: Record<string, string> };
+type Script = Partial<Record<PipelineStepName, Scripted[]>> & { unsupported?: Record<string, string>; unsupportedText?: Record<string, string> };
 
 const CONFIG: PipelineConfig = {
   steps: {
@@ -166,7 +183,10 @@ const CONFIG: PipelineConfig = {
     review: { models: ["y/reviewer"], maxTokens: 100, temperature: 0 },
     revise: { models: ["x/reviser"], maxTokens: 100, temperature: 0 },
     verify: { models: ["z/verifier"], maxTokens: 100, temperature: 0 },
+    repair: { models: ["x/repairer"], maxTokens: 100, temperature: 0 },
   },
+  // Off here, so the tests of the other steps say what those steps do. `REPAIR_ON` turns it on.
+  repair: { maxLines: 0 },
   maxTrims: 8,
   trimBatch: 3,
   trimLinesPerBullet: 2,
@@ -223,7 +243,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
   const runStep = async <T>(request: StepRequest<T>): Promise<StepResult<T>> => {
     requests.push({ step: request.step, models: request.models, effort: request.effort, prompt: request.prompt });
     const scripted = script[request.step];
-    const next = request.step === "verify" && scripted === undefined ? verifyJson(request.prompt, script.unsupported) : scripted?.shift();
+    const next = request.step === "verify" && scripted === undefined ? verifyJson(request.prompt, script.unsupported, script.unsupportedText) : scripted?.shift();
     if (next === undefined) throw new Error(`unexpected ${request.step} call`);
     clock += 10;
     const row = { step: request.step, model: request.models[0], attempt: 1, ms: 10, promptTokens: 100, completionTokens: 20, estCostUsd: 0.01 };
@@ -1183,6 +1203,361 @@ describe("runCvPipeline: verify each line against its evidence", () => {
   });
 });
 
+describe("runCvPipeline: one repair of single lines after the verify step", () => {
+  const REPAIR_ON: HarnessOptions = { config: { repair: { maxLines: 20 } } };
+  const stepsOf = (requests: { step: PipelineStepName }[]) => requests.map((request) => request.step);
+  const bulletsOf = (result: CvPipelineSuccess): unknown => (result.curatedJson as { bullets: string[] }).bullets;
+
+  it("rewrites a line the verifier failed, verifies that line again and is ready when it passes", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A", 5], ["E0-B took OVERSTATED 40 minutes", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON-MARKER the fact says about 40." },
+        repair: [repairJson([{ where: "cv.e0.b1", text: "E0-B took about 40 minutes" }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"]);
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(bulletsOf(result), ["E0-A", "E0-B took about 40 minutes", "E1-A"]);
+    assert.equal(result.cv.docxBase64, Buffer.from("cv:3").toString("base64"));
+    assert.ok(result.reviewerNotes.some((note) => note.includes("cv.e0.b1") && /repaired/i.test(note)), "a note says which line was repaired");
+    assert.ok(!result.reviewerNotes.some((note) => note.includes("REASON-MARKER")), "a fault that was fixed is not reported");
+
+    const repair = requests[4];
+    assert.deepEqual(repair.models, ["x/repairer"]);
+    assert.ok(repair.prompt.user.includes("text: E0-B took OVERSTATED 40 minutes"));
+    assert.ok(repair.prompt.user.includes("wrong: [claim_unsupported]") && repair.prompt.user.includes("REASON-MARKER"));
+    assert.ok(!repair.prompt.user.includes("text: E0-A"), "a sound line is not sent");
+    assert.deepEqual(askedLabels(requests[5].prompt), ["cv.e0.b1"], "only the line that changed is verified again");
+    assert.ok(requests[5].prompt.user.includes("cv.e0.b1: E0-B took about 40 minutes"));
+    assert.equal(result.steps.length, 6);
+  });
+
+  it("rewrites a line the code check still fails after the one revision", async () => {
+    const stubborn = draftJson({ e0: [["E0-A with INVENTED-42", 5], ["E0-B", 3]] });
+    const { deps, requests } = harness(
+      { plan: [planJson()], write: [stubborn], review: [reviewJson()], revise: [stubborn], repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A with about 40" }])] },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "revise", "verify", "repair", "verify"]);
+    assert.ok(requests[5].prompt.user.includes("wrong: [number_untraced] untraced number"));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(bulletsOf(result), ["E0-A with about 40", "E0-B", "E1-A"]);
+  });
+
+  it("rewrites a line that still holds the words of a blocking reviewer problem, and no longer reports the problem", async () => {
+    const led = draftJson({ summary: "I led the migration." });
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [led],
+        review: [reviewJson([{ where: "cv.summary", kind: "overclaim", quote: "led the migration", problem: "PROBLEM-MARKER The facts say he helped.", fix: "FIX-MARKER" }])],
+        revise: [led],
+        repair: [repairJson([{ where: "cv.summary", text: "I helped with the migration." }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    const repair = requests[5].prompt.user;
+    assert.ok(repair.includes("wrong: [reviewer: overclaim]") && repair.includes("PROBLEM-MARKER") && repair.includes("FIX-MARKER"));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(result.reviewerNotes.filter((note) => note.includes("PROBLEM-MARKER")), []);
+    assert.deepEqual(askedLabels(requests[6].prompt), ["cv.summary"]);
+  });
+
+  it("makes no repair call when no line is at fault, or when the repair is turned off", async () => {
+    const clean = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] }, REPAIR_ON);
+    assert.equal(succeeded(await runCvPipeline(clean.deps, INPUT)).status, "ready");
+    assert.deepEqual(stepsOf(clean.requests), ["plan", "write", "review", "verify"]);
+
+    const off = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()], unsupported: { "cv.e0.b1": "REASON" } }, { config: { repair: { maxLines: 0 } } });
+    assert.deepEqual(codes(succeeded(await runCvPipeline(off.deps, INPUT))), ["claim_unsupported@cv.e0.b1"]);
+    assert.deepEqual(stepsOf(off.requests), ["plan", "write", "review", "verify"]);
+  });
+
+  it("makes no repair call for a fault on something that is not one line: the headline or a skill group", async () => {
+    const { deps, requests } = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()], unsupported: { "cv.headline": "REASON", "cv.skills.0": "REASON" } }, REPAIR_ON);
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.headline", "claim_unsupported@cv.skills.0"]);
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify"]);
+  });
+
+  it("makes no repair call for a reviewer problem of an advisory kind, or for a warning from the code check", async () => {
+    const stiff = draftJson({ e0: [["E0-A", 5], ["STIFF-WORDS here WARNME", 3]] });
+    const { deps, requests } = harness(
+      { plan: [planJson()], write: [stiff], review: [reviewJson([{ where: "cv.e0.b1", kind: "voice", quote: "STIFF-WORDS", problem: "Stiff." }])], revise: [stiff] },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(codes(result, "warn"), ["first_person_in_bullet@cv.e0.b1", "review_unresolved@cv.e0.b1"]);
+    assert.ok(!stepsOf(requests).includes("repair"));
+  });
+
+  it("makes no repair call when the verify step did not complete: nothing could vouch for the lines left alone", async () => {
+    const { deps, requests } = harness(
+      { plan: [planJson()], write: [draftJson({ summary: "INVENTED-42" })], review: [reviewJson()], revise: [draftJson({ summary: "INVENTED-42" })], verify: [{ fail: "timeout" }] },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["number_untraced@cv.summary", "step_failed@verify"]);
+    assert.ok(!stepsOf(requests).includes("repair"));
+  });
+
+  it("keeps the error, on the new text, when the verifier fails the replacement too, and does not repair again", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON-MARKER" },
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A still OVERSTATED" }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"]);
+    assert.equal(result.status, "needs_review");
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+    assert.deepEqual(bulletsOf(result), ["E0-A still OVERSTATED", "E0-B", "E1-A"]);
+  });
+
+  it("refuses a replacement that fails a check the old line passed, and then verifies nothing again", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON" },
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A with ZERO-DOWNTIME" }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"]);
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+    assert.deepEqual(bulletsOf(result), ["E0-A OVERSTATED", "E0-B", "E1-A"]);
+  });
+
+  it("takes each replacement on its own: a sound one is kept when another is refused", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B OVERSTATED", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON" },
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A with ZERO-DOWNTIME" }, { where: "cv.e0.b1", text: "E0-B as the fact has it" }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+    assert.deepEqual(bulletsOf(result), ["E0-A OVERSTATED", "E0-B as the fact has it", "E1-A"]);
+    assert.deepEqual(askedLabels(requests.at(-1)!.prompt), ["cv.e0.b1"]);
+  });
+
+  it("goes back to the draft as it was when the replacements take a document over its page limit", async () => {
+    const { deps } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ letter: ["one two OVERSTATED", "four five six"] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON" },
+        repair: [repairJson([{ where: "letter.p0", text: "one two three four five six seven eight nine ten" }])],
+      },
+      { ...REPAIR_ON, letterWordsPerPage: 8 }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.letterText, "one two OVERSTATED\n\nfour five six");
+    assert.equal(result.letter?.pages, 1);
+    assert.deepEqual(codes(result), ["claim_unsupported@letter.p0"]);
+    assert.ok(result.reviewerNotes.some((note) => /not kept/.test(note)));
+  });
+
+  it("goes back to the draft as it was, with its errors, when the second verify does not complete", async () => {
+    for (const second of [{ fail: "timeout" as const }, "Everything is supported.", JSON.stringify({ lines: [] })]) {
+      const { deps, requests, script } = harness(
+        {
+          plan: [planJson()],
+          write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+          review: [reviewJson()],
+          repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A UNVERIFIED-REPLACEMENT" }])],
+        },
+        REPAIR_ON
+      );
+      const runStep = deps.runStep;
+      let verifies = 0;
+      deps.runStep = async (request) => {
+        if (request.step === "verify" && (verifies += 1) === 1) script.verify = [verifyJson(request.prompt, { "cv.e0.b0": "REASON" }), second];
+        return runStep(request);
+      };
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"]);
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+      assert.deepEqual(codes(result, "warn"), ["step_failed@repair"]);
+      assert.deepEqual(bulletsOf(result), ["E0-A OVERSTATED", "E0-B", "E1-A"], "no line that was not verified is returned");
+      assert.equal(result.cv.docxBase64, Buffer.from("cv:3").toString("base64"));
+    }
+  });
+
+  it("leaves the lines as they were when the repair step fails or answers about a line it was not shown", async () => {
+    const other = repairJson([{ where: "cv.e0.b1", text: "A line nobody asked about" }]);
+    for (const repair of [{ fail: "usage_limit" as const }, "Here are the lines.", other]) {
+      const { deps, requests } = harness(
+        { plan: [planJson()], write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })], review: [reviewJson()], unsupportedText: { OVERSTATED: "REASON" }, repair: [repair] },
+        REPAIR_ON
+      );
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"]);
+      assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+      assert.deepEqual(codes(result, "warn"), ["step_failed@repair"]);
+      assert.deepEqual(bulletsOf(result), ["E0-A OVERSTATED", "E0-B", "E1-A"]);
+    }
+  });
+
+  it("fails the run when the caller aborts during the repair, before the rebuild or during the verify that follows", async () => {
+    const script = (repair: Scripted): Script => ({
+      plan: [planJson()],
+      write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+      review: [reviewJson()],
+      unsupportedText: { OVERSTATED: "REASON" },
+      repair: [repair],
+    });
+    const replacement = repairJson([{ where: "cv.e0.b0", text: "E0-A as the fact has it" }]);
+
+    const during = harness(script({ fail: "aborted" }), REPAIR_ON);
+    const first = await runCvPipeline(during.deps, INPUT);
+    assert.ok(!first.ok);
+    assert.equal(first.status, 503);
+
+    const controller = new AbortController();
+    const before = harness(script(replacement), REPAIR_ON);
+    const runStep = before.deps.runStep;
+    before.deps.runStep = async (request) => {
+      const result = await runStep(request);
+      if (request.step === "repair") controller.abort();
+      return result;
+    };
+    const second = await runCvPipeline(before.deps, { ...INPUT, signal: controller.signal });
+    assert.ok(!second.ok);
+    assert.equal(second.status, 503);
+    assert.deepEqual(before.layouts, ["cv:3", "letter:4"], "nothing is built or laid out after the abort");
+    assert.deepEqual(stepsOf(before.requests), ["plan", "write", "review", "verify", "repair"]);
+
+    const after = harness(script(replacement), REPAIR_ON);
+    const scripted = after.deps.runStep;
+    let verifies = 0;
+    after.deps.runStep = async (request) => {
+      if (request.step === "verify" && (verifies += 1) === 2) after.script.verify = [{ fail: "aborted" }];
+      return scripted(request);
+    };
+    const third = await runCvPipeline(after.deps, INPUT);
+    assert.ok(!third.ok);
+    assert.equal(third.status, 503);
+  });
+
+  it("verifies the headline again when a replacement changes the facts the draft cites", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON" },
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A ran the handover", factIds: ["e0.b1"] }])],
+      },
+      REPAIR_ON
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(askedLabels(requests.at(-1)!.prompt), ["cv.headline", "cv.e0.b0"]);
+    assert.ok(requests.at(-1)!.prompt.user.includes("cv.e0.b0: E0-A ran the handover  (evidence: e0.b1)"));
+  });
+
+  it("verifies a skill group again when a replacement changes the group's evidence", async () => {
+    const { deps, requests } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+        review: [reviewJson()],
+        unsupportedText: { OVERSTATED: "REASON" },
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A REPAIRED" }])],
+      },
+      {
+        ...REPAIR_ON,
+        skillEvidence: (draft) => [{ where: "cv.skills.0", skills: ["TypeScript"], factIds: draft.cv.roles[0].bullets?.[0].text.includes("REPAIRED") ? ["e0.b1"] : ["e0.b0"] }],
+      }
+    );
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(askedLabels(requests.at(-1)!.prompt), ["cv.headline", "cv.e0.b0", "cv.skills.0"]);
+  });
+
+  it("goes back to the draft as it was when the repair leaves more at fault than it found", async () => {
+    // One line was at fault. The second verify fails its replacement and the headline too.
+    const { deps, script } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+        review: [reviewJson()],
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A ran the handover", factIds: ["e0.b1"] }])],
+      },
+      REPAIR_ON
+    );
+    const runStep = deps.runStep;
+    let verifies = 0;
+    deps.runStep = async (request) => {
+      if (request.step === "verify") {
+        verifies += 1;
+        script.verify = [verifyJson(request.prompt, verifies === 1 ? { "cv.e0.b0": "FIRST-REASON" } : { "cv.e0.b0": "SECOND-REASON", "cv.headline": "HEADLINE-REASON" })];
+      }
+      return runStep(request);
+    };
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(verifies, 2);
+    assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+    assert.ok(result.issues[0].message.includes("FIRST-REASON"));
+    assert.deepEqual(bulletsOf(result), ["E0-A OVERSTATED", "E0-B", "E1-A"]);
+    assert.ok(result.reviewerNotes.some((note) => /not kept/.test(note)));
+  });
+
+  it("never returns ready with a claim line the verifier did not pass on its final text", async () => {
+    // The second verify passes the replacement but fails the headline, which it judges against the facts now cited.
+    const { deps, requests, script } = harness(
+      {
+        plan: [planJson()],
+        write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+        review: [reviewJson()],
+        repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A ran the handover", factIds: ["e0.b1"] }])],
+      },
+      REPAIR_ON
+    );
+    const runStep = deps.runStep;
+    let verifies = 0;
+    deps.runStep = async (request) => {
+      if (request.step === "verify") {
+        verifies += 1;
+        script.verify = [verifyJson(request.prompt, verifies === 1 ? { "cv.e0.b0": "REASON" } : { "cv.headline": "HEADLINE-REASON" })];
+      }
+      return runStep(request);
+    };
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.equal(verifies, 2);
+    assert.equal(result.status, "needs_review");
+    assert.equal(requests.filter((request) => request.step === "repair").length, 1);
+    assert.ok(result.issues.every((issue) => issue.severity !== "error" || issue.code === "claim_unsupported"));
+    assert.ok(result.issues.length > 0);
+  });
+});
+
 describe("getPipelineConfig", () => {
   const KEYS = [
     "TAILOR_MODEL",
@@ -1191,6 +1566,14 @@ describe("getPipelineConfig", () => {
     "CV_PIPELINE_REVIEW_MODELS",
     "CV_PIPELINE_REVISE_MODELS",
     "CV_PIPELINE_VERIFY_MODELS",
+    "CV_PIPELINE_REPAIR_MODELS",
+    "CV_PIPELINE_REVISE_EFFORT",
+    "CV_PIPELINE_REVISE_MAX_TOKENS",
+    "CV_PIPELINE_REVISE_TEMPERATURE",
+    "CV_PIPELINE_REPAIR_EFFORT",
+    "CV_PIPELINE_REPAIR_MAX_TOKENS",
+    "CV_PIPELINE_REPAIR_TEMPERATURE",
+    "CV_PIPELINE_REPAIR_MAX_LINES",
     "CV_PIPELINE_WRITE_EFFORT",
     "CV_PIPELINE_REVIEW_EFFORT",
     "CV_PIPELINE_MAX_TRIMS",
@@ -1251,6 +1634,9 @@ describe("getPipelineConfig", () => {
       ["CV_PIPELINE_TRIM_BATCH", "1e3"],
       ["CV_PIPELINE_TRIM_LINES_PER_BULLET", "0"],
       ["CV_LETTER_MAX_PAGES", "1.5"],
+      ["CV_PIPELINE_REPAIR_MAX_LINES", "-1"],
+      ["CV_PIPELINE_REPAIR_MAX_LINES", "2.5"],
+      ["CV_PIPELINE_REPAIR_MAX_LINES", "many"],
     ];
     for (const [key, value] of cases) {
       process.env[key] = value;
@@ -1275,7 +1661,7 @@ describe("getPipelineConfig", () => {
 
   it("refuses a model chain that is there but blank, for every step, and takes TAILOR_MODEL only when it is absent", () => {
     process.env.TAILOR_MODEL = "anthropic/fallback-model";
-    for (const step of ["PLAN", "WRITE", "REVIEW", "REVISE", "VERIFY"]) {
+    for (const step of ["PLAN", "WRITE", "REVIEW", "REVISE", "VERIFY", "REPAIR"]) {
       const key = `CV_PIPELINE_${step}_MODELS`;
       for (const value of ["", " ", "   ", "\t", "\n", ",", " ,\t, "]) {
         process.env[key] = value;
@@ -1284,7 +1670,32 @@ describe("getPipelineConfig", () => {
       delete process.env[key];
     }
     const { steps } = getPipelineConfig();
-    assert.deepEqual(Object.values(steps).map((step) => step.models), Array.from({ length: 5 }, () => ["anthropic/fallback-model"]));
+    assert.deepEqual(Object.values(steps).map((step) => step.models), Array.from({ length: 6 }, () => ["anthropic/fallback-model"]));
+  });
+
+  it("gives the repair step the revise step's settings, each one unless its own variable is set", () => {
+    process.env.TAILOR_MODEL = "anthropic/fallback-model";
+    process.env.CV_PIPELINE_REVISE_MODELS = "cli/claude/reviser";
+    process.env.CV_PIPELINE_REVISE_EFFORT = "high";
+    process.env.CV_PIPELINE_REVISE_MAX_TOKENS = "1234";
+    process.env.CV_PIPELINE_REVISE_TEMPERATURE = "0.3";
+    const inherited = getPipelineConfig();
+    assert.deepEqual(inherited.steps.repair, inherited.steps.revise);
+    assert.deepEqual(inherited.steps.repair, { models: ["cli/claude/reviser"], effort: "high", maxTokens: 1234, temperature: 0.3 });
+
+    process.env.CV_PIPELINE_REPAIR_MODELS = "anthropic/repairer";
+    process.env.CV_PIPELINE_REPAIR_EFFORT = "low";
+    process.env.CV_PIPELINE_REPAIR_MAX_TOKENS = "99";
+    process.env.CV_PIPELINE_REPAIR_TEMPERATURE = "0";
+    const own = getPipelineConfig();
+    assert.deepEqual(own.steps.repair, { models: ["anthropic/repairer"], effort: "low", maxTokens: 99, temperature: 0 });
+    assert.deepEqual(own.steps.revise, inherited.steps.revise);
+  });
+
+  it("reads how many lines one repair may be asked about: 20 unless set, and 0 turns the repair off", () => {
+    assert.deepEqual(getPipelineConfig().repair, { maxLines: 20 });
+    process.env.CV_PIPELINE_REPAIR_MAX_LINES = "0";
+    assert.deepEqual(getPipelineConfig().repair, { maxLines: 0 });
   });
 
   it("refuses blocking review kinds that are there but blank, and takes the default only when they are absent", () => {

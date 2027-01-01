@@ -6,6 +6,7 @@ import {
   parsePlan,
   followableQuote,
   linesHolding,
+  parseRepair,
   parseReview,
   parseVerify,
   type ParseLimits,
@@ -692,5 +693,61 @@ describe("parseVerify", () => {
 
   it("is satisfied with nothing when there is nothing to verify", () => {
     assert.deepEqual(parseVerify('{"lines":[]}', []), { ok: true, data: [] });
+  });
+});
+
+describe("parseRepair", () => {
+  const LABELS = ["cv.summary", "cv.e0.b1", "letter.p0"];
+  const answer = (lines: unknown[]) => JSON.stringify({ lines });
+
+  it("returns each replacement with its label, trimmed text and the facts it cites", () => {
+    const result = parseRepair(answer([{ where: "cv.e0.b1", text: " Cut export time from about 40 minutes to 6 ", factIds: ["e0.b0", "e0.b0", " e0.b1 "] }]), LABELS);
+    assert.deepEqual(result, { ok: true, data: [{ where: "cv.e0.b1", text: "Cut export time from about 40 minutes to 6", factIds: ["e0.b0", "e0.b1"] }] });
+  });
+
+  it("accepts an answer that replaces some of the lines, or none", () => {
+    assert.deepEqual(parseRepair(answer([]), LABELS), { ok: true, data: [] });
+    const one = parseRepair(answer([{ where: "letter.p0", text: "A paragraph.", factIds: [] }]), LABELS);
+    assert.deepEqual(one, { ok: true, data: [{ where: "letter.p0", text: "A paragraph.", factIds: [] }] });
+  });
+
+  it("refuses a label that was not asked about, so no other line can be rewritten", () => {
+    for (const where of ["cv.e0.b0", "cv.headline", "", " cv.e0.b1 x", 7, undefined]) {
+      const result = parseRepair(answer([{ where, text: "New text.", factIds: ["e0.b0"] }]), LABELS);
+      assert.ok(!result.ok, String(where));
+      assert.ok(!result.error.includes("New text"), "the error never quotes the answer");
+    }
+  });
+
+  it("refuses a label given twice, so which text is used never depends on order", () => {
+    const twice = answer([
+      { where: "cv.e0.b1", text: "First.", factIds: ["e0.b0"] },
+      { where: "cv.e0.b1", text: "Second.", factIds: ["e0.b0"] },
+    ]);
+    const result = parseRepair(twice, LABELS);
+    assert.ok(!result.ok);
+    assert.match(result.error, /once/);
+  });
+
+  it("refuses text around the JSON, a member named twice and an answer of another shape", () => {
+    const good = answer([{ where: "cv.e0.b1", text: "New text.", factIds: ["e0.b0"] }]);
+    assert.ok(parseRepair(good, LABELS).ok);
+    assert.ok(!parseRepair(`Here you go: ${good}`, LABELS).ok);
+    assert.ok(!parseRepair('{"lines":[{"where":"cv.e0.b1","text":"A.","text":"B.","factIds":[]}]}', LABELS).ok);
+    assert.ok(!parseRepair('{"replacements":[]}', LABELS).ok);
+    assert.ok(!parseRepair('{"lines":["cv.e0.b1"]}', LABELS).ok);
+  });
+
+  it("holds a replacement to the limits of a draft line: text, fact ids and citations", () => {
+    const limits: ParseLimits = { ...getParseLimits(), maxCitationsPerLine: 2, maxDraftLines: 2, maxDraftCitations: 3 };
+    const line = (where: string, factIds: unknown[], text: unknown = "New text.") => ({ where, text, factIds });
+    assert.ok(!parseRepair(answer([line("cv.e0.b1", ["e0.b0"], "  ")]), LABELS, limits).ok, "empty text");
+    assert.ok(!parseRepair(answer([line("cv.e0.b1", ["e0.b0"], 12)]), LABELS, limits).ok, "text that is not text");
+    assert.ok(!parseRepair(answer([line("cv.e0.b1", ["[e0.b0]"])]), LABELS, limits).ok, "an id of another shape");
+    assert.ok(!parseRepair(answer([line("cv.e0.b1", ["a", "b", "c"])]), LABELS, limits).ok, "more citations than one line may hold");
+    assert.ok(parseRepair(answer([line("cv.e0.b1", ["a", "b"]), line("cv.summary", ["c"])]), LABELS, limits).ok);
+    assert.ok(!parseRepair(answer([line("cv.e0.b1", ["a", "b"]), line("cv.summary", ["c", "d"])]), LABELS, limits).ok, "more citations in all than a draft may hold");
+    assert.ok(!parseRepair(answer(LABELS.map((where) => line(where, []))), LABELS, limits).ok, "more lines than a draft may hold");
+    assert.ok(!parseRepair(answer([line("cv.e0.b1", ["e0.b0"], "x".repeat(limits.maxFieldChars + 1))]), LABELS, limits).ok, "text past the field limit");
   });
 });

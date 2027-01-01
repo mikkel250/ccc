@@ -1,7 +1,8 @@
 /**
  * The CV pipeline: plan, write, check in code, review in a fresh context,
  * revise once, check again, render and fit the layout, then verify each
- * line of the final text against the facts it cites.
+ * line of the final text against the facts it cites. Lines still at fault
+ * are then rewritten once, each on its own, and verified again (`repair.ts`).
  *
  * Nothing is passed quietly. A draft with any error left is returned marked
  * `needs_review` with the reasons; a run that never produced a draft fails.
@@ -38,6 +39,7 @@ import {
   type DraftLineView,
   type StepPrompt,
 } from "./prompts";
+import { getRepairSettings, recordVerdicts, repairOnce, verdictIssues, type RepairSettings, type Verdicts } from "./repair";
 import { getAttemptsPerModel, type StepFailureReason, type StepRequest, type StepResult } from "./step-runner";
 import {
   REVIEW_PROBLEM_KINDS,
@@ -65,7 +67,7 @@ import type {
 // Configuration
 // ---------------------------------------------------------------------------
 
-export type ModelStep = "plan" | "write" | "review" | "revise" | "verify";
+export type ModelStep = "plan" | "write" | "review" | "revise" | "verify" | "repair";
 
 export interface StepSettings {
   /** Namespaced model strings, tried in order. */
@@ -77,6 +79,8 @@ export interface StepSettings {
 
 export interface PipelineConfig {
   steps: Record<ModelStep, StepSettings>;
+  /** The line-level repair after the verify step. */
+  repair: RepairSettings;
   /** Most rounds of cutting bullets to fit the CV's page limit. */
   maxTrims: number;
   /** Bullets cut per round while the CV is more than a page over. */
@@ -94,7 +98,8 @@ export interface PipelineConfig {
   letterForms: LetterForms;
 }
 
-const STEP_DEFAULTS: Record<ModelStep, { maxTokens: number; temperature: number }> = {
+/** The repair step has no defaults of its own: what `CV_PIPELINE_REPAIR_*` does not set, it takes from the revise step. */
+const STEP_DEFAULTS: Record<Exclude<ModelStep, "repair">, { maxTokens: number; temperature: number }> = {
   plan: { maxTokens: 8000, temperature: 0.2 },
   write: { maxTokens: 16000, temperature: 0.6 },
   review: { maxTokens: 6000, temperature: 0.2 },
@@ -137,18 +142,24 @@ function modelChain(key: string): string[] {
   return models;
 }
 
-function stepSettings(step: ModelStep): StepSettings {
+/**
+ * A step's settings from `CV_PIPELINE_<STEP>_*`. `defaults` are used where a
+ * variable is absent. When they name models or an effort (the settings of
+ * another step), those are used too; otherwise the chain is `TAILOR_MODEL`.
+ */
+function stepSettings(step: ModelStep, defaults: Pick<StepSettings, "maxTokens" | "temperature"> & Partial<StepSettings>): StepSettings {
   const prefix = `CV_PIPELINE_${step.toUpperCase()}`;
   const rawEffort = getEnvString(`${prefix}_EFFORT`)?.trim().toLowerCase();
   const effort = REASONING_EFFORTS.find((candidate) => candidate === rawEffort);
   if (rawEffort && effort === undefined) {
     throw new Error(`${prefix}_EFFORT must be one of: ${REASONING_EFFORTS.join(", ")}`);
   }
+  const chosen = effort ?? defaults.effort;
   return {
-    models: modelChain(`${prefix}_MODELS`),
-    ...(effort ? { effort } : {}),
-    maxTokens: Math.max(1, getEnvNumber(`${prefix}_MAX_TOKENS`, STEP_DEFAULTS[step].maxTokens)),
-    temperature: getEnvFloat(`${prefix}_TEMPERATURE`, STEP_DEFAULTS[step].temperature),
+    models: defaults.models && process.env[`${prefix}_MODELS`] === undefined ? defaults.models : modelChain(`${prefix}_MODELS`),
+    ...(chosen ? { effort: chosen } : {}),
+    maxTokens: Math.max(1, getEnvNumber(`${prefix}_MAX_TOKENS`, defaults.maxTokens)),
+    temperature: getEnvFloat(`${prefix}_TEMPERATURE`, defaults.temperature),
   };
 }
 
@@ -182,14 +193,17 @@ export function getPipelineConfig(): PipelineConfig {
   getMaxReviewProblems();
   getAttemptsPerModel();
   getParseLimits();
+  const revise = stepSettings("revise", STEP_DEFAULTS.revise);
   return {
     steps: {
-      plan: stepSettings("plan"),
-      write: stepSettings("write"),
-      review: stepSettings("review"),
-      revise: stepSettings("revise"),
-      verify: stepSettings("verify"),
+      plan: stepSettings("plan", STEP_DEFAULTS.plan),
+      write: stepSettings("write", STEP_DEFAULTS.write),
+      review: stepSettings("review", STEP_DEFAULTS.review),
+      revise,
+      verify: stepSettings("verify", STEP_DEFAULTS.verify),
+      repair: stepSettings("repair", revise),
     },
+    repair: getRepairSettings(),
     maxTrims: getEnvBoundedInt("CV_PIPELINE_MAX_TRIMS", 8, 0, MAX_TRIMS_LIMIT),
     trimBatch: getEnvBoundedInt("CV_PIPELINE_TRIM_BATCH", 6, 1, MAX_TRIM_BATCH),
     trimLinesPerBullet: getEnvBoundedInt("CV_PIPELINE_TRIM_LINES_PER_BULLET", 2, 1, MAX_TRIM_LINES_PER_BULLET),
@@ -648,6 +662,74 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     return { ok: false, error: `The documents could not be built from the draft${detail}`, status: 422, steps };
   }
 
+  // 7. Verify the text that will be sent, line by line, against the facts it cites. The code check
+  // cannot judge meaning; this step does.
+  const claimLinesOf = (candidate: Draft): DraftLineView[] => {
+    const shown = printed(candidate);
+    return listClaimLines(shown, pack, deps.skillEvidence(shown, plan));
+  };
+  const blocking = (problem: ReviewProblem): boolean => config.blockingReviewKinds.includes(problem.kind);
+  const verdicts: Verdicts = new Map();
+  const claimLines = claimLinesOf(draft);
+  const verified = await run(
+    "verify",
+    "verify",
+    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, skillEvidence: deps.skillEvidence(printed(draft), plan), nonce: deps.nonce() }),
+    (answer) => parseVerify(answer, claimLines.map((line) => line.where))
+  );
+  if (verified.ok) {
+    recordVerdicts(verdicts, claimLines, undefined, verified.data);
+  } else if (verified.reason === "aborted") {
+    return failure("verify", verified.reason, steps);
+  } else {
+    stepIssues.push({ code: "step_failed", severity: "error", where: "verify", message: "The verify step did not complete, so the lines were not checked against their evidence." });
+  }
+
+  // 8. Repair once the lines still at fault, each on its own, and verify again what changed. Without
+  // the first verdicts nothing vouches for the lines a repair leaves alone, so then there is none.
+  if (verified.ok) {
+    const repaired = await repairOnce(
+      {
+        pack,
+        plan,
+        input,
+        settings: config.repair,
+        maxCvPages: roleKind.maxCvPages,
+        maxLetterPages: config.maxLetterPages,
+        check,
+        printed,
+        acceptable: (candidate) => canPrint(candidate) && parseDraft(JSON.stringify(candidate), wants).ok,
+        skillEvidence: (shown) => deps.skillEvidence(shown, plan),
+        render: async (candidate) => {
+          try {
+            const rebuilt = await deps.build(candidate, plan, roleKind);
+            const cv = await deps.layout(rebuilt.cvDocx);
+            const letter = rebuilt.letterDocx ? await deps.layout(rebuilt.letterDocx) : undefined;
+            return { draft: candidate, built: rebuilt, cvLayout: cv, ...(letter ? { letterLayout: letter } : {}) };
+          } catch {
+            return undefined;
+          }
+        },
+        run: (step, prompt, parse) => run(step, step, prompt, parse),
+        nonce: deps.nonce,
+        cancelled,
+      },
+      { draft, built, cvLayout, ...(letterLayout ? { letterLayout } : {}) },
+      verdicts,
+      { checkIssues: check(draft), blockingProblems: unresolvedProblems(problems, reviewedLines, printedLines(draft)).filter(blocking) }
+    );
+    if (!repaired.ok) return failure(repaired.step, "aborted", steps);
+    ({ draft, built, cvLayout, letterLayout } = repaired.rendering);
+    notes.push(...repaired.notes);
+    stepIssues.push(...repaired.issues);
+  }
+
+  // Every claim line of the draft that is returned is reported unless a verdict passed exactly what it says and cites now.
+  const verifyIssues: Issue[] = verified.ok ? verdictIssues(verdicts, claimLinesOf(draft)) : [];
+  for (const issue of verifyIssues) {
+    if (issue.code === "claim_unsupported") notes.push(`unsupported at ${issue.where}: ${issue.message}`);
+  }
+
   if (!cvLayout.ok) {
     unverified("layout.cv", `The CV's layout could not be checked: ${cvLayout.error}.`);
   } else {
@@ -675,34 +757,11 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     orphans("layout.letter", letterLayout.inspection);
   }
 
-  // 7. Verify the text that will be sent, line by line, against the facts it cites. The code check
-  // cannot judge meaning; this step does. It runs once and triggers no further revision.
-  const skillEvidence = deps.skillEvidence(printed(draft), plan);
-  const claimLines = listClaimLines(printed(draft), pack, skillEvidence);
-  const verified = await run(
-    "verify",
-    "verify",
-    buildVerifyPrompt({ jobDescription: input.jobDescription, research: input.research, draft: printed(draft), pack, skillEvidence, nonce: deps.nonce() }),
-    (answer) => parseVerify(answer, claimLines.map((line) => line.where))
-  );
-  const verifyIssues: Issue[] = [];
-  if (verified.ok) {
-    for (const line of verified.data) {
-      const said = line.quote ? `"${line.quote}" says more than its evidence.` : "This line says more than its evidence.";
-      verifyIssues.push({ code: "claim_unsupported", severity: "error", where: line.where, message: `${said}${line.reason ? ` ${line.reason}` : ""}` });
-      notes.push(`unsupported at ${line.where}: ${said}${line.reason ? ` ${line.reason}` : ""}`);
-    }
-  } else if (verified.reason === "aborted") {
-    return failure("verify", verified.reason, steps);
-  } else {
-    stepIssues.push({ code: "step_failed", severity: "error", where: "verify", message: "The verify step did not complete, so the lines were not checked against their evidence." });
-  }
-
-  // 8. Result. Reviewer problems that the one revision left in place are reported, never dropped.
+  // 9. Result. Reviewer problems that the revision and the repair left in place are reported, never dropped.
   const remaining = unresolvedProblems(problems, reviewedLines, printedLines(draft));
   const reviewIssues: Issue[] = remaining.map((problem) => ({
     code: "review_unresolved",
-    severity: config.blockingReviewKinds.includes(problem.kind) ? "error" : "warn",
+    severity: blocking(problem) ? "error" : "warn",
     where: problem.where,
     message: problem.problem,
   }));
