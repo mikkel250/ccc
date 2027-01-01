@@ -11,9 +11,11 @@ import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import { recordLangSmithTrace, recordLangfuseTrace, type LangfusePromptRef } from './tracers';
 import { toTraceOptions, type TracePayload } from './tracers/tracer';
-import { getDeepSeekBaseUrl, getEnvNumber, getLLMConfig, getDefaultLlmModel, getLlmTimeoutMs, truncateSafeLogDetail } from '../../../lib/env';
+import { getDeepSeekBaseUrl, getEnvBoolean, getEnvNumber, getLLMConfig, getDefaultLlmModel, getLlmTimeoutMs, truncateSafeLogDetail } from '../../../lib/env';
 import type { ReasoningEffort } from '../../../lib/env';
 import { parseNamespacedProvider, KNOWN_PROVIDERS, type Provider } from '../../../lib/providers';
+import { callCli } from './cli-provider';
+import { knownErrorClass } from './errors';
 import anthropicModels from '../../../config/anthropic-models.json';
 
 // Re-exported for backward compatibility — llm.ts was the historical home of
@@ -31,9 +33,15 @@ export interface ChatResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** Prompt tokens served from the provider's cache; included in promptTokens. */
+    cachedPromptTokens?: number;
   };
   model: string;
   finishReason: string | null;
+  /** Cost reported by the provider itself (CLI tools that price a run). */
+  costUsd?: number;
+  /** Run time measured by the provider itself (CLI tools that report one). */
+  durationMs?: number;
 }
 
 /**
@@ -80,6 +88,27 @@ export interface ChatOptions {
    * Caller abort (inbox lease loss) still wins when it fires first.
    */
   signal?: AbortSignal;
+  /**
+   * For callers that send private text. When true, everything `chat()` logs
+   * or hands to a tracer for this call is the caller's own setting, a whole
+   * number, or a word from a fixed list: a failure shows the provider, the
+   * model, the HTTP status and a known error class; a trace holds token
+   * counts and no prompt, answer or provider-written text. A provider's error
+   * text can echo the prompt back, and its ids and names are its own text.
+   * The thrown error and the returned answer are not changed.
+   * Default: the provider's message is logged.
+   */
+  redactFailureText?: boolean;
+  /**
+   * For callers whose parser must see the whole answer. When true, `content`
+   * is every block of text the provider returned, joined in order with
+   * nothing between: every Anthropic text block, the text parts of every
+   * Google candidate, and for the OpenAI-style providers every choice, whose
+   * content may be a string or a list of text parts. A model's thinking is
+   * not an answer and is left out. Default: the first block or choice only,
+   * so a second block that takes the first one back is never seen.
+   */
+  allTextBlocks?: boolean;
   /** Test-only: inject OpenAI client */
   openaiClient?: OpenAI;
   /** Test-only: inject OpenRouter client */
@@ -225,6 +254,8 @@ async function callOpenAICompatible(options: {
   maxTokens: number;
   extraCreateParams?: Record<string, unknown>;
   signal?: AbortSignal;
+  /** See `ChatOptions.allTextBlocks`. */
+  allTextBlocks?: boolean;
 }): Promise<ChatResponse> {
   const {
     client,
@@ -236,6 +267,7 @@ async function callOpenAICompatible(options: {
     maxTokens,
     extraCreateParams,
     signal,
+    allTextBlocks = false,
   } = options;
   const formattedMessages = formatMessages(messages);
   const fullMessages: ChatMessage[] = [
@@ -258,7 +290,7 @@ async function callOpenAICompatible(options: {
   // `choices` — e.g. flex/model errors embedded as `{ error: ... }`. Guard so
   // we throw a clear provider error instead of TypeError on `choices[0]`.
   const choice = openAICompatibleChoice(response);
-  const content = choice?.message?.content;
+  const content = allTextBlocks ? openAICompatibleAllText(response) : choice?.message?.content;
   if (
     !choice?.message ||
     typeof content !== "string" ||
@@ -280,8 +312,9 @@ async function callOpenAICompatible(options: {
       totalTokens: usage?.total_tokens || 0,
     },
     model: modelName,
-    finishReason:
-      typeof choice.finish_reason === "string" ? choice.finish_reason : null,
+    finishReason: allTextBlocks
+      ? jointFinishReason(openAICompatibleFinishReasons(response))
+      : typeof choice.finish_reason === "string" ? choice.finish_reason : null,
   };
 }
 
@@ -323,6 +356,41 @@ function openAICompatibleChoice(
       : undefined,
     finish_reason: choice.finish_reason,
   };
+}
+
+/**
+ * The text of every choice in the answer, in order, joined with nothing
+ * between. A choice's content is a string or a list of parts; of a list, the
+ * `text` of each part that has one (a refusal part has none).
+ */
+function openAICompatibleAllText(response: unknown): string {
+  if (!isPlainObject(response) || !Array.isArray(response.choices)) return "";
+  return response.choices
+    .map((choice: unknown): string => {
+      const message: unknown = isPlainObject(choice) ? choice.message : undefined;
+      const content: unknown = isPlainObject(message) ? message.content : undefined;
+      if (typeof content === "string") return content;
+      if (!Array.isArray(content)) return "";
+      return content
+        .map((part: unknown): string => (isPlainObject(part) && typeof part.text === "string" ? part.text : ""))
+        .join("");
+    })
+    .join("");
+}
+
+/**
+ * How an answer made of several choices or candidates ended, when the text of
+ * all of them is used: the first ending that is not the provider's normal
+ * `stop`, so a cut-off or refused one is never hidden behind a finished one.
+ */
+function jointFinishReason(reasons: unknown[]): string | null {
+  const given = reasons.filter((reason): reason is string => typeof reason === "string" && reason !== "");
+  return given.find((reason) => reason.toLowerCase() !== "stop") ?? given[0] ?? null;
+}
+
+function openAICompatibleFinishReasons(response: unknown): unknown[] {
+  if (!isPlainObject(response) || !Array.isArray(response.choices)) return [];
+  return response.choices.map((choice: unknown) => (isPlainObject(choice) ? choice.finish_reason : undefined));
 }
 
 function openAICompatibleUsage(
@@ -376,6 +444,7 @@ async function callOpenAI(
     temperature,
     maxTokens,
     signal: options.signal,
+    allTextBlocks: options.allTextBlocks === true,
   });
 }
 
@@ -474,6 +543,7 @@ export async function callOpenRouter(
     extraCreateParams:
       Object.keys(extraCreateParams).length > 0 ? extraCreateParams : undefined,
     signal: options.signal,
+    allTextBlocks: options.allTextBlocks === true,
   });
 }
 
@@ -507,6 +577,7 @@ export async function callDeepSeek(
     maxTokens,
     extraCreateParams: buildDeepSeekThinkingParams(reasoningEffort),
     signal: options.signal,
+    allTextBlocks: options.allTextBlocks === true,
   });
 }
 
@@ -548,6 +619,7 @@ async function resolveLatestModelId(
   family: AnthropicModelAlias,
   client: Anthropic,
   signal?: AbortSignal,
+  redactFailureText = false,
 ): Promise<string> {
   const cacheTtlMs = getEnvNumber('ANTHROPIC_MODEL_CACHE_TTL_MS', 7 * 24 * 60 * 60 * 1000);
   const cached = resolvedModelCache.get(family);
@@ -570,7 +642,9 @@ async function resolveLatestModelId(
     if (signal?.aborted) {
       throw error;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redactFailureText
+      ? knownErrorClass(error)
+      : error instanceof Error ? error.message : String(error);
     console.warn(
       `Anthropic models.list() failed for family "${family}"; using ${cached ? 'stale cache' : 'pinned fallback'}. Reason: ${message}`,
     );
@@ -585,14 +659,15 @@ async function normalizeAnthropicModel(
   model: string,
   client: Anthropic,
   signal?: AbortSignal,
+  redactFailureText = false,
 ): Promise<string> {
   const cleaned = model.replace(/^anthropic\//, '');
   if (isVersionedModelId(cleaned)) return cleaned;
 
-  if (isAnthropicAlias(cleaned)) return resolveLatestModelId(cleaned, client, signal);
+  if (isAnthropicAlias(cleaned)) return resolveLatestModelId(cleaned, client, signal, redactFailureText);
 
   const family = detectAnthropicFamily(cleaned);
-  if (family) return resolveLatestModelId(family, client, signal);
+  if (family) return resolveLatestModelId(family, client, signal, redactFailureText);
 
   return cleaned;
 }
@@ -608,7 +683,7 @@ export async function callAnthropic(
   if (!rawModel) throw new Error('model is required for callAnthropic');
 
   const anthropic = getAnthropic(options);
-  const model = await normalizeAnthropicModel(rawModel, anthropic, options.signal);
+  const model = await normalizeAnthropicModel(rawModel, anthropic, options.signal, options.redactFailureText === true);
 
   const formattedMessages = formatMessages(messages);
   const claudeMessages = formattedMessages
@@ -618,41 +693,83 @@ export async function callAnthropic(
       content: msg.content,
     }));
 
+  // The API rejects cache_control on an empty text block.
+  const cacheSystemPrompt =
+    systemPrompt !== '' && getEnvBoolean('ANTHROPIC_PROMPT_CACHE_ENABLED', true);
+
   const response = await anthropic.messages.create(
     {
       model,
-      system: systemPrompt,
+      system: cacheSystemPrompt
+        ? [{ type: 'text' as const, text: systemPrompt, cache_control: { type: 'ephemeral' as const } }]
+        : systemPrompt,
       messages: claudeMessages,
       max_tokens: maxTokens,
     },
     options.signal ? { signal: options.signal } : undefined,
   );
 
-  const textContent = response.content.find(block => block.type === 'text');
-  if (!textContent || textContent.type !== 'text') {
+  const textBlocks = response.content.flatMap((block) => (block.type === 'text' ? [block.text] : []));
+  if (textBlocks.length === 0) {
     throw new Error('No text response from Claude!');
   }
+  // By default the first text block; with `allTextBlocks`, all of them in order.
+  const content = options.allTextBlocks === true ? textBlocks.join('') : textBlocks[0];
+
+  // input_tokens excludes cache reads and writes; promptTokens counts them all.
+  const { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens } =
+    response.usage;
+  const promptTokens =
+    input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
 
   return {
-    content: textContent.text,
+    content,
     usage: {
-      promptTokens: response.usage.input_tokens,
-      completionTokens: response.usage.output_tokens,
-      totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+      promptTokens,
+      completionTokens: output_tokens,
+      totalTokens: promptTokens + output_tokens,
+      ...(typeof cache_read_input_tokens === 'number'
+        ? { cachedPromptTokens: cache_read_input_tokens }
+        : {}),
     },
     model: response.model,
     finishReason: response.stop_reason,
   };
 }
 
+/** Google's words for how a candidate ended (`FinishReason`) and why a prompt was blocked (`BlockedReason`). */
+const GOOGLE_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'FINISH_REASON_UNSPECIFIED', 'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION', 'LANGUAGE', 'OTHER', 'BLOCKLIST',
+  'PROHIBITED_CONTENT', 'SPII', 'MALFORMED_FUNCTION_CALL', 'IMAGE_SAFETY', 'UNEXPECTED_TOOL_CALL',
+]);
+const GOOGLE_BLOCK_REASONS: ReadonlySet<string> = new Set([
+  'BLOCKED_REASON_UNSPECIFIED', 'SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_SAFETY', 'MODEL_ARMOR',
+]);
+
+/** `value` when it is one of `known`, `null` when the provider gave none, else the fixed word `other`. */
+function knownWord(value: unknown, known: ReadonlySet<string>): string {
+  if (value === undefined || value === null) return 'null';
+  return typeof value === 'string' && known.has(value) ? value : 'other';
+}
+
+/** A count as the provider reported it, or 0 when it is not a whole number. */
+function wholeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) ? value : 0;
+}
+
 /**
  * PII-safe diagnostic when Google generateContent returns no .text.
  * Never includes response body or candidate content — only structural metadata.
+ *
+ * With `redact`, every field is a whole number or one of Google's known words
+ * (anything else reads `other`), and the response id and model version, which
+ * are text the provider writes, are left out.
  */
-export function describeGoogleEmptyContentResponse(response: unknown): string {
+export function describeGoogleEmptyContentResponse(response: unknown, redact = false): string {
   if (response === null || typeof response !== 'object') {
     return `responseType=${response === null ? 'null' : typeof response}`;
   }
+  if (redact) return describeGoogleEmptyContentRedacted(response);
 
   const r = response as {
     candidates?: Array<{
@@ -691,6 +808,31 @@ export function describeGoogleEmptyContentResponse(response: unknown): string {
   ].join(' ');
 }
 
+/** Candidates whose ending is listed one by one in the redacted line; the count says how many there were. */
+const GOOGLE_REDACTED_CANDIDATES_LISTED = 8;
+
+function describeGoogleEmptyContentRedacted(response: object): string {
+  const field = (from: unknown, name: string): unknown =>
+    from !== null && typeof from === 'object' ? Reflect.get(from, name) : undefined;
+  const rawCandidates: unknown = field(response, 'candidates');
+  const candidates: unknown[] = Array.isArray(rawCandidates) ? rawCandidates : [];
+  const finishReasons = candidates
+    .slice(0, GOOGLE_REDACTED_CANDIDATES_LISTED)
+    .map((candidate) => knownWord(field(candidate, 'finishReason'), GOOGLE_FINISH_REASONS))
+    .join(',');
+  const usage: unknown = field(response, 'usageMetadata');
+  const usagePart =
+    usage !== null && typeof usage === 'object'
+      ? `promptTokens=${wholeNumber(field(usage, 'promptTokenCount'))},candidatesTokens=${wholeNumber(field(usage, 'candidatesTokenCount'))},totalTokens=${wholeNumber(field(usage, 'totalTokenCount'))}`
+      : 'usage=null';
+  return [
+    `candidateCount=${candidates.length}`,
+    `finishReasons=[${finishReasons}]`,
+    `blockReason=${knownWord(field(field(response, 'promptFeedback'), 'blockReason'), GOOGLE_BLOCK_REASONS)}`,
+    usagePart,
+  ].join(' ');
+}
+
 async function callGoogle(
   messages: Omit<ChatMessage, 'role'>[] | ChatMessage[],
   systemPrompt: string,
@@ -722,9 +864,9 @@ async function callGoogle(
     },
   });
 
-  const content = response.text;
+  const content = options.allTextBlocks === true ? googleAllText(response) : response.text;
   if (!content) {
-    console.log('Google empty content response:', describeGoogleEmptyContentResponse(response));
+    console.log('Google empty content response:', describeGoogleEmptyContentResponse(response, options.redactFailureText === true));
     throw new Error('No text content in response from Google');
   }
 
@@ -738,8 +880,51 @@ async function callGoogle(
       totalTokens: usage.totalTokens || (usage.promptTokens || 0) + (usage.completionTokens || 0),
     },
     model: model,
-    finishReason: (response as { finishReason?: string | null }).finishReason || null,
+    finishReason: googleFinishReason(response, options.allTextBlocks === true),
   };
+}
+
+/**
+ * The text parts of every candidate, in order, joined with nothing between.
+ * The SDK's `text` reads the first candidate only. A part marked `thought` is
+ * the model's thinking, not its answer, and is left out, as the SDK does.
+ */
+function googleAllText(response: unknown): string {
+  const field = (from: unknown, name: string): unknown =>
+    from !== null && typeof from === 'object' ? Reflect.get(from, name) : undefined;
+  const candidates: unknown = field(response, 'candidates');
+  if (!Array.isArray(candidates)) return '';
+  return candidates
+    .flatMap((candidate: unknown): unknown[] => {
+      const parts: unknown = field(field(candidate, 'content'), 'parts');
+      return Array.isArray(parts) ? parts : [];
+    })
+    .map((part: unknown): string => {
+      const text: unknown = field(part, 'text');
+      return typeof text === 'string' && field(part, 'thought') !== true ? text : '';
+    })
+    .join('');
+}
+
+/**
+ * How the first candidate ended (`STOP`, `MAX_TOKENS`, `SAFETY`, ...). The SDK
+ * reports it per candidate; a top-level value is read as a fallback. With
+ * `all`, every candidate counts, since the text of every one is used.
+ */
+function googleFinishReason(response: unknown, all: boolean): string | null {
+  if (response === null || typeof response !== 'object') return null;
+  const candidates: unknown = Reflect.get(response, 'candidates');
+  if (all && Array.isArray(candidates)) {
+    const joint = jointFinishReason(
+      candidates.map((each: unknown) => (each !== null && typeof each === 'object' ? Reflect.get(each, 'finishReason') : undefined)),
+    );
+    if (joint !== null) return joint;
+  }
+  const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
+  const perCandidate: unknown = first !== null && typeof first === 'object' ? Reflect.get(first, 'finishReason') : undefined;
+  if (typeof perCandidate === 'string' && perCandidate !== '') return perCandidate;
+  const topLevel: unknown = Reflect.get(response, 'finishReason');
+  return typeof topLevel === 'string' && topLevel !== '' ? topLevel : null;
 }
 
 /** Routes to the provider-specific API integration. Adding a provider = new case + env key, not routing if-chains elsewhere. */
@@ -751,9 +936,10 @@ export async function dispatchProvider(
 ): Promise<ChatResponse> {
   // deepseek is excluded here — callDeepSeek strips its own prefix (tests call
   // it directly with a prefixed model string), so stripping here too would be
-  // a redundant double-strip. Every other provider strips only at dispatch.
+  // a redundant double-strip. cli keeps the whole `cli/<tool>/<model>` string
+  // for parseCliModel. Every other provider strips only at dispatch.
   const strippedModel =
-    options.model && provider !== 'deepseek'
+    options.model && provider !== 'deepseek' && provider !== 'cli'
       ? stripProviderPrefix(options.model, provider)
       : options.model;
   const strippedOptions = { ...options, model: strippedModel };
@@ -769,6 +955,8 @@ export async function dispatchProvider(
       return await callGoogle(messages, systemPrompt, strippedOptions);
     case 'deepseek':
       return await callDeepSeek(messages, systemPrompt, strippedOptions);
+    case 'cli':
+      return await callCli(formatMessages(messages), systemPrompt, strippedOptions);
     default: {
       const _exhaustive: never = provider;
       throw new Error(`Unknown provider: ${_exhaustive}`);
@@ -804,10 +992,46 @@ export function isLlmServiceError(message: string): boolean {
     m.includes('deepseek') ||
     m.includes('openrouter_api_key') ||
     m.includes('deepseek_api_key') ||
+    m.includes('cli provider') ||
     m.includes('quota') ||
     m.includes('resource_exhausted') ||
     isTransientUpstreamFailure(m)
   );
+}
+
+/**
+ * What the tracers are given for a call made with `redactFailureText`: the
+ * caller's own settings and whole-number token counts. No prompt, no answer,
+ * and nothing else the provider wrote (its model name, its finish word).
+ */
+function buildRedactedTracePayload(params: {
+  provider: Provider;
+  model: string;
+  response: ChatResponse;
+  startTime: number;
+  options: ChatOptions;
+}): TracePayload {
+  const { promptTokens, completionTokens, totalTokens, cachedPromptTokens } = params.response.usage;
+  return {
+    provider: params.provider,
+    model: params.model,
+    messages: [],
+    systemPrompt: '',
+    response: {
+      content: '',
+      usage: {
+        promptTokens: wholeNumber(promptTokens),
+        completionTokens: wholeNumber(completionTokens),
+        totalTokens: wholeNumber(totalTokens),
+        ...(cachedPromptTokens === undefined ? {} : { cachedPromptTokens: wholeNumber(cachedPromptTokens) }),
+      },
+      model: params.model,
+      finishReason: null,
+    },
+    startTime: params.startTime,
+    options: toTraceOptions(params.options),
+    langfusePrompt: params.options.langfusePrompt ?? null,
+  };
 }
 
 function buildLlmTracePayload(params: {
@@ -819,6 +1043,7 @@ function buildLlmTracePayload(params: {
   startTime: number;
   options: ChatOptions;
 }): TracePayload {
+  if (params.options.redactFailureText === true) return buildRedactedTracePayload(params);
   return {
     provider: params.provider,
     model: params.model,
@@ -829,6 +1054,20 @@ function buildLlmTracePayload(params: {
     options: toTraceOptions(params.options),
     langfusePrompt: params.options.langfusePrompt ?? null,
   };
+}
+
+/**
+ * What `chat()` logs and traces for a failed call. By default the error's own
+ * message. With `redact`, fixed fields only: the caller's model string, the
+ * HTTP status when it is a whole number, and an error class from the fixed
+ * list in `knownErrorClass`. A provider's message can quote the prompt it was
+ * sent, and an error's name is text its thrower chose.
+ */
+export function describeChatFailure(error: unknown, model: string, redact: boolean): string {
+  if (!redact) return error instanceof Error ? error.message : String(error);
+  const rawStatus: unknown = error !== null && typeof error === 'object' ? Reflect.get(error, 'status') : undefined;
+  const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) ? String(rawStatus) : 'none';
+  return `model=${model} status=${status} error=${knownErrorClass(error)}`;
 }
 
 /**
@@ -930,7 +1169,9 @@ async function raceWithLlmDeadline<T>(
 /**
  * Central entry for all LLM chat completions. Resolves model from options or AI_MODEL,
  * dispatches to the correct provider integration, and records traces for observability.
- * Every dispatch is bounded by `LLM_TIMEOUT_MS` (default 5 min). The awaited
+ * Every dispatch is bounded by `LLM_TIMEOUT_MS` (default 5 min), except `cli`,
+ * which is awaited until `callCli` settles: it applies `CLI_TIMEOUT_MS` itself
+ * and returns only once its process is gone. The awaited
  * Langfuse record that follows is separately bounded by `LANGFUSE_FLUSH_TIMEOUT_MS`.
  */
 export async function chat(
@@ -941,28 +1182,40 @@ export async function chat(
   const model = options.model || getDefaultLlmModel();
   const provider = detectProvider(model);
   const startTime = Date.now();
-  const timeoutMs = getLlmTimeoutMs();
-  const deadline = llmAbortAfter(timeoutMs);
   const callerSignal = options.signal;
-  const combined = callerSignal
-    ? combineAbortSignals(callerSignal, deadline.signal)
-    : { signal: deadline.signal, dispose: () => {} };
-  const signal = combined.signal;
+  const dispatch = (signal: AbortSignal | undefined): Promise<ChatResponse> =>
+    dispatchProvider(provider, messages, systemPrompt, {
+      ...options,
+      model,
+      signal,
+    });
+  let disposeSignals = (): void => {};
 
   console.log(`LLM dispatch: ${model} (${provider})`);
 
   try {
-    const response = await raceWithLlmDeadline(
-      dispatchProvider(provider, messages, systemPrompt, {
-        ...options,
-        model,
-        signal,
-      }),
-      deadline,
-      timeoutMs,
-      callerSignal,
-      signal
-    );
+    let response: ChatResponse;
+    if (provider === 'cli') {
+      // Awaited to the end, never raced: callCli owns its deadline, abort
+      // handling and kill grace, and settles only after its process is dead
+      // and its temp directory removed. Settling a cancellation earlier would
+      // let a retry overlap a CLI that is still running.
+      response = await dispatch(callerSignal);
+    } else {
+      const timeoutMs = getLlmTimeoutMs();
+      const deadline = llmAbortAfter(timeoutMs);
+      const combined = callerSignal
+        ? combineAbortSignals(callerSignal, deadline.signal)
+        : { signal: deadline.signal, dispose: () => {} };
+      disposeSignals = combined.dispose;
+      response = await raceWithLlmDeadline(
+        dispatch(combined.signal),
+        deadline,
+        timeoutMs,
+        callerSignal,
+        combined.signal
+      );
+    }
 
     const tracePayload = buildLlmTracePayload({
       provider,
@@ -982,7 +1235,7 @@ export async function chat(
 
     return response;
   } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorMessage = describeChatFailure(error, model, options.redactFailureText === true);
     console.log('%s failed:', provider, errorMessage);
 
     const errorResponse: ChatResponse = {
@@ -1013,6 +1266,6 @@ export async function chat(
 
     throw error;
   } finally {
-    combined.dispose();
+    disposeSignals();
   }
 }

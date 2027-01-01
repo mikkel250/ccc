@@ -2,6 +2,7 @@ import { describe, it, mock, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Client } from "langsmith";
 import { langsmithTracer, resolveLangSmithEndpoint } from "../app/api/lib/tracers/langsmith";
 import { recordLangSmithTrace } from "../app/api/lib/tracers";
 import type { ChatResponse } from "../app/api/lib/llm";
@@ -100,5 +101,45 @@ describe("recordLangSmithTrace — fire-and-forget", () => {
     });
     assert.doesNotThrow(() => recordLangSmithTrace(basePayload));
     await new Promise((resolve) => setImmediate(resolve));
+  });
+});
+
+describe("langsmithTracer.record — a run the backend refuses", () => {
+  const saved = { tracing: process.env.LANGSMITH_TRACING, key: process.env.LANGSMITH_API_KEY };
+  const MARKER = "MARKER-7731";
+
+  afterEach(() => {
+    mock.restoreAll();
+    if (saved.tracing === undefined) delete process.env.LANGSMITH_TRACING;
+    else process.env.LANGSMITH_TRACING = saved.tracing;
+    if (saved.key === undefined) delete process.env.LANGSMITH_API_KEY;
+    else process.env.LANGSMITH_API_KEY = saved.key;
+  });
+
+  async function loggedFor(options: { redactFailureText?: boolean }, name: string): Promise<unknown[][]> {
+    process.env.LANGSMITH_TRACING = "true";
+    process.env.LANGSMITH_API_KEY = "test-key";
+    mock.method(Client.prototype, "createRun", async () => {
+      throw Object.assign(new Error(`run refused: ${MARKER}`), { name });
+    });
+    const errors: unknown[][] = [];
+    mock.method(console, "error", (...args: unknown[]) => {
+      errors.push(args);
+    });
+    await langsmithTracer.record({ ...basePayload, options });
+    return errors;
+  }
+
+  it("logs a fixed class name only for a call that carried private text", async () => {
+    for (const [name, shown] of [["InventedPrivateClient7731", "other"], [`Error ${MARKER}`, "other"], ["TypeError", "TypeError"]]) {
+      assert.deepEqual(await loggedFor({ redactFailureText: true }, name), [["LangSmith trace failed:", shown]]);
+      mock.restoreAll();
+    }
+  });
+
+  it("logs the error itself for any other call", async () => {
+    const [[label, error]] = await loggedFor({}, "Error");
+    assert.equal(label, "LangSmith trace failed:");
+    assert.ok(error instanceof Error && error.message.includes(MARKER));
   });
 });

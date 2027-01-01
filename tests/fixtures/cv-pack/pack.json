@@ -1,0 +1,13 @@
+{
+  "docs": [
+    {
+      "file": "lantern_facts.md",
+      "slug": "lan",
+      "scope": "project:e0.s0",
+      "supersedes": ["e0.s0.b"]
+    }
+  ],
+  "clientNames": ["Vossbridge Mutual"],
+  "referenceExample": "birch",
+  "bannedClaims": [{ "pattern": "\\bhead of engineering\\b", "reason": "She never held that title." }]
+}

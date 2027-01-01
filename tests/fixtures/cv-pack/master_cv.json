@@ -1,0 +1,67 @@
+{
+  "version": "fixture-1",
+  "name": "Odette Marlowfen",
+  "contact": {
+    "location": "Eastmere, Fictionland",
+    "phone": "555-0100",
+    "email": "odette@example.test",
+    "links": [{ "label": "Portfolio", "url": "https://odette.example.test" }]
+  },
+  "summary": ["Product engineer with 6 years of experience building web tools for operations teams."],
+  "skills": [
+    { "category": "Languages", "items": "TypeScript, Python, SQL" },
+    { "category": "Platforms", "items": "React, Node.js, PostgreSQL, Docker, AWS (S3, Lambda)" }
+  ],
+  "experience": [
+    {
+      "title": "Senior Product Engineer - Quillmere Logistics",
+      "location": "Remote",
+      "dates": "Sep 2023 - Present",
+      "blurb": "Freight software for 40 regional carriers.",
+      "note": "Lead with this role.",
+      "subroles": [
+        {
+          "heading": "Lantern: claims triage assistant",
+          "note": "Only when the JD asks for AI work.",
+          "bullets": [
+            "Built an assistant that sorts incoming claims.",
+            "Cut sorting time by 50%."
+          ]
+        },
+        {
+          "heading": "Harbor: carrier onboarding portal",
+          "bullets": [
+            "Rebuilt the onboarding portal in React and Node.js, cutting setup from 3 days to 4 hours.",
+            "Moved 1,200 carrier records to PostgreSQL with zero downtime."
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Software Engineer — Bramblewick Health",
+      "location": "Eastmere",
+      "dates": "Mar 2020 - Aug 2023",
+      "blurb": "Scheduling tools for community clinics.",
+      "bullets": [
+        "Led a team of three engineers on the booking service used by 85 clinics.",
+        "Reduced page load time by about 35% with server-side caching.",
+        "Saved an estimated $120K a year by retiring a vendor contract."
+      ]
+    },
+    {
+      "title": "Support Engineer - Tarnfield Studio",
+      "dates": "Feb 2019 - Nov 2019",
+      "bullets": ["Answered 30+ customer tickets a day and wrote Python scripts for common fixes."]
+    }
+  ],
+  "projects": [
+    {
+      "name": "Pebblecast",
+      "linkLabel": "Site",
+      "linkUrl": "https://pebblecast.example.test",
+      "bullets": ["Weather alerts for hikers, built with TypeScript and Docker."]
+    }
+  ],
+  "education": ["BSc Computing, Eastmere Institute"],
+  "certifications": ["Certified Tidewater Administrator"]
+}

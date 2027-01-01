@@ -5,6 +5,7 @@
  */
 import { Client } from 'langsmith';
 import { getEnvString } from '../../../../lib/env';
+import { knownErrorClass } from '../errors';
 import type { Tracer, TracePayload } from './tracer';
 
 const REDACTED = '[REDACTED]';
@@ -75,7 +76,8 @@ async function record(payload: TracePayload): Promise<void> {
     await smithClient.createRun(traceData);
     console.log(`Langsmith trace submitted for ${provider}/${model}`);
   } catch (error) {
-    console.error('LangSmith trace failed:', error);
+    // For a call that carries private text, only a class name from the fixed list.
+    console.error('LangSmith trace failed:', options.redactFailureText === true ? knownErrorClass(error) : error);
   }
 }
 

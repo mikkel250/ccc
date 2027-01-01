@@ -39,6 +39,21 @@ export function getEnvFloat(key: string, defaultValue: number): number {
   });
 }
 
+/**
+ * Whole-number setting that must lie between `min` and `max`. Unset or blank:
+ * the default. Anything else throws, naming the variable and not its value, so
+ * a typo stops the run instead of quietly becoming another number.
+ */
+export function getEnvBoundedInt(key: string, defaultValue: number, min: number, max: number): number {
+  const raw = process.env[key]?.trim();
+  if (!raw) return defaultValue;
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${key} must be a whole number from ${min} to ${max}`);
+  }
+  return parsed;
+}
+
 export function getEnvString(key: string, defaultValue?: string): string | undefined {
   const value = process.env[key];
   if (value === undefined || value === null || value.trim() === '') {

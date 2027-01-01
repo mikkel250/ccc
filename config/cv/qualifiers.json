@@ -1,0 +1,53 @@
+{
+  "hedges": {
+    "windowTokens": 4,
+    "wideWindowTokens": 8,
+    "afterWindowTokens": 3,
+    "ignore": ["over the past", "over the last", "over the next", "over the course", "around the clock"],
+    "abbreviations": ["est", "approx", "ca"],
+    "precise": ["exactly", "precisely", "a full", "fully"],
+    "coordination": {
+      "joiners": ["and", "or", "plus", "&", ","],
+      "fillers": ["a", "an", "the", "another", "additional", "further", "extra", "of", "to", "by", "up", "in", "for", "per", "at", "on", "with", "also", "then", "just", "only", "its", "their", "our"]
+    },
+    "classes": [
+      {
+        "id": "approximate",
+        "label": "about",
+        "before": ["about", "approximately", "approx", "around", "roughly", "~", "typical", "typically", "nearly", "almost", "circa", "ca.", "some"],
+        "wide": ["typical", "typically"],
+        "after": ["or so", "approximately", "roughly"]
+      },
+      {
+        "id": "estimate",
+        "label": "estimated",
+        "before": ["estimated", "estimate", "estimates", "est", "projected", "expected"],
+        "wide": ["estimated", "estimate", "estimates", "projected", "expected"],
+        "after": ["estimated", "estimate", "est", "projected", "expected"]
+      },
+      {
+        "id": "upper_bound",
+        "label": "up to",
+        "before": ["under", "up to", "less than", "fewer than", "within", "at most", "below", "no more than", "not more than"],
+        "after": ["or less", "or fewer", "at most"],
+        "changesValue": true,
+        "durationWords": ["within"]
+      },
+      {
+        "id": "lower_bound",
+        "label": "more than",
+        "before": ["over", "more than", "at least", "above", "exceeding", "greater than", "no less than", "not less than", "no fewer than"],
+        "after": ["+", "or more", "at least", "plus"],
+        "changesValue": true,
+        "durationWords": ["over"]
+      }
+    ]
+  },
+  "status": [
+    { "id": "proof_of_concept", "label": "proof of concept", "terms": ["proof of concept", "proofs of concept", "POC", "POCs", "prototype", "prototypes", "prototyped", "prototyping"] },
+    { "id": "pilot", "label": "pilot", "terms": ["pilot", "pilots", "piloted", "piloting"] },
+    { "id": "demo", "label": "demo", "terms": ["demo", "demos"] },
+    { "id": "staging", "label": "staging", "terms": ["staging"] },
+    { "id": "beta", "label": "beta", "terms": ["beta"] }
+  ]
+}

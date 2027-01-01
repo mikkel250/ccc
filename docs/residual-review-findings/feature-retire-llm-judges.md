@@ -14,6 +14,8 @@ Review run: `/tmp/compound-engineering-501/ce-code-review/20260903-123627-a5b44e
 
 Eligible review-followup applies were skipped; eval-parse unit tests restored on `main` (`tests/eval-parse.test.ts`).
 
+Closed 2026-12-25: PR #45 restored the eval-parse unit tests and GitHub #38 was closed on 2026-09-06.
+
 ## Residual Review Findings
 
 - ~~P2 eval-parse unit tests~~ — closed; `tests/eval-parse.test.ts` on `main` (GitHub #38)

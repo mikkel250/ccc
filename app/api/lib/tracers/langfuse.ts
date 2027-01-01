@@ -13,6 +13,7 @@ import {
   type LangfuseGeneration,
 } from '@langfuse/tracing';
 import { getEnvString } from '../../../../lib/env';
+import { knownErrorClass } from '../errors';
 import { ensureLangfuseOtel, flushLangfuseTraces } from '../langfuse-otel';
 import type { Tracer, TracePayload } from './tracer';
 
@@ -122,6 +123,7 @@ async function record(payload: TracePayload): Promise<void> {
   if (!isEnabled()) return;
 
   const { provider, model } = payload;
+  const redact = payload.options.redactFailureText === true;
 
   try {
     if (
@@ -132,7 +134,7 @@ async function record(payload: TracePayload): Promise<void> {
       return;
     }
 
-    await ensureLangfuseOtel();
+    await ensureLangfuseOtel(redact);
     initLangFuse();
 
     const update = buildLangfuseGenerationUpdate(payload);
@@ -145,13 +147,19 @@ async function record(payload: TracePayload): Promise<void> {
       { asType: 'generation' }
     );
 
-    await flushLangfuseTraces();
+    await flushLangfuseTraces(redact);
   } catch (error) {
     // Do not log TracePayload bodies — they may contain master/curated CV text.
-    console.error('Langfuse trace failed:', {
-      name: error instanceof Error ? error.name : 'unknown',
-      message: error instanceof Error ? error.message : String(error),
-    });
+    // For a call that carries private text, only a class name from the fixed list.
+    console.error(
+      'Langfuse trace failed:',
+      redact
+        ? knownErrorClass(error)
+        : {
+            name: error instanceof Error ? error.name : 'unknown',
+            message: error instanceof Error ? error.message : String(error),
+          }
+    );
   }
 }
 

@@ -1,0 +1,9 @@
+[
+  {
+    "id": "ai_coding_tools",
+    "label": "AI coding tools",
+    "mention": "\\b(?:copilot|cursor|claude\\s+code|codex|windsurf|aider|cline|vibe[\\s-]coding|agentic\\s+(?:coding|development|engineering)|coding\\s+(?:agents?|assistants?)|ai\\s+coding|(?:ai|llm)[\\s-](?:assisted|powered|paired|augmented)\\s+(?:development|coding|programming|engineering|workflows?))\\b",
+    "jobPattern": "\\b(?:copilot|cursor|claude\\s+code|codex|windsurf|aider|cline|vibe[\\s-]coding|agentic\\s+(?:coding|development|engineering)|coding\\s+(?:agents?|assistants?)|ai\\s+(?:coding|development|developer|engineering)(?:\\s+tools?)?|(?:ai|llm)[\\s-](?:assisted|powered|paired|augmented|native)\\s+(?:development|coding|programming|engineering|workflows?))\\b",
+    "planFlag": "jdAsksForAiCoding"
+  }
+]

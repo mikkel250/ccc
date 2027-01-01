@@ -8,9 +8,9 @@ Lanes (`lfg` / `operator` / `parked` / `awaiting-merge`) mark whether drain may 
 
 ## Active milestone
 
-None on `main`. The CV pipeline is in review in PR #103, which updates this board when it merges.
+**CV pipeline (owner-assigned goal, 2026-12-31):** [plan](./2026-12-31-001-feat-cv-pipeline-plan.md), state in [PROGRESS.md](./PROGRESS.md). Plan, write, code check, review, one revision and page check replace the single curator call; then subscription CLI providers, cheaper models, and an application queue for the owner's bot. Lane: operator (run by an autonomous session, not by Drain).
 
-Shipped on `main`: JSON curator API, auth/rate-limit, smoke library, flexible cover-letter DOCX, LLM-judge retirement, this README.
+Every earlier milestone below that was `in progress` is merged on `main` (PRs #45–#52 and #76, checked 2026-12-25).
 
 Operator focus (STRATEGY, not `/ce-work`): in-field `strict` submit bar. Lane: operator
 
@@ -34,6 +34,7 @@ Drain: no `lfg` row is open, so Drain has nothing to pick. Inbox product contrac
 | M8.5 | Thread draft + attach + body | done | [gmail thread draft](./2026-09-06-007-feat-gmail-thread-draft-plan.md) (PR #51) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R10, R11, R13 | Local scan creates a Gmail reply draft with body and CV `.docx` | |
 | M8.6 | Railway schedule for the same scan job | done | [railway inbox cron](./2026-09-06-008-feat-railway-inbox-cron-plan.md) (PR #52; Railway is not connected) — product contract [inbox worker](./2026-09-05-002-feat-inbox-worker-plan.md) R14 | Deploy scans while the laptop is closed; reruns skip processed ids | |
 | | Per-user tailor rate-limit keys | done | [per-user tailor rate-limit keys](./2026-11-11-0004-feat-session-id-rate-limit-plan.md) (PR #76) | Signed-in BFF users sharing loopback get independent tailor ceilings | |
+| | Production ops runbook and fail-closed startup | done | [production ops runbook](./2026-11-16-0921-feat-production-ops-runbook-plan.md) | Runbook at [`docs/arch/production-ops.md`](../arch/production-ops.md); a production start without `TAILOR_API_KEY` exits | |
 
 M5–M6 numbering here is the *current* board. Historical “M5 tenure honesty” / “M6 holistic smoke judge” from the first README pass are retired or parked below — do not treat those old labels as live work.
 
