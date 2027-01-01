@@ -309,9 +309,12 @@ function buildMaster(value: unknown): MasterParts {
 
 interface DocLine { number: number; text: string; section?: string; avoid: boolean }
 
+// A string literal keeps TypeScript parsers from treating the opener as a JS line comment.
+const HTML_COMMENT = new RegExp("<!--[\\s\\S]*?(?:-->|$)", "g");
+
 /** Split a markdown file into fact lines and avoid lines, keeping file line numbers. */
 function readDocLines(markdown: string, avoidHeading: RegExp): DocLine[] {
-  const visible = markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => comment.replace(/[^\n]/g, ""));
+  const visible = markdown.replace(HTML_COMMENT, (comment) => comment.replace(/[^\n]/g, ""));
   const result: DocLine[] = [];
   let trail: { level: number; text: string }[] = [];
   let avoidLevel: number | undefined;

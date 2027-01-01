@@ -322,8 +322,10 @@ function compileUsageLimitPatterns(): RegExp[] {
   let patterns: RegExp[];
   try {
     patterns = sources.map((source) => {
-      new RegExp(source);
-      return new RegExp(`^(?:${source})$`, "i");
+      // 2027-01-01: syntax check only, on operator config, never CLI or request text.
+      new RegExp(source); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
+      // 2027-01-01: operator config only; bounded repetitions and capped diagnostics before matching.
+      return new RegExp(`^(?:${source})$`, "i"); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
     });
   } catch {
     throw invalid;

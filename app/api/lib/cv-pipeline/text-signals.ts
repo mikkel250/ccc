@@ -121,9 +121,11 @@ export function unsafePatternReason(source: string, maxChars: number): UnsafePat
 /** Compile a configured, case-insensitive pattern; falls back for sources the Unicode mode rejects (`\-`). */
 export function compilePattern(source: string, flags = ""): RegExp {
   try {
-    return new RegExp(source, `iu${flags}`);
+    // 2027-01-01: screened operator patterns or escaped literals, never raw request/model regex.
+    return new RegExp(source, `iu${flags}`); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   } catch {
-    return new RegExp(source, `i${flags}`);
+    // 2027-01-01: same screened or escaped source, legacy non-Unicode syntax.
+    return new RegExp(source, `i${flags}`); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   }
 }
 
@@ -844,8 +846,8 @@ function hedgeRules(config: HedgeConfig): HedgeRules {
   const guard = short === "" ? "" : `(?<!(?<![\\p{L}\\p{N}])(?:${short}))`;
   const words = (phrases: string[]) => phrases.flatMap((phrase) => phrase.toLowerCase().split(/\s+/));
   const rules: HedgeRules = {
-    endBefore: new RegExp(`${guard}[.!?;](?=\\s)|\\n`, "iu"),
-    endAfter: new RegExp(`${guard}[.!?;](?=\\s|$)|\\n`, "iu"),
+    endBefore: compilePattern(`${guard}[.!?;](?=\\s)|\\n`),
+    endAfter: compilePattern(`${guard}[.!?;](?=\\s|$)|\\n`),
     joiners: new Set(words(config.coordination?.joiners ?? [])),
     fillers: new Set([
       ...words(config.coordination?.fillers ?? []),

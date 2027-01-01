@@ -54,8 +54,7 @@ async function main(): Promise<void> {
     const ms = Date.now() - started;
     writeFileSync(join(dir, "steps.json"), JSON.stringify(result.steps, null, 2));
     if (!result.ok) {
-      // `error` is fixed text from the pipeline.
-      console.log(`${evalCase.id}: FAILED ${result.status} ${result.error} (${ms} ms)`);
+      console.log(`${evalCase.id}: FAILED ${result.status} (${ms} ms)`);
       summary.push({ id: evalCase.id, ok: false, status: result.status, error: result.error, ms });
       return;
     }
@@ -111,11 +110,11 @@ async function main(): Promise<void> {
       for (let next = queue.shift(); next; next = queue.shift()) {
         try {
           await runCase(next);
-        } catch (error) {
-          // An unexpected throw may carry private text: record its type only.
-          console.log(`${next.id}: CRASHED ${error instanceof Error ? error.name : "unknown"}`);
+        } catch {
+          // Even an exception name can contain private text.
+          console.log(`${next.id}: CRASHED`);
           summary.push({ id: next.id, ok: false, crashed: true });
-          writeFileSync(join(outDir, next.id, "crash.txt"), error instanceof Error ? `${error.stack ?? error.message}` : String(error));
+          writeFileSync(join(outDir, next.id, "crash.txt"), "CRASHED\n");
         }
       }
     })
@@ -123,7 +122,7 @@ async function main(): Promise<void> {
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({ models, cases: summary }, null, 2));
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "cv-eval-pipeline failed");
+main().catch(() => {
+  console.error("EVAL_FAILED");
   process.exit(1);
 });

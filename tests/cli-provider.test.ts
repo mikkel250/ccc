@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { inspect } from "node:util";
+import { format, inspect } from "node:util";
 import type Anthropic from "@anthropic-ai/sdk";
 import {
   callCli,
@@ -1360,6 +1360,8 @@ describe("cli provider keeps prompt text out of errors and logs", () => {
     const original = CONSOLE_METHODS.map((name) => console[name]);
     for (const name of CONSOLE_METHODS) {
       console[name] = (...args: unknown[]) => {
+        // Match console substitution and also inspect deep arguments that formatting could truncate.
+        logged.push(format(...args));
         logged.push(args.map((arg) => inspect(arg, { depth: null })).join(" "));
       };
     }

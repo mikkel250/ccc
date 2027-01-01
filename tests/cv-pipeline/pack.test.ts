@@ -10,6 +10,7 @@ import {
   packFromSources,
   type PackSources,
 } from "../../app/api/lib/cv-pipeline/pack";
+import { compilePattern } from "../../app/api/lib/cv-pipeline/text-signals";
 import { ServiceError } from "../../app/api/lib/errors";
 
 const FIXTURE = join(process.cwd(), "tests/fixtures/cv-pack");
@@ -108,20 +109,20 @@ describe("packFromSources", () => {
     assert.equal(pack.guides.avoid.length, 3);
     const claims = pack.banned.filter((b) => b.kind === "claim");
     assert.equal(claims.length, 3);
-    assert.ok(new RegExp(claims[0].pattern, "iu").test("Zero  downtime deploys"));
-    assert.ok(new RegExp(claims[1].pattern, "iu").test("I ran the whole show."));
+    assert.ok(compilePattern(claims[0].pattern).test("Zero  downtime deploys"));
+    assert.ok(compilePattern(claims[1].pattern).test("I ran the whole show."));
     // A quoted single word is banned too, with its plain inflections, on word boundaries.
     for (const text of ["a guru of caching", "Gurus welcome", "GURU."]) {
-      assert.ok(new RegExp(claims[2].pattern, "iu").test(text), text);
+      assert.ok(compilePattern(claims[2].pattern).test(text), text);
     }
-    assert.equal(new RegExp(claims[2].pattern, "iu").test("the gurukul school"), false);
+    assert.equal(compilePattern(claims[2].pattern).test("the gurukul school"), false);
   });
 
   it("bans the inflections of a quoted single word and skips empty quotes", () => {
     const text = '## Don\'t say\n- "leverage", "synergy", "" and " . "';
     const claims = packFromSources(sources({ docs: [doc(text)] })).banned.filter((b) => b.kind === "claim");
     assert.equal(claims.length, 2);
-    const [leverage, synergy] = claims.map((claim) => new RegExp(claim.pattern, "iu"));
+    const [leverage, synergy] = claims.map((claim) => compilePattern(claim.pattern));
     for (const word of ["leverage", "leverages", "Leveraged", "leveraging"]) assert.ok(leverage.test(`We ${word} it`), word);
     for (const word of ["synergy", "synergies"]) assert.ok(synergy.test(`More ${word}.`), word);
     assert.equal(leverage.test("a leveraged-buyout"), true);
@@ -133,7 +134,7 @@ describe("packFromSources", () => {
     const pack = packFromSources(
       sources({ docs: [doc(text)], manifest: { clientNames: ["(b+)+$", "C++ Labs", ".*"] } })
     );
-    const test = (index: number, value: string) => new RegExp(pack.banned[index].pattern, "iu").test(value);
+    const test = (index: number, value: string) => compilePattern(pack.banned[index].pattern).test(value);
     assert.deepEqual(pack.banned.map((rule) => rule.kind), ["client", "client", "client", "claim", "claim"]);
     assert.equal(test(0, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb!"), false);
     assert.equal(test(0, "for (b+)+$ only"), true);
@@ -152,7 +153,7 @@ describe("packFromSources", () => {
           docs: [doc(`## Claims to avoid\n- ${quoted.map((phrase) => `"${phrase}"`).join(" and ")}`)],
           manifest: { clientNames },
         })
-      ).banned.map((rule) => new RegExp(rule.pattern, "iu"));
+      ).banned.map((rule) => compilePattern(rule.pattern));
 
     it("ignores separators inside a client name long enough to be unmistakable", () => {
       const saved = process.env.CV_CHECK_MIN_SQUASHED_NAME_CHARS;
@@ -184,7 +185,7 @@ describe("packFromSources", () => {
   describe("quotes in an avoid section that recommend wording", () => {
     const quotes = (lines: string[], manifest?: unknown) => {
       const rules = packFromSources(sources({ docs: [doc(`## Claims to avoid\n${lines.join("\n")}`)], manifest })).banned;
-      return (text: string) => rules.some((rule) => new RegExp(rule.pattern, "iu").test(text));
+      return (text: string) => rules.some((rule) => compilePattern(rule.pattern).test(text));
     };
 
     it("does not ban what a sentence says to use", () => {
@@ -300,7 +301,7 @@ describe("packFromSources", () => {
     const text = 'Use "trial"; never claim "full deployment".';
     const pack = packFromSources(sources({ docs: [doc(text)] }));
     assert.deepEqual(pack.guides.avoid, [text]);
-    assert.ok(pack.banned.some((rule) => new RegExp(rule.pattern, "iu").test("full deployment")));
+    assert.ok(pack.banned.some((rule) => compilePattern(rule.pattern).test("full deployment")));
     assert.ok(!Object.values(pack.facts).some((fact) => fact.text === text));
   });
 
@@ -383,8 +384,8 @@ describe("loadPack", () => {
     assert.equal(pack.facts["d.lan.5"].scope, "project:e0.s0");
     assert.equal(pack.facts["d2.3"].scope, "global");
     assert.equal(pack.facts["d2.3"].text, "Runs a weekly review with designers and support staff.");
-    assert.ok(pack.banned.some((b) => b.kind === "claim" && new RegExp(b.pattern, "iu").test("a Revolutionary tool")));
-    assert.ok(pack.banned.some((b) => b.kind === "client" && new RegExp(b.pattern, "i").test("for vossbridge mutual")));
+    assert.ok(pack.banned.some((b) => b.kind === "claim" && compilePattern(b.pattern).test("a Revolutionary tool")));
+    assert.ok(pack.banned.some((b) => b.kind === "client" && compilePattern(b.pattern).test("for vossbridge mutual")));
     assert.ok(pack.banned.some((b) => b.reason === "She never held that title."));
     assert.ok(pack.guides.avoid.some((line) => line.includes("fast-moving world")));
     assert.match(pack.guides.story, /ticket queue/);
