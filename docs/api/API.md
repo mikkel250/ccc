@@ -16,9 +16,9 @@ Required: `Authorization: Bearer <TAILOR_API_KEY>`.
 
 The inbox worker is **not** an HTTP presenter: `tailorLabeledMessage` (`app/api/lib/inbox-tailor.ts`) claims + extracts a labeled payload then calls `runTailorCore` (strict `cv` + `replyText`, no Bearer, no `RATE_LIMIT_*` buckets, no `remaining`/`resetTime`). Success carries `claimToken` so the draft step can mark processed only while that token still owns the Redis claim. Non-crash extract/JD/tailor failures release the claim. A programmer error from the tailor keeps the claim until the lease expires. Overlapping scans take one Redis claim per Gmail thread and hold it through `drafts.create`, and the scan refreshes the Gmail access token again after tailor, before the draft request. Product contract: `docs/plans/2026-09-05-002-feat-inbox-worker-plan.md`. Seekers and browsers never hold the key.
 
-Missing/invalid Bearer → **401**. Unset/`TAILOR_API_KEY` misconfiguration, production bypass hard-block, or other auth-gate unavailability → **503** (fail closed; not all auth failures are 401). Deployed environments fail closed when `TAILOR_API_KEY` is unset. Local insecure bypass (`TAILOR_AUTH_INSECURE_BYPASS=1`) is hard-blocked when production markers are set.
+Missing or invalid Bearer → **401** when the auth gate is configured. A production-like server refuses to start if `TAILOR_API_KEY` is unset or `TAILOR_AUTH_INSECURE_BYPASS` is enabled; no HTTP response is served. If a running process cannot configure its auth gate, the request fails closed with **503** (for example, local mode without a key or bypass).
 
-**Rotation (R21a):** If the key may have leaked, replace `TAILOR_API_KEY` in the API deploy and in CCC at the same time; old Bearer tokens stop working immediately.
+**Rotation (R21a):** Procedure: [`docs/arch/production-ops.md`](../arch/production-ops.md). Replace `TAILOR_API_KEY` on the Railway web service and in every Bearer presenter (smoke CLI, ccc-frontend) in the same window, then deploy; old tokens fail once the new deployment has replaced the old one. Under shipped 5 / 2 defaults, one legitimate caller can exhaust the secret bucket. Even above the per-caller cap, concurrent legitimate callers can exhaust it. Investigate unexpected traffic before treating 429s as evidence of a leak.
 
 **Consumer cutover:** When leaving local-only, CCC must present Bearer in the same release window as this API — there is no soft unauthenticated path.
 
@@ -225,7 +225,7 @@ Errors use `{ "error": string, "requestId": string }`. `remaining` / `resetTime`
 | `LANGFUSE_TRACING` | Langfuse generations (exactly `true` to enable) | `false` |
 | `LANGSMITH_TRACING` | LangSmith runs (exactly `true` plus `LANGSMITH_API_KEY`) | `false` |
 
-Full catalog with comments: [`.env.example`](../../.env.example)
+Full catalog with comments: [`.env.example`](../../.env.example). Production deploy, probes, and key rotation: [`docs/arch/production-ops.md`](../arch/production-ops.md).
 
 ---
 
