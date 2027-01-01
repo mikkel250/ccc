@@ -1,5 +1,6 @@
 import { describe, it, mock, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
@@ -675,6 +676,41 @@ describe("POST /api/tailor-cv — request ids", () => {
       assert.equal(meta.requestId, json.requestId);
     } finally {
       console.error = originalError;
+    }
+  });
+
+  it("omits error stack from safeTailorLog when NODE_ENV is production", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    mock.method(tailorCvDeps, "requireMasterCv", () => {
+      const err = new Error("leak-stack");
+      err.stack = "Error: leak-stack\n    at secret.ts:99:1";
+      throw err;
+    });
+    const logs: unknown[][] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    try {
+      const response = await POST(buildPostRequest(VALID_BODY, XFF));
+      assert.equal(response.status, 500);
+      const requestId = response.headers.get("x-request-id");
+      assert.ok(requestId);
+      const logged = logs.find(
+        (args) =>
+          typeof args[0] === "string" && args[0].includes("Tailor CV API error")
+      );
+      assert.ok(logged);
+      const meta = logged[1] as { stack?: string; message?: string; requestId?: string };
+      assert.equal(meta.requestId, requestId);
+      assert.equal(meta.message, "leak-stack");
+      assert.equal(meta.stack, undefined);
+      assert.ok(!inspect(logs, { depth: null }).includes("secret.ts:99:1"), "stack text must not reach any log field");
+    } finally {
+      console.error = originalError;
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
     }
   });
 
