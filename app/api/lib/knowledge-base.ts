@@ -30,9 +30,9 @@ const KB_CONFIG: KnowledgeBaseConfig = {
   },
 };
 
-function loadKBFile(fileName: string): string {
+/** Reads one file. `kbPath` is built by the caller from KB_CONFIG alone. */
+function loadKBFile(fileName: string, kbPath: string): string {
   try {
-    const kbPath = path.join(process.cwd(), KB_CONFIG.basePath, fileName);
     const content = fs.readFileSync(kbPath, 'utf-8');
     if (!content.trim()) {
       throw new ServiceError(`Knowledge base file ${fileName} is empty`);
@@ -67,7 +67,10 @@ export function getAllContext(): string {
     KB_CONFIG.files.metaProject,
   ];
 
-  const contexts = fileNames.map((fileName) => loadKBFile(fileName));
+  const contexts: string[] = [];
+  for (const fileName of fileNames) {
+    contexts.push(loadKBFile(fileName, path.join(process.cwd(), KB_CONFIG.basePath, fileName)));
+  }
   const joined = contexts.join('\n\n--\n\n');
   cachedAllContext = joined;
   return joined;

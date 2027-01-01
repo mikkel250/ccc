@@ -1,6 +1,6 @@
 /**
  * Gmail message payload → job-description string (R7).
- * Prefer text/plain; otherwise html-to-text. No JD-isolation model.
+ * Prefer text/plain; otherwise the local htmlToText below. No JD-isolation model.
  */
 
 export type GmailBodyResult =
@@ -44,7 +44,8 @@ const RECOVERY_BLOCK_TAGS = new Set([
 ]);
 
 function htmlTokenRe(): RegExp {
-  return /<!--[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)\b[^>]*>/gi;
+  // `-{2}` rather than `--`: a literal `<!--` here stops Semgrep parsing the file.
+  return /<!-{2}[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)\b[^>]*>/gi;
 }
 const RAW_TEXT_ELEMENTS = new Set(["script", "style"]);
 /** Tags that end an unclosed head in HTML and start message content. */

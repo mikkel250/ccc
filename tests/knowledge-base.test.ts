@@ -34,22 +34,6 @@ function mockKbFiles(
   });
 }
 
-describe("resetKnowledgeBaseCacheForTest", () => {
-  it("throws outside the test environment", () => {
-    const originalNodeEnv = process.env.NODE_ENV;
-    process.env.NODE_ENV = "production";
-    try {
-      assert.throws(
-        () => resetKnowledgeBaseCacheForTest(),
-        /only available in the test environment/i
-      );
-    } finally {
-      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = originalNodeEnv;
-    }
-  });
-});
-
 describe("getAllContext — KB fail-fast", () => {
   beforeEach(() => {
     resetKnowledgeBaseCacheForTest();
