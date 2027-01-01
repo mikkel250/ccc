@@ -18,6 +18,22 @@ const shippedSchemaPath = join(
   "master-cv.schema.json"
 );
 
+describe("__clearCvSchemaCacheForTest", () => {
+  it("throws outside the test environment", () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      assert.throws(
+        () => __clearCvSchemaCacheForTest(),
+        /only available in the test environment/i
+      );
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+});
+
 describe("validateCvJson", () => {
   const originalCvSchemaPath = process.env.CV_SCHEMA_PATH;
 
