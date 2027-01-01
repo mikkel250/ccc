@@ -299,3 +299,114 @@ describe("prepare", () => {
     assert.match(refused(workDir(t), ["PRIVATE-WORD"], ["PRIVATE"]), /prepare or score/);
   });
 });
+
+describe("score", () => {
+  const SCORE = ["score", "--dir", "tmp/eval/blind", "--answers", "answers.jsonl"];
+  const judged = (id: string, first: Side, second: Side) => ({ folder: id, first, second });
+
+  /** A key as `prepare` writes it, with known orders. */
+  function writeKey(dir: string): void {
+    const cases = ["harbor-clerk", "orchard-lead", "quarry-hand"].map((id, i) => ({
+      id,
+      letter: false,
+      owner: { A: "left", B: "right" },
+      judge: [judged(`case-0${i + 1}-1`, "left", "right"), judged(`case-0${i + 1}-2`, "right", "left")],
+    }));
+    mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
+    writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ left: "a", right: "b", cases }));
+  }
+
+  const answer = (folder: string, winner: string): string => JSON.stringify({ folder, winner, reason: "PRIVATE-REASON" });
+  /** harbor: left in both orders; orchard: the first shown in both (a split); quarry: tie then right. */
+  const ANSWERS = [
+    answer("case-02-1", "first"),
+    answer("case-01-1", "first"),
+    answer("case-01-2", "second"),
+    answer("case-02-2", "first"),
+    answer("case-03-1", "tie"),
+    answer("case-03-2", "first"),
+  ];
+
+  it("maps the answers through the key and prints case ids and counts only", (t) => {
+    const dir = workDir(t);
+    writeKey(dir);
+    writeFileSync(join(dir, "answers.jsonl"), `${ANSWERS.join("\n")}\n\n`);
+    const done = blind(dir, SCORE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(
+      done.stdout + done.stderr,
+      "harbor-clerk: order1=left order2=left\n" +
+        "orchard-lead: order1=left order2=right split\n" +
+        "quarry-hand: order1=tie order2=right split\n" +
+        "answers: left=3 right=2 tie=1\n" +
+        "cases: left=1 right=0 tie=0 split=2\n" +
+        "first-shown won: 4 of 6\n"
+    );
+    const score: unknown = JSON.parse(readFileSync(join(dir, "tmp/eval/blind/score.json"), "utf8"));
+    assert.deepEqual(score, {
+      cases: [
+        { id: "harbor-clerk", order1: "left", order2: "left", split: false },
+        { id: "orchard-lead", order1: "left", order2: "right", split: true },
+        { id: "quarry-hand", order1: "tie", order2: "right", split: true },
+      ],
+      answers: { left: 3, right: 2, tie: 1 },
+      agreed: { left: 1, right: 0, tie: 0, split: 2 },
+      firstShownWon: 4,
+    });
+  });
+
+  const BAD: [string, string[]][] = [
+    ["a folder is missing", ANSWERS.slice(1)],
+    ["a folder comes twice", [...ANSWERS, ANSWERS[0]]],
+    ["a folder is unknown", [...ANSWERS.slice(1), answer("PRIVATE-FOLDER", "tie")]],
+    ["a winner is unknown", [...ANSWERS.slice(1), answer("case-02-1", "PRIVATE-WINNER")]],
+    ["a line is not JSON", [...ANSWERS.slice(1), "PRIVATE-PROSE"]],
+    ["a line is not an object", [...ANSWERS.slice(1), '["PRIVATE"]']],
+    ["a reason is missing", [...ANSWERS.slice(1), '{"folder":"case-02-1","winner":"tie"}']],
+    ["a line has another field", [...ANSWERS.slice(1), '{"folder":"case-02-1","winner":"tie","reason":"","PRIVATE":1}']],
+  ];
+  for (const [what, lines] of BAD) {
+    it(`refuses the answers and writes no score when ${what}`, (t) => {
+      const dir = workDir(t);
+      writeKey(dir);
+      writeFileSync(join(dir, "answers.jsonl"), lines.join("\n"));
+      const refused = blind(dir, SCORE);
+      const shown = refused.stdout + refused.stderr;
+      assert.equal(refused.status, 1, shown);
+      assert.match(shown, /^EVAL_FAILED: [^\n]*answer[^\n]*\n$/);
+      assert.ok(!shown.includes("PRIVATE"), shown);
+      assert.ok(!existsSync(join(dir, "tmp/eval/blind/score.json")));
+    });
+  }
+
+  it("refuses a dir outside tmp/eval, a broken key and a score that is already there", (t) => {
+    const dir = workDir(t);
+    writeKey(dir);
+    writeFileSync(join(dir, "answers.jsonl"), ANSWERS.join("\n"));
+    const run = (args: string[]) => {
+      const result = blind(dir, args);
+      assert.equal(result.status, 1, result.stdout);
+      assert.ok(!(result.stdout + result.stderr).includes("PRIVATE"));
+      return result.stderr;
+    };
+    assert.match(run(["score", "--dir", ".", "--answers", "answers.jsonl"]), /--dir/);
+    writeFileSync(join(dir, "tmp/eval/blind/score.json"), "EARLIER");
+    assert.match(run(SCORE), /score is already there/);
+    assert.equal(readFileSync(join(dir, "tmp/eval/blind/score.json"), "utf8"), "EARLIER");
+    rmSync(join(dir, "tmp/eval/blind/score.json"));
+    writeFileSync(join(dir, "tmp/eval/blind/key.json"), '{"cases":[{"id":"PRIVATE ID","judge":[]}]}');
+    assert.match(run(SCORE), /key/);
+  });
+
+  it("scores what prepare wrote", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const [c] = readKey(dir).cases;
+    // The judge prefers whatever the left run made, wherever it is shown.
+    writeFileSync(join(dir, "answers.jsonl"), c.judge.map((j) => answer(j.folder, j.first === "left" ? "first" : "second")).join("\n"));
+    const done = blind(dir, SCORE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(done.stdout, "harbor-clerk: order1=left order2=left\nanswers: left=2 right=0 tie=0\ncases: left=1 right=0 tie=0 split=0\nfirst-shown won: 1 of 2\n");
+  });
+});

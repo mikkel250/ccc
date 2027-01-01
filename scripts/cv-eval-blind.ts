@@ -4,6 +4,7 @@
  *
  * Usage:
  *   npx tsx scripts/cv-eval-blind.ts prepare --left <run dir> --right <run dir> --out <dir> [--set <eval-set.json>]
+ *   npx tsx scripts/cv-eval-blind.ts score --dir <out dir> --answers <answers.jsonl>
  *
  * A run dir holds <case>/cv.docx and may hold <case>/letter.docx and
  * <case>/letter.txt. All three dirs must be below tmp/eval, and --out must be
@@ -15,6 +16,10 @@
  *   judge/INSTRUCTIONS.md
  *   key.json           which run is behind every name; not for either reader
  * Letters are compared the same way when both runs have one.
+ *
+ * `score` takes the judge's answers, one JSON line per folder of judge/, maps
+ * them through key.json and writes score.json beside it. It prints case ids and
+ * counts only: never a reason or a document's text.
  *
  * Which run is A, which is shown first and which case gets which judge number
  * are drawn with crypto randomness. Everything is read and rendered before the
@@ -45,6 +50,7 @@ import { RENDER_ERRORS, renderPdf } from "../app/api/lib/cv-pipeline/render";
 
 const OUT_FLAG = "--out";
 const KEY_FILE = "key.json";
+const SCORE_FILE = "score.json";
 
 type Side = "left" | "right";
 const otherSide = (side: Side): Side => (side === "left" ? "right" : "left");
@@ -348,10 +354,121 @@ async function prepare(): Promise<void> {
   console.log(`cases=${inputs.length} skipped=${all.length - inputs.length} format=${pdfs ? "pdf" : "docx"}`);
 }
 
+interface KeyCase {
+  id: string;
+  /** The judge's two folders of this case, and which run each showed first. */
+  judge: { folder: string; first: Side }[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseKey(raw: string): KeyCase[] {
+  const refuse = (): never => {
+    throw new EvalSetupError("key.json is not one this script wrote; check --dir");
+  };
+  const safeName = (value: unknown): string => (typeof value === "string" && isSafePathComponent(value) ? value : refuse());
+  const key = parseJson(raw);
+  if (!isRecord(key) || !Array.isArray(key.cases) || key.cases.length === 0) return refuse();
+  const cases = key.cases.map((entry: unknown): KeyCase => {
+    if (!isRecord(entry) || !Array.isArray(entry.judge) || entry.judge.length !== 2) return refuse();
+    const judge = entry.judge.map((judged: unknown) => {
+      if (!isRecord(judged) || (judged.first !== "left" && judged.first !== "right")) return refuse();
+      const first: Side = judged.first;
+      return { folder: safeName(judged.folder), first };
+    });
+    return { id: safeName(entry.id), judge };
+  });
+  const folders = cases.flatMap((keyCase) => keyCase.judge.map((judged) => judged.folder));
+  return new Set(folders).size === folders.length ? cases : refuse();
+}
+
+const WINNERS = ["first", "second", "tie"] as const;
+type Winner = (typeof WINNERS)[number];
+const ANSWER_FIELDS = ["folder", "reason", "winner"].join();
+
+/** The winner of every folder. Every folder of the key must be answered once, and nothing else. */
+function parseAnswers(raw: string, folders: ReadonlySet<string>): Map<string, Winner> {
+  const winners = new Map<string, Winner>();
+  raw.split("\n").forEach((line, index) => {
+    if (line.trim() === "") return;
+    const refuse = (what: string): never => {
+      throw new EvalSetupError(`answers line ${index + 1} ${what}`);
+    };
+    const answer = parseJson(line);
+    if (!isRecord(answer) || Object.keys(answer).sort().join() !== ANSWER_FIELDS) {
+      return refuse("is not one JSON object of folder, winner and reason");
+    }
+    const { folder, reason } = answer;
+    const winner = WINNERS.find((known) => known === answer.winner);
+    if (typeof folder !== "string" || !folders.has(folder)) return refuse("names no folder of this comparison");
+    if (!winner) return refuse("has a winner other than first, second or tie");
+    if (typeof reason !== "string") return refuse("has a reason that is not text");
+    if (winners.has(folder)) return refuse("answers a folder that already has an answer");
+    winners.set(folder, winner);
+  });
+  if (winners.size !== folders.size) throw new EvalSetupError(`${folders.size - winners.size} folders have no answer`);
+  return winners;
+}
+
+type Outcome = Side | "tie";
+
+const winningSide = (winner: Winner, first: Side): Outcome => (winner === "tie" ? "tie" : winner === "first" ? first : otherSide(first));
+
+function readInput(path: string, what: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    throw new EvalSetupError(`${what} could not be read`);
+  }
+}
+
+function score(): void {
+  const dir = evalDirArg("--dir");
+  requireRealDir(dir, "--dir");
+  const answersPath = argValue("--answers");
+  if (answersPath === undefined) throw new EvalSetupError("--answers <file> is required");
+  if (pathTaken(join(dir, SCORE_FILE))) throw new EvalSetupError("the score is already there; remove score.json to score again");
+
+  const keyCases = parseKey(readInput(join(dir, KEY_FILE), "key.json"));
+  const folders = new Set(keyCases.flatMap((keyCase) => keyCase.judge.map((judged) => judged.folder)));
+  const winners = parseAnswers(readInput(resolve(answersPath), "the answers file"), folders);
+
+  const answers = { left: 0, right: 0, tie: 0 };
+  const agreed = { left: 0, right: 0, tie: 0, split: 0 };
+  let firstShownWon = 0;
+  const cases = keyCases.map(({ id, judge }) => {
+    const [order1, order2] = judge.map(({ folder, first }) => {
+      const winner = winners.get(folder)!;
+      if (winner === "first") firstShownWon++;
+      const outcome = winningSide(winner, first);
+      answers[outcome]++;
+      return outcome;
+    });
+    const split = order1 !== order2;
+    agreed[split ? "split" : order1]++;
+    return { id, order1, order2, split };
+  });
+
+  writeNewFile(dir, SCORE_FILE, JSON.stringify({ cases, answers, agreed, firstShownWon }, null, 2), "--dir");
+  for (const { id, order1, order2, split } of cases) console.log(`${id}: order1=${order1} order2=${order2}${split ? " split" : ""}`);
+  console.log(`answers: left=${answers.left} right=${answers.right} tie=${answers.tie}`);
+  console.log(`cases: left=${agreed.left} right=${agreed.right} tie=${agreed.tie} split=${agreed.split}`);
+  console.log(`first-shown won: ${firstShownWon} of ${winners.size}`);
+}
+
 async function main(): Promise<void> {
   loadDotenv({ quiet: true });
   const command = process.argv[2];
   if (command === "prepare") return prepare();
+  if (command === "score") return score();
   throw new EvalSetupError("the first argument must be prepare or score");
 }
 
