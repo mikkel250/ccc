@@ -983,7 +983,7 @@ export async function chat(
     return response;
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : String(error);
-    console.log(`${provider} failed:`, errorMessage);
+    console.log('%s failed:', provider, errorMessage);
 
     const errorResponse: ChatResponse = {
       content: `Error: ${errorMessage}`,
