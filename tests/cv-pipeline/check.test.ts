@@ -1139,6 +1139,28 @@ describe("checkDraft: ids and structure", () => {
     assert.deepEqual(only((d) => { d.letter!.paragraphs = []; }), [["structure", "letter"]]);
   });
 
+  it("reports a project or a side project that appears twice once, at its own label, and reads the repeat no further", () => {
+    assert.deepEqual(only((d) => { d.cv.roles[0].projects!.push(d.cv.roles[0].projects![1]); }), [["structure", "cv.e0.s1"]]);
+    assert.deepEqual(only((d) => { d.cv.sideProjects.push(d.cv.sideProjects[0]); }), [["structure", "cv.p0"]]);
+    // The repeat is reported as a repeat and its lines are not read: the writer has to merge the two entries first.
+    assert.deepEqual(
+      only((d) => {
+        d.cv.roles[0].projects!.push({ ...d.cv.roles[0].projects![1], bullets: [{ text: "Cut setup by 99%.", factIds: ["e0.s1.b0"] }] });
+      }),
+      [["structure", "cv.e0.s1"]]
+    );
+    const issues = check((() => { const d = cleanDraft(); d.cv.sideProjects.push(d.cv.sideProjects[0]); return d; })());
+    assert.match(issues[0].message, /twice/);
+  });
+
+  it("flags a side project with no bullets, a skill group with no name or no skill, and a letter with no greeting or closing", () => {
+    assert.deepEqual(only((d) => { d.cv.sideProjects[0].bullets = []; }), [["structure", "cv.p0"]]);
+    assert.deepEqual(only((d) => { d.cv.skills[0].items = []; }), [["structure", "cv.skills.0"]]);
+    assert.deepEqual(only((d) => { d.cv.skills[0].category = " "; }), [["structure", "cv.skills.0"]]);
+    assert.deepEqual(only((d) => { d.letter!.greeting = " "; }), [["structure", "letter.greeting"]]);
+    assert.deepEqual(only((d) => { d.letter!.closing = ""; }), [["structure", "letter.closing"]]);
+  });
+
   it("flags a role, a project or a side project the plan did not keep", () => {
     const planned = (roles: Plan["roles"], sideProjectIds = ["p0"]) => check(cleanDraft(), {}, { roles, sideProjectIds }).map((i) => [i.code, i.where]);
     const [e0, e1, e2] = plan.roles;

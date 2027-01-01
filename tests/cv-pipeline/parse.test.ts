@@ -486,6 +486,23 @@ describe("parseVerify", () => {
     assert.deepEqual(parseVerify(nested, LABELS), { ok: true, data: [] }, "the same name in different objects, or inside text, is fine");
   });
 
+  it("reads two verdicts for one line, and a member named twice, the same way in either order", () => {
+    const others = [{ where: "cv.e0.b0", supported: true }, { where: "letter.p0", supported: true }];
+    const no = { where: "cv.summary", supported: false, quote: "q", reason: "r" };
+    const yes = { where: "cv.summary", supported: true };
+    const unsupported = { ok: true, data: [{ where: "cv.summary", quote: "q", reason: "r" }] };
+    assert.deepEqual(parseVerify(verdicts([no, yes, ...others]), LABELS), unsupported, "false, then true");
+    assert.deepEqual(parseVerify(verdicts([yes, no, ...others]), LABELS), unsupported, "true, then false");
+    assert.deepEqual(parseVerify(verdicts([...others, yes, no]), LABELS), unsupported, "after the other lines");
+
+    const rest = '{"where":"cv.e0.b0","supported":true},{"where":"letter.p0","supported":true}';
+    for (const pair of ['"supported":false,"supported":true', '"supported":true,"supported":false']) {
+      const result = parseVerify(`{"lines":[{"where":"cv.summary",${pair}},${rest}]}`, LABELS);
+      assert.ok(!result.ok, pair);
+      assert.match(result.error, /twice/);
+    }
+  });
+
   it("refuses anything before or after the one JSON value, and takes one code fence around it", () => {
     const good = verdicts(LABELS.map((where) => ({ where, supported: true })));
     const bad = verdicts(LABELS.map((where) => ({ where, supported: false })));
