@@ -523,12 +523,46 @@ async function assertSubscriptionLogin(
   }
 }
 
+/** Every role a block on stdin can have. */
+const CLI_PROMPT_ROLES: Record<ChatMessage["role"], true> = {
+  system: true,
+  user: true,
+  assistant: true,
+};
+
+/**
+ * The `<` of anything in message text that could be read as a role tag: a
+ * role name follows it, in any letter case, after nothing or after characters
+ * that are not letters or digits (a slash, white space, a zero-width mark).
+ * Whatever comes after the name (`>`, attributes, `-reminder`, nothing) makes
+ * no difference.
+ */
+const ROLE_TAG_BRACKET = new RegExp(
+  `<(?=[^\\p{L}\\p{N}<>]*(?:${Object.keys(CLI_PROMPT_ROLES).join("|")}))`,
+  "giu"
+);
+/** What that `<` is sent as. A model reads it as the same character; it starts no tag. */
+const ESCAPED_BRACKET = "&lt;";
+
+/**
+ * The prompt as the CLI reads it on stdin: one `<role>` block per message,
+ * the system prompt first.
+ *
+ * Only this function writes a role tag. In every message's text the `<` of a
+ * would-be role tag is escaped, so text from a job posting or a model cannot
+ * close its own block or open another one. Nothing else in the text changes
+ * and nothing is removed. A tag cannot be put together from two messages
+ * either: each text is followed by a line break and its own closing tag.
+ */
 function formatCliPrompt(
   messages: ChatMessage[],
   systemPrompt: string
 ): string {
   return [{ role: "system", content: systemPrompt }, ...messages]
-    .map(({ role, content }) => `<${role}>\n${content}\n</${role}>\n`)
+    .map(({ role, content }) => {
+      const text = content.replace(ROLE_TAG_BRACKET, ESCAPED_BRACKET);
+      return `<${role}>\n${text}\n</${role}>\n`;
+    })
     .join("\n");
 }
 
