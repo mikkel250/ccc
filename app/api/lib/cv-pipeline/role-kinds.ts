@@ -45,6 +45,12 @@ function parseRoleKind(value: unknown, file: string): RoleKind {
   if (labels !== undefined && (!Array.isArray(labels) || !labels.every((label) => typeof label === "string" && label.trim() !== ""))) {
     return fail("contactLinkLabels", "a list of non-empty labels");
   }
+  const omitSections = sections("omitSections");
+  const sectionOrder = sections("sectionOrder");
+  // The summary has a fixed place under the headline, so an order that leaves it out would print it all the same.
+  if (!sectionOrder.includes("summary") && !omitSections.includes("summary")) {
+    return fail("sectionOrder", "a list that holds summary, unless omitSections leaves the summary out");
+  }
   return {
     id: text("id"),
     label: text("label"),
@@ -54,8 +60,8 @@ function parseRoleKind(value: unknown, file: string): RoleKind {
     ...(fields.has("experienceHeading") ? { experienceHeading: text("experienceHeading") } : {}),
     ...(fields.has("additionalExperienceHeading") ? { additionalExperienceHeading: text("additionalExperienceHeading") } : {}),
     ...(labels !== undefined ? { contactLinkLabels: labels } : {}),
-    omitSections: sections("omitSections"),
-    sectionOrder: sections("sectionOrder"),
+    omitSections,
+    sectionOrder,
     maxCvPages: count("maxCvPages"),
     targetCvWords: count("targetCvWords"),
     targetLetterWords: count("targetLetterWords"),
