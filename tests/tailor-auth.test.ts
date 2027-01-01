@@ -145,7 +145,9 @@ describe("tailor-auth", () => {
   it("ensureSecureStartup exits non-zero in a production subprocess without TAILOR_API_KEY", () => {
     const result = spawnEnsureSecureStartup({ NODE_ENV: "production" });
     const output = `${result.stderr}\n${result.stdout}`;
-    assert.notEqual(result.status, 0, output);
+    assert.equal(result.error, undefined, output);
+    assert.equal(result.signal, null, output);
+    assert.equal(result.status, 1, output);
     assert.match(output, /TAILOR_API_KEY/);
     assert.doesNotMatch(output, /secret-key|Bearer/i);
   });

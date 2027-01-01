@@ -40,10 +40,10 @@ Old Bearer tokens fail only after the web process has the new env (recycle). The
    - Smoke (`npm run smoke`) reads `TAILOR_API_KEY` from the process environment. Its dotenv load is repo-root **`.env` only** — it does **not** load `.env.local` (Next.js `npm run dev` does). Put the rotated key in `.env` by editing that file (do not `cp .env.local .env` over an existing `.env`). If the new value already lives in `.env.local`, copy only the `TAILOR_API_KEY` line into `.env`.
    - Railway deployment Details can show unmasked custom variables — treat dashboard access as secret access.
 3. Recycle / redeploy the web service so the process picks up the new value.
-4. Confirm: old Bearer → `POST /api/tailor-cv` **401**. New Bearer → smoke 200 (`npm run smoke -- <prod-url>`).
+4. Verify the old and new keys separately. With the old Bearer, `POST /api/tailor-cv` must return **401**. A **429** does not confirm revocation: stop clients still using the old key, wait for `Retry-After`, and retry. With the new Bearer, smoke should return **200** (`npm run smoke -- <prod-url>`).
 5. If the leak was in git or logs, assume the old value is burned; rotate again if it was committed.
 
-**When to rotate:** rotate on suspected exposure, such as a secret appearing in a screenshot, ticket or command line. Under shipped `RATE_LIMIT_MAX=5` / `RATE_LIMIT_SECRET_MAX=2`, one busy caller can exhaust the secret bucket. Even with a higher shared cap, several legitimate callers can exhaust it together. Check expected traffic and BFF concurrency before treating 429s as evidence of exposure.
+**When to rotate:** rotate on suspected exposure, such as a secret appearing in a screenshot, ticket or command line. Under shipped `RATE_LIMIT_MAX=5` / `RATE_LIMIT_SECRET_MAX=2`, one busy caller can exhaust the secret bucket. Even with a higher shared cap, several legitimate callers can exhaust it together. Check expected traffic and BFF concurrency before treating 429s as evidence of exposure. If legitimate traffic does not explain repeated shared-bucket denials, rotate the key before raising the cap.
 
 ## Rate-limit defaults (owner)
 
