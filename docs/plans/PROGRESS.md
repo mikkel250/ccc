@@ -54,6 +54,41 @@ Notes for the merge and for U4, from the U2 worker's first report (some change w
 - Fact ids are 0-based (`e0.s0.b0`); project scope is `project:e0.s0`. Guide files are not citable unless also listed under `docs` in the manifest.
 - Before wiring U4: run `loadPack` on the real pack and read the avoid list and the generated banned rules. After the fixes every quoted phrase in an avoid section is banned, single words included, so expect to tune the pack's wording, not the code.
 
+## Astra shift (owner, 2027-01-01)
+
+The owner is running this goal on Astra for a while to save Claude quota, then switching back. This section overrides "Fable runs the session" in `AGENTS.md` for a session started on Astra; everything else in `AGENTS.md` still applies (hard stops, privacy, never write on `main`, tests first).
+
+**Who reviews what during the shift**
+
+- Code written by Claude-family models (everything up to the commits named under "In progress") is reviewed by Astra, as before. Those reviews count.
+- Anything the Astra session or its subagents write gets its independent review from Opus (`pi-claude-cli/claude-opus-5-6:xhigh`, fresh context) when the owner switches back. Astra does not count as the reviewer of its own work.
+- So: list every Astra-authored commit range in the table at the end of this section. Astra-authored work may be merged into `feature/cv-pipeline` with its Opus review pending. It does not merge to `main` until that review is done and its findings are handled.
+- For a PR to `main` with Astra-authored commits, `review-pr` takes `--author-family openai`.
+
+**Models and quota**
+
+- Subagents use the OpenAI-family models from the session prompt's `adaptive_models` table. Launch no Claude subagents during the shift.
+- Use the Codex accounts as configured. Do not switch accounts to get around a limit; if the configured one runs out, record the state here and stop.
+- Product eval runs on `cli/claude/...` draw on the Claude quota: at most three single-JD runs during the shift. After the live check of `cli/pi/openai-codex/...` passes, use that for further runs.
+
+**Work, in order** (the numbered resume list under "In progress" has the paths and commit ranges)
+
+1. Rerun lint, tests and build at the three worker heads: `ce44c2a` (U1), `9a1637b` (U2), `e3bff84` (PR #97, plus `npm run security` and the self-test). Nobody but the workers has run them there.
+2. PR #97: recheck the fix diff `e5a6f2c..e3bff84`. If it is clean: privacy check, push, answer the three CodeRabbit threads, merge when CI is green on the final head (all of it is Claude-authored, so the Astra review is the required one). If it needs fixes, make them, list them below and leave the merge for the Opus review. After a merge, continue with side-lane steps 3 to 5.
+3. U2: check the real pack for characters outside the checker's closed set, then review plus adversarial pass of `ac0cd41..9a1637b`.
+4. U1: recheck plus adversarial pass of `d18e2ea..ce44c2a`, then the live check against the real `claude` and `pi` binaries.
+5. Triage the U1 and U2 findings against the code and fix the valid P0 to P2. Both units have been blocked three times, so apply the stop rule strictly: one fix round each, no further review rounds by Astra (Opus reviews the fixes). For U1, if the gaps are again in failure classification or Pi's success rule, ship `cli/claude` alone and drop Pi and Cursor from the unit. For U2, a limit that the model verify step covers can be documented instead of patched; record which.
+6. Merge U1 and U2 into `feature/cv-pipeline`, move the two wiring commits over from `wip/wiring`, adapt `live.ts` to the redesigned checker, and rerun the trial.
+7. Quality round 1 from the eight weaknesses under "First end-to-end run". Prompts stay portable across providers; do not tune them to one model.
+
+Do not start the blind comparison during the shift: its judge must be a different family from the writer models under test, and it needs the cross-family setup decided with the Claude session back.
+
+**Astra-authored work awaiting Opus review**
+
+| Branch | Commit range | What | Merged into `feature/cv-pipeline`? |
+|---|---|---|---|
+| (none yet) | | | |
+
 ## First end-to-end run (2026-12-31)
 
 The pipeline ran from JD to rendered pages for the first time, on one invented JD (the support one), with every step on `cli/claude/sonnet`.
