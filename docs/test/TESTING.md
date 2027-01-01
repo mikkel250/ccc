@@ -149,8 +149,24 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 | `tests/cv-eval-pipeline.test.ts` | `scripts/cv-eval-pipeline.ts` as a child process: output only under the real `tmp/eval/<name>/` (a link at any step of the path or at the summary is refused), no reuse of a case folder, flag and eval-set refusals, stop on SIGINT/SIGTERM/SIGHUP with a summary, nothing private on the console |
 | `tests/cv-eval-baseline.test.ts` | `scripts/cv-eval-baseline.ts` as a child process: a fixed word instead of the error's text, a case that crashes does not lose the summary, an existing case folder is refused, a link at any step of the output path is refused, stop on SIGINT |
 | `tests/cv-eval-set.test.ts` | Eval set reading and the helpers both eval scripts share (flags, case queue, unknown withheld examples, where a run writes: no link followed, every file created new) |
+| `tests/cv-eval-blind.test.ts` | `scripts/cv-eval-blind.ts` as a child process: random A/B, judge order and judge ids, document properties removed, letters only when both runs have one, strict answer checks, ids and counts only on the console. The PDF case is skipped without `soffice` |
 
 ---
+
+## Blind comparison of two eval runs
+
+Compares two runs under `tmp/eval/` (for example `baseline` and a pipeline run) without saying which is which. No model is called by the script.
+
+```bash
+npx tsx scripts/cv-eval-blind.ts prepare --left tmp/eval/baseline --right tmp/eval/<run> --out tmp/eval/<new name>   # [--set <eval-set.json>]
+npx tsx scripts/cv-eval-blind.ts score --dir tmp/eval/<new name> --answers <answers.jsonl>
+```
+
+1. `prepare` covers every case both runs have a `cv.docx` for. `owner/` holds A and B per case (PDF, or `.docx` without LibreOffice) and `FORM.md`.
+2. Give the judge model `judge/` only, with `judge/INSTRUCTIONS.md`, and save its JSON lines to one file. Each case is there twice with the order swapped. Never give either reader `key.json`.
+3. `score` prints per case which run won in each order (`split` when they disagree), totals and how often the first-shown document won, and writes `score.json`.
+
+Document properties are blanked, but a difference in layout between two generators stays visible.
 
 ## Smoke (manual live API — not in `npm test` / CI)
 
