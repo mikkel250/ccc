@@ -459,6 +459,30 @@ describe("score", () => {
     });
   });
 
+  // `result` is what the judge says in both orders, whichever side the first folder shows first.
+  for (const result of ["right", "tie"] as const) {
+    for (const start of ["left", "right"] as const) {
+      it(`counts an agreed ${result} when the first folder shows ${start} first`, (t) => {
+        const dir = workDir(t);
+        const other: Side = start === "left" ? "right" : "left";
+        const judge = [judged("one", start, other), judged("two", other, start)];
+        mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
+        writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ cases: [{ id: "harbor-clerk", judge }] }));
+        const winner = (first: Side): string => (result === "tie" ? "tie" : first === result ? "first" : "second");
+        writeFileSync(join(dir, "answers.jsonl"), judge.map((j) => answer(j.folder, winner(j.first))).join("\n"));
+        const done = blind(dir, SCORE);
+        assert.equal(done.status, 0, done.stdout + done.stderr);
+        const score: unknown = JSON.parse(readFileSync(join(dir, "tmp/eval/blind/score.json"), "utf8"));
+        assert.deepEqual(score, {
+          cases: [{ id: "harbor-clerk", order1: result, order2: result, split: false }],
+          answers: { left: 0, right: 0, tie: 0, [result]: 2 },
+          agreed: { left: 0, right: 0, tie: 0, split: 0, [result]: 1 },
+          firstShownWon: result === "tie" ? 0 : 1,
+        });
+      });
+    }
+  }
+
   const BAD: [string, string[]][] = [
     ["a folder is missing", ANSWERS.slice(1)],
     ["a folder comes twice", [...ANSWERS, ANSWERS[0]]],
