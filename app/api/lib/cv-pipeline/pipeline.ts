@@ -23,7 +23,6 @@ import {
 import { parseNamespacedProvider } from "../../../../lib/providers";
 import { assembleDocuments, printedDraft } from "./assemble";
 import type { SkillEvidence } from "./check";
-import { fillPlan } from "./fill-plan";
 import { closeLetterForms, getLetterForms, type LetterForms } from "./letter-forms";
 import { countWords, toPrintableText } from "./printable";
 import { followableQuote, getParseLimits, linesHolding, MAX_PRIORITY, parseDraft, parsePlan, parseReview, parseVerify, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
@@ -85,9 +84,8 @@ export interface PipelineConfig {
   /** A CV whose printed lines hold fewer words than this share of its role kind's target, in percent, is reported as short. 0: never. */
   minCvWordsPercent: number;
   /**
-   * Words the planned facts for experience must hold, as a share of the role
-   * kind's target CV words, in percent. The planner is told it, and a plan
-   * that holds fewer is given more facts of its roles in code. 0: neither.
+   * Words the planner is asked to plan in facts for experience, as a share of
+   * the role kind's target CV words, in percent. 0: it is given no number.
    */
   minPlanWordsPercent: number;
   /** Most rounds of cutting bullets to fit the CV's page limit. */
@@ -510,10 +508,9 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     (answer) => parsePlan(answer, planContext)
   );
   if (!planned.ok) return failure("plan", planned.reason, steps);
-  const roleKind = deps.roleKinds.find((kind) => kind.id === planned.data.roleKind);
+  const plan = planned.data;
+  const roleKind = deps.roleKinds.find((kind) => kind.id === plan.roleKind);
   if (!roleKind) return { ok: false, error: "Unknown role kind", status: 422, steps };
-  // Later steps may use planned facts only, so a plan with too little material is given more here.
-  const plan = fillPlan(planned.data, pack, roleKind, { minPercent: config.minPlanWordsPercent, maxFacts: planContext.maxFacts });
 
   // 2. Write, with the example the planner called close or, failing that, one for craft only. The
   // planner chooses only a close example: the craft example is the configured one, else the pack's

@@ -1914,34 +1914,6 @@ describe("runCvPipeline: lines that end in a single word are shortened in the on
   });
 });
 
-describe("runCvPipeline: a plan with too little material", () => {
-  const thinPlan = () => planJson({ factIds: ["e0.b0"] });
-  const run = async (config: Partial<PipelineConfig>) => {
-    const { deps, requests } = harness({ plan: [thinPlan()], write: [draftJson()], review: [reviewJson()] }, { config, roleKinds: [{ ...KIND, targetCvWords: 10 }] });
-    const plans: Plan[] = [];
-    const { check } = deps;
-    deps.check = (draft, plan, ...rest) => {
-      plans.push(plan);
-      return check(draft, plan, ...rest);
-    };
-    succeeded(await runCvPipeline(deps, INPUT));
-    return { planner: requests[0].prompt.system, writer: requests[1].prompt.user, plans };
-  };
-
-  it("is filled from the roles it prints before the writer and the check see it", async () => {
-    // e0.b0 and e0.b1 hold 10 words each; 200% of 10 is 20.
-    const { planner, writer, plans } = await run({ minPlanWordsPercent: 200 });
-    assert.match(planner, /at least 20 words/, "the planner is told the same number");
-    assert.ok(writer.includes("[e0.b1]") && !writer.includes("[e1.b0]"));
-    assert.ok(plans.length > 0 && plans.every((plan) => plan.factIds.join() === "e0.b0,e0.b1"));
-  });
-
-  it("is left as the planner made it when the share is 0", async () => {
-    const { writer } = await run({ minPlanWordsPercent: 0 });
-    assert.ok(!writer.includes("[e0.b1]"));
-  });
-});
-
 describe("runCvPipeline: a CV well short of its target length", () => {
   const THIN_ON: HarnessOptions = { config: { minCvWordsPercent: 75 } };
   // The printed CV lines of `draftJson()` hold 16 words with these bullets: headline 2, summary 6, bullets 3 + 3, skills 2.
