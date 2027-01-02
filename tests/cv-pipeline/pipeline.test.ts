@@ -1626,7 +1626,8 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
         const repaired = bulletTexts(draft).includes("E0-A REPAIRED");
         if (repaired && lost === "the repaired documents cannot be built") throw new Error("Could not build .docx");
         const built = await build(draft, plan, roleKind);
-        if (repaired) repairedDocx = built.cvDocx;
+        // Bytes of its own, so a repaired file returned with the original draft would show.
+        if (repaired) built.cvDocx = repairedDocx = Buffer.from("repaired:3");
         return built;
       };
       deps.layout = async (docx) => (docx === repairedDocx ? { ok: false, error: "PDF rendering failed" } : layout(docx));

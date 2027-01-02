@@ -25,8 +25,9 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 - **Blind set:** `tmp/eval/blind1/` and `r4-sonnet` are stale. New run `r5-sonnet` in the repair worktree at `a2f5189`; then prepare, judge with Astra (one fresh context per folder), and the owner's form.
 - **Seven-job run `r5-sonnet`** (`a2f5189`): 7 of 7 `ready`, every page limit held, 194 to 282 s and $0.67 to $1.01 API-equivalent each (subscription, $0 spent).
 - **Blind comparison judged** (`tmp/eval/blind2/`, Astra at high, one fresh context with no tools per folder): the new pipeline won 6 of 7 in both orders, v1 won none, the restaurant job split. The owner's read (`tmp/eval/blind2/owner/FORM.md`) is still to come and is the final call.
-- **PR #109** full review: 1 P1 and 9 P2 or P3, nearly all accepted; being fixed on `unit/u5-pr109` (brief `tmp/review/u5/brief-pr109.md`). Then merge that into `feature/cv-quality-2`, one Astra recheck of the fix diff, merge the PR.
-- **Then** the `TAILOR_PIPELINE=v2` wiring. Dependabot PRs #104 to #108 wait until after that.
+- **PR #109** (quality round 2): full review done, every finding fixed, Astra's recheck closed all but one small gap, fixed with a test. Merge when CI is green on the final head.
+- **Pause after #109** (owner's other project has the quota). Resume with the wiring.
+- **Then** the `TAILOR_PIPELINE=v2` wiring, the restaurant CV (the judge found little evidence of management results in it), and the writer matrix if quota allows. Dependabot PRs #104 to #108 wait until after that.
 
 **Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
 
@@ -276,6 +277,7 @@ Collected here as they come up; none of them blocks the build.
 | `unit/u5-repair` `54f4ef3..360e8e7` | Astra, review with adversarial pass | 1 P0, 4 P1, 3 P2 | all eight fixed at `2f95295`; recheck pending on the Codex reset |
 | `unit/u5-repair` recheck, then `2f95295..dc3d825` | Astra | recheck 2 P1, 1 P2; second pass 1 P1, 2 P2, 1 P3 | all fixed by `a2f5189`; the last fixes are covered by the PR review |
 | `unit/u5-blind`, and its recheck | Astra | 1 P0, 4 P1, 4 P2; recheck 1 P1, 3 P2 | all fixed by `1bd9b6b`; the last fixes are covered by the PR review |
+| PR #109 | `review-pr --full` (Opus lead, Astra adversarial, CodeRabbit CLI), then an Astra recheck of the fix diff | 2 reviewers found the same P1; 8 P2 and 4 P3 besides; CodeRabbit's 3 were questions, answered by the code; recheck 1 P2, 1 P3 | all fixed; the recheck's P2 is a one-line change with its own test, not reviewed again |
 
 ## API spend
 

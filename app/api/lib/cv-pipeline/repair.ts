@@ -239,14 +239,14 @@ function checksWorse(before: Map<string, Map<string, number>>, after: Map<string
 /**
  * The words of `text` with the signs that change what it says: ~ + % # < >, a
  * currency sign and a decimal point (`30` and `30+`, `C` and `C++`, `12` and
- * `1.2` differ). Spacing, letter case, the comma in `12,000` and every other
- * mark are left out. `wordChars` leaves the signs out too, which is right for
+ * `1.2` differ). Spacing, letter case, the comma in `12,000`, the dot of an
+ * abbreviation (`No.5`) and every other mark are left out. `wordChars` leaves the signs out too, which is right for
  * following a reviewer's quote but not for telling two claims apart.
  */
 function claimChars(text: string): string {
   return normaliseText(text)
     .toLowerCase()
-    .replace(/\.(?!\p{N})|[^\p{L}\p{N}\p{Sc}.+~%#<>]+/gu, "");
+    .replace(/(?<=\p{L})\.|\.(?!\p{N})|[^\p{L}\p{N}\p{Sc}.+~%#<>]+/gu, "");
 }
 
 /**

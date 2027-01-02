@@ -366,6 +366,10 @@ describe("applyReplacements", () => {
   });
 
   it("refuses a replacement that only moves a space or a mark beside a sign or a number", () => {
+    for (const after of ["Led work at depot No. 5", "Led work at depot No 5"]) {
+      assert.deepEqual(replacedWith("Led work at depot No.5", after), [], after);
+      assert.deepEqual(replacedWith(after, "Led work at depot No.5"), [], `${after}, the other way`);
+    }
     for (const [before, after] of [
       ["Closed 12,000 tickets", "Closed 12000 tickets"],
       ["Cut load time by ~40%", "Cut load time by ~ 40 %."],
