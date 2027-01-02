@@ -23,7 +23,10 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 - **Quality round 2 is merged into `feature/cv-quality-2`** (repair step, page-sized word targets, blind comparison script). One PR to `main`, with `review-pr --full`.
 - **Thin CVs were mostly a wrong target.** A full page in this layout prints about 320 words; the old targets (600 on one page, up to 950 on two) did not fit. Targets are now 230 and 700 to 750, and count only the draft's own lines. The planner is told the target. A `condensed` role may shrink to its title line to fit the page. The first diagnosis (planner picks too few facts) was wrong, and the code that added facts to a plan was removed before merging.
 - **Blind set:** `tmp/eval/blind1/` and `r4-sonnet` are stale. New run `r5-sonnet` in the repair worktree at `a2f5189`; then prepare, judge with Astra (one fresh context per folder), and the owner's form.
-- **Then** the `TAILOR_PIPELINE=v2` wiring if v2 wins. Dependabot PRs #104 to #108 wait until after that.
+- **Seven-job run `r5-sonnet`** (`a2f5189`): 7 of 7 `ready`, every page limit held, 194 to 282 s and $0.67 to $1.01 API-equivalent each (subscription, $0 spent).
+- **Blind comparison judged** (`tmp/eval/blind2/`, Astra at high, one fresh context with no tools per folder): the new pipeline won 6 of 7 in both orders, v1 won none, the restaurant job split. The owner's read (`tmp/eval/blind2/owner/FORM.md`) is still to come and is the final call.
+- **PR #109** full review: 1 P1 and 9 P2 or P3, nearly all accepted; being fixed on `unit/u5-pr109` (brief `tmp/review/u5/brief-pr109.md`). Then merge that into `feature/cv-quality-2`, one Astra recheck of the fix diff, merge the PR.
+- **Then** the `TAILOR_PIPELINE=v2` wiring. Dependabot PRs #104 to #108 wait until after that.
 
 **Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
 
