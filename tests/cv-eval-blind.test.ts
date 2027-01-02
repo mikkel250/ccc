@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -265,6 +265,24 @@ describe("prepare", () => {
     mkdirSync(join(dir, "tmp/eval/blind"));
     assert.ok(refused(dir, PREPARE).includes("--out"));
     assert.deepEqual(readdirSync(join(dir, "tmp/eval/blind")), []);
+  });
+
+  it("takes only the repository's tmp/eval, whatever folder it is started in", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    const from = (args: string[]) => runEvalScript({ script: SCRIPT, args, cwd: dir, from: "scripts", env: { PATH: process.env.PATH ?? "", HOME: dir, ...NO_RENDERER } });
+    // The runs are really there below the starting folder, and git would see what is written beside them.
+    blind(dir, ["unknown"]);
+    for (const run of ["alpha", "beta"]) cpSync(join(dir, "tmp/eval", run), join(dir, "scripts/tmp/eval", run), { recursive: true });
+    const refused = from([...PREPARE.slice(0, -1), "../set.json"]);
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stderr, /must be inside tmp\/eval/);
+    assert.ok(!existsSync(join(dir, "scripts/tmp/eval/blind")));
+    // A posting's path is read from the starting folder, as every input path is.
+    writeFileSync(join(dir, "set.json"), JSON.stringify([{ id: "harbor-clerk", jd: join(dir, "harbor-clerk.txt") }]));
+    const done = from(PREPARE.map((arg) => (arg.startsWith("tmp/") || arg === "set.json" ? `../${arg}` : arg)));
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.ok(existsSync(join(dir, "tmp/eval/blind/key.json")));
   });
 
   it("refuses links on the way in or out and writes nothing through them", async (t) => {

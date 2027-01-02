@@ -34,6 +34,7 @@ import {
   argValue,
   caseConsoleLine,
   disableTracing,
+  EVAL_ROOT,
   evalFailureLine,
   EvalSetupError,
   isSafePathComponent,
@@ -63,7 +64,7 @@ async function main(): Promise<void> {
   }
   const packDir = resolve(getCvPackDir());
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
-  const outDir = resolve("tmp/eval", name);
+  const outDir = join(EVAL_ROOT, name);
   const only = new Set((argValue("--only") ?? "").split(",").filter(Boolean));
   const parallel = positiveIntegerArg("--parallel", 1);
 

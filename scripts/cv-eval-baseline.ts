@@ -26,6 +26,7 @@ import { config as loadDotenv } from "dotenv";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  EVAL_ROOT,
   isInsideEvalRoot,
   abortOnStopSignals,
   argValue,
@@ -69,7 +70,7 @@ async function main(): Promise<void> {
 
   const packDir = resolve(getCvPackDir());
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
-  const outDir = resolve(argValue("--out") ?? "tmp/eval/baseline");
+  const outDir = resolve(argValue("--out") ?? join(EVAL_ROOT, "baseline"));
   const only = argValue("--only");
   if (!isInsideEvalRoot(outDir)) throw new EvalSetupError("the output folder must be inside tmp/eval, which git ignores; use a new --out");
 

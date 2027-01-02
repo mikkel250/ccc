@@ -131,6 +131,20 @@ it("writes nowhere but below tmp/eval, which git ignores", (t) => {
   assert.deepEqual(["docs", "tmp"].filter((name) => existsSync(join(dir, name))), []);
 });
 
+it("anchors tmp/eval to the repository, not to the folder it is started in", (t) => {
+  const dir = workDir(t);
+  writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "sample", jd: "PRIVATE-jd.txt" }]));
+  const fromScripts = (...args: string[]) =>
+    runEvalScript({ script: SCRIPT, args: ["--set", "../private-set.json", ...args], cwd: dir, from: "scripts", env: baselineEnv(dir) });
+  const refused = fromScripts("--out", "tmp/eval/trial");
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /must be inside tmp\/eval/);
+  assert.ok(!existsSync(join(dir, "scripts/tmp")));
+  fromScripts();
+  assert.ok(existsSync(join(dir, "tmp/eval/baseline/summary.json")), "the default folder is the repository's");
+  assert.ok(!existsSync(join(dir, "scripts/tmp")));
+});
+
 it("refuses a flag with no value, and starts no case", (t) => {
   const dir = workDir(t);
   writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "sample", jd: "PRIVATE-jd.txt" }]));

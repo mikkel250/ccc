@@ -39,6 +39,14 @@ it("refuses a run name that is not one safe path component, and writes nothing",
   }
 });
 
+it("writes below the repository's tmp/eval when started in a folder below it", (t) => {
+  const dir = workDir(t);
+  writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "sample", jd: "private-jd.txt" }]));
+  runEvalScript({ script: SCRIPT, args: ["--name", "trial", "--set", "../private-set.json"], cwd: dir, from: "scripts", env: packEnv(dir) });
+  assert.ok(existsSync(join(dir, "tmp/eval/trial/summary.json")));
+  assert.ok(!existsSync(join(dir, "scripts/tmp")));
+});
+
 it("refuses a case id that would leave the run's folder, and writes nothing", (t) => {
   const dir = workDir(t);
   writeFileSync(join(dir, "private-set.json"), JSON.stringify([{ id: "../../../PRIVATE-OUT", jd: "private-jd.txt" }]));
