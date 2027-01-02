@@ -22,7 +22,6 @@ import type {
   Issue,
   Pack,
   PipelineStepName,
-  Plan,
   RoleKind,
 } from "../../app/api/lib/cv-pipeline/types";
 
@@ -890,9 +889,22 @@ describe("runCvPipeline: layout", () => {
     assert.deepEqual(layouts.filter((entry) => entry.startsWith("cv")), ["cv:10", "cv:6"]);
   });
 
-  it("never removes a role's only bullet; a CV that cannot be cut further needs review", async () => {
+  it("cuts a condensed role's only bullet before a stronger one elsewhere, leaving its title line, but not one that must stay", async () => {
+    // 5 bullets at 4 a page: one has to go.
+    const e0: Bullet[] = [["A5", 5], ["B4", 4], ["C3", 3], ["D3", 3]];
+    const run = async (priority: number): Promise<unknown> => {
+      const { deps } = harness({ plan: [planJson()], write: [draftJson({ e0, e1: [["E", priority]] })], review: [reviewJson()] }, { roleKinds: [{ ...KIND, maxCvPages: 1 }] });
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "ready");
+      return result.curatedJson;
+    };
+    assert.deepEqual(await run(2), { bullets: ["A5", "B4", "C3", "D3"] });
+    assert.deepEqual(await run(5), { bullets: ["A5", "B4", "C3", "E"] });
+  });
+
+  it("never removes a full role's only bullet; a CV that cannot be cut further needs review", async () => {
     const { deps } = harness(
-      { plan: [planJson({ roleKind: "field-hourly" })], write: [draftJson({ e0: [["ONLY-0", 1]], e1: [["ONLY-1", 1]] })], review: [reviewJson()] },
+      { plan: [planJson({ roleKind: "field-hourly", roles: [{ roleId: "e0", treatment: "full" }, { roleId: "e1", treatment: "full" }] })], write: [draftJson({ e0: [["ONLY-0", 1]], e1: [["ONLY-1", 1]] })], review: [reviewJson()] },
       { bulletsPerPage: 1 }
     );
     const result = succeeded(await runCvPipeline(deps, INPUT));
@@ -1035,12 +1047,12 @@ describe("runCvPipeline: layout", () => {
   it("keeps the longer letter when the shorter one takes the combined draft over the line limit", async (t) => {
     const long = ["one two three four five six seven eight"];
     const bullets = (count: number): [string, number][] => Array.from({ length: count }, (_, i) => [`BULLET-${i}`, 5]);
-    const written = draftJson({ letter: long, e0: bullets(12) });
+    const written = draftJson({ letter: long, e0: bullets(12), e1: [["E1-A", 5]] });
     const limits = getParseLimits();
     const wants = { wantLetter: true, wantReply: false };
     const maxDraftLines = [...Array(100).keys()].find((n) => parseDraft(written, wants, { ...limits, maxDraftLines: n }).ok);
     assert.ok(maxDraftLines);
-    const shorter = draftJson({ letter: ["one two", "three"], e0: bullets(11) });
+    const shorter = draftJson({ letter: ["one two", "three"], e0: bullets(11), e1: [["E1-A", 5]] });
     assert.ok(parseDraft(shorter, wants, { ...limits, maxDraftLines }).ok, "the answer is within the limit on its own");
     process.env.CV_PIPELINE_MAX_DRAFT_LINES = String(maxDraftLines);
     t.after(() => delete process.env.CV_PIPELINE_MAX_DRAFT_LINES);

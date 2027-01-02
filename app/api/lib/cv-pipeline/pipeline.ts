@@ -357,14 +357,16 @@ interface Candidate {
 
 /**
  * Bullets that may go: never the last one of a project, a side project, or a
- * role with no projects, and never one with the top priority, which the writer
+ * role with no projects that the plan gives `full` treatment (a `condensed`
+ * role can shrink to its title line), and never one with the top priority, which the writer
  * is told means "must stay" (a CV that is still too long is then reported as
  * over its page limit). `printed` is the draft as it prints, so a bullet
  * that is not printed is never a candidate, and "furthest down the page" is
  * judged where the bullet prints: the role kind's section order, then the
  * order inside the section.
  */
-function cutCandidates(printed: Draft, roleKind: RoleKind): Candidate[] {
+function cutCandidates(printed: Draft, plan: Plan, roleKind: RoleKind): Candidate[] {
+  const condensed = new Set(plan.roles.filter((role) => role.treatment === "condensed").map((role) => role.roleId));
   const out: Candidate[] = [];
   let order = 0;
   const add = (list: DraftLine[] | undefined, mayEmpty: boolean): void => {
@@ -378,7 +380,7 @@ function cutCandidates(printed: Draft, roleKind: RoleKind): Candidate[] {
   const sections: Partial<Record<CvSectionId, () => void>> = {
     experience: () => {
       for (const role of printed.cv.roles) {
-        add(role.bullets, (role.projects ?? []).length > 0);
+        add(role.bullets, (role.projects ?? []).length > 0 || condensed.has(role.roleId));
         for (const project of role.projects ?? []) add(project.bullets, false);
       }
     },
@@ -415,6 +417,7 @@ interface Fitting {
   printed: (candidate: Draft) => Draft;
   /** Every line of a draft under the label the check gives it. */
   lines: (candidate: Draft) => DraftLineView[];
+  plan: Plan;
   roleKind: RoleKind;
 }
 
@@ -431,7 +434,7 @@ function dropWeakest(draft: Draft, count: number, fitting: Fitting): Draft | und
   let dropped = 0;
   const kept = new Set<DraftLine>();
   while (dropped < count) {
-    const candidate = cutCandidates(fitting.printed(next), fitting.roleKind).find((entry) => !kept.has(entry.list[entry.index]));
+    const candidate = cutCandidates(fitting.printed(next), fitting.plan, fitting.roleKind).find((entry) => !kept.has(entry.list[entry.index]));
     if (!candidate) break;
     const [removed] = candidate.list.splice(candidate.index, 1);
     const after = tally();
@@ -656,7 +659,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       if (cancelled()) return failure("trim", "aborted", steps);
       const { pages, lastPageLines } = cvLayout.inspection;
       const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / config.trimLinesPerBullet));
-      const shorter = dropWeakest(draft, count, { check, printed, lines: (candidate) => listDraftLines(candidate, pack), roleKind });
+      const shorter = dropWeakest(draft, count, { check, printed, lines: (candidate) => listDraftLines(candidate, pack), plan, roleKind });
       if (!shorter) break;
       draft = shorter;
       built = await deps.build(draft, plan, roleKind);
