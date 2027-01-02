@@ -48,6 +48,11 @@ export interface CheckConfig {
     status: StatusClass[];
     /** Words that deny what follows them. They only keep a line from being shortened (`mayShorten`). */
     negations: string[];
+    /**
+     * Words of an absolute or a status that the verifier is told about and no other list here covers.
+     * Like `negations`, they only keep a line from being shortened: no check refuses a line for one.
+     */
+    keptWords: string[];
   };
   absolutes: AbsoluteRule[];
   /** Characters a printed string may use besides tab, printable ASCII and Latin letters. */
@@ -230,6 +235,7 @@ export async function loadCheckConfig(dir: string = getCheckConfigDir()): Promis
         };
       }),
       negations: asTexts(q.negations, "qualifiers.json negations"),
+      keptWords: asTexts(q.keptWords, "qualifiers.json keptWords"),
     },
     absolutes: asList(absolutes, "absolutes.json", (value, where) => {
       const o = asObject(value, where);

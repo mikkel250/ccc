@@ -804,8 +804,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
         cancelled,
       },
       { draft, built, cvLayout, ...(letterLayout ? { letterLayout } : {}) },
-      verdicts,
-      check(draft)
+      verdicts
     );
     if (!repaired.ok) return failure(repaired.step, "aborted", steps);
     ({ draft, built, cvLayout, letterLayout } = repaired.rendering);

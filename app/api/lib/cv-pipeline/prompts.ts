@@ -14,7 +14,7 @@
  * routes can cache it; the part that changes per job goes in `user`.
  */
 import { getEnvBoundedInt, getEnvNumber } from "../../../../lib/env";
-import { projectWhere, roleWhere, sideProjectWhere, type SkillEvidence } from "./check";
+import { ANYWHERE_SCOPE, projectScopes, projectWhere, roleScopes, roleWhere, sideProjectScopes, sideProjectWhere, type SkillEvidence } from "./check";
 import { countWords } from "./printable";
 import type { Draft, DraftLine, Fact, Issue, Pack, PackExample, Plan, ReviewProblem, RoleKind } from "./types";
 
@@ -498,12 +498,10 @@ interface WalkedLine extends DraftLineView {
   scopes?: string[];
 }
 
-const ANYWHERE_SCOPE = "global";
-
 /**
  * The one walk over a draft's lines, in print order, that gives each its
- * label. `scopes` are the fact scopes the code check lets a line cite (the
- * same lists as `checkDraft`); a line without them may cite any planned fact.
+ * label. `scopes` are the fact scopes the code check lets a line cite; a line
+ * without them may cite any planned fact.
  */
 function walkDraft(draft: Draft, pack: Pack): WalkedLine[] {
   const out: WalkedLine[] = [];
@@ -515,22 +513,22 @@ function walkDraft(draft: Draft, pack: Pack): WalkedLine[] {
   draft.cv.roles.forEach((role, position) => {
     const where = roleWhere(pack, role.roleId, position);
     const source = pack.roles.find((candidate) => candidate.id === role.roleId);
-    const scopes = source && [`role:${source.id}`, ANYWHERE_SCOPE];
+    const scopes = source && roleScopes(source.id);
     add(`${where}.blurb`, role.blurb, scopes);
     (role.bullets ?? []).forEach((bullet, i) => add(`${where}.b${i}`, bullet, scopes));
     (role.projects ?? []).forEach((project, position) => {
       const at = projectWhere(pack, role.roleId, project.subroleId, where, position);
       const known = source?.subroles.some((subrole) => subrole.id === project.subroleId);
-      const projectScopes = scopes && known ? [...scopes, `project:${project.subroleId}`] : undefined;
-      add(`${at}.heading`, project.heading, projectScopes);
-      add(`${at}.tech`, project.tech, projectScopes);
-      project.bullets.forEach((bullet, i) => add(`${at}.b${i}`, bullet, projectScopes));
+      const ownScopes = source && known ? projectScopes(source.id, project.subroleId) : undefined;
+      add(`${at}.heading`, project.heading, ownScopes);
+      add(`${at}.tech`, project.tech, ownScopes);
+      project.bullets.forEach((bullet, i) => add(`${at}.b${i}`, bullet, ownScopes));
     });
   });
   draft.cv.sideProjects.forEach((project, position) => {
     const where = sideProjectWhere(pack, project.projectId, position);
     const known = pack.sideProjects.some((candidate) => candidate.id === project.projectId);
-    const scopes = known ? [`side:${project.projectId}`, ANYWHERE_SCOPE] : undefined;
+    const scopes = known ? sideProjectScopes(project.projectId) : undefined;
     project.bullets.forEach((bullet, i) => add(`${where}.b${i}`, bullet, scopes));
   });
   draft.cv.skills.forEach((group, i) => out.push({ where: `cv.skills.${i}`, text: `${group.category}: ${group.items.join(", ")}`, factIds: [] }));

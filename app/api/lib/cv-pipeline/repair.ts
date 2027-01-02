@@ -18,6 +18,7 @@ import { getEnvBoundedInt } from "../../../../lib/env";
 import type { SkillEvidence } from "./check";
 import { parseRepair, parseVerify, type ParseResult } from "./parse";
 import type { BuiltDocuments, LayoutResult } from "./pipeline";
+import { foldWhiteSpace } from "./printable";
 import {
   buildRepairPrompt,
   buildVerifyPrompt,
@@ -131,7 +132,7 @@ export interface LineFault {
 
 /** Text as it is compared with a printed paragraph: compatibility forms folded, each run of white space one space. */
 function printedForm(text: string): string {
-  return text.normalize("NFKC").split(/\s+/).filter((word) => word !== "").join(" ");
+  return foldWhiteSpace(text.normalize("NFKC"));
 }
 
 /**
@@ -353,7 +354,7 @@ function notCompleted(message: string): Issue {
  * Repairs, once, the lines of `first` that are at fault, and in the same call
  * asks for sound lines that print ending in a single word to be shortened.
  * `verdicts` holds the verify step's verdicts on `first` and is given those
- * of the second verify. `checkIssues` are the code check's issues on `first`.
+ * of the second verify.
  *
  * A fault is a code check error or a failed verdict, and nothing else. The
  * reviewer's problems are not sent: whether one has been answered is a
@@ -375,7 +376,7 @@ function notCompleted(message: string): Issue {
  * verify fails it, the original goes back, which has its verdict from the
  * first verify under the same label, text and citations.
  */
-export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts, checkIssues: Issue[]): Promise<RepairOutcome> {
+export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts): Promise<RepairOutcome> {
   const unchanged = (notes: string[] = [], issues: Issue[] = []): RepairOutcome => ({ ok: true, rendering: first, notes, issues });
   if (ctx.settings.maxLines === 0) return unchanged();
 
@@ -385,9 +386,9 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
   };
   const replaceable = (draft: Draft): ReplaceableLine[] => listReplaceableLines(ctx.printed(draft), ctx.pack);
 
-  const faults: LineFault[] = [...checkIssues, ...verdictIssues(verdicts, claimLines(first.draft))]
-    .filter((issue) => issue.severity === "error")
-    .map((issue) => ({ where: issue.where, report: `[${issue.code}] ${issue.message}` }));
+  const errorsIn = (draft: Draft): Issue[] => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error");
+
+  const faults: LineFault[] = errorsIn(first.draft).map((issue) => ({ where: issue.where, report: `[${issue.code}] ${issue.message}` }));
   const firstLines = replaceable(first.draft);
   const orphans = new Map([
     ...(first.cvLayout.ok ? orphanLines(firstLines, "cv.", first.cvLayout.inspection.orphans) : []),
@@ -478,7 +479,6 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     kept = again;
   }
 
-  const errorsIn = (draft: Draft): Issue[] => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error");
   const errorsLeft = errorsIn(kept.draft);
   if (errorsLeft.length > errorsIn(first.draft).length) return unchanged(["The repair was not kept: it left more lines at fault than before."]);
 

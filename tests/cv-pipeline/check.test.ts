@@ -1168,6 +1168,15 @@ describe("mayShorten", () => {
     "a period, with or without a number": ["Ran the weekly rota", "Reviewed each route twice a year", "Wrote one report per quarter", "Checked stock every day"],
     "a hedge, with or without a number": ["Moved nearly the whole fleet", "Saved an estimated month of work", "Handled up to a full depot", "Kept the queue under control"],
     "a status": ["Built a proof of concept for route planning", "Ran the pilot of the new rota", "Shipped the tool to staging"],
+    "an absolute or status the verifier names and no other rule reads": [
+      "Served as the only engineer supporting the migration team",
+      "Wrote the first handover guide for the depot",
+      "Mapped the planned move to the new billing tool",
+      "Led the move to the new billing tool, in progress",
+      "Led the in-progress move to the new billing tool",
+      "Answered for it all",
+      "Shipped it with zero fuss",
+    ],
     "a negation": ["Did not miss a delivery", "Ran releases without a handover", "Took no shortcuts", "Made sure drivers didn\u2019t wait", "Used neither vendor"],
     "an absolute": ["Never missed a handoff and never lost a parcel", "Moved every customer", "Kept a flawless record", "Trained all the drivers"],
   };
