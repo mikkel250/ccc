@@ -15,6 +15,7 @@
  */
 import { getEnvBoundedInt, getEnvNumber } from "../../../../lib/env";
 import { projectWhere, roleWhere, sideProjectWhere, type SkillEvidence } from "./check";
+import { countWords } from "./printable";
 import type { Draft, DraftLine, Fact, Issue, Pack, PackExample, Plan, ReviewProblem, RoleKind } from "./types";
 
 export interface StepPrompt {
@@ -77,9 +78,10 @@ function factLine(fact: Fact): string {
 /**
  * The candidate's facts as text, grouped by where they may be used. With
  * `only`, facts outside the set are left out, and so is any group that ends
- * up empty.
+ * up empty. With `sizes`, the heading of each role, project and side project
+ * says how many facts and words stand directly under it.
  */
-export function renderFacts(pack: Pack, only?: ReadonlySet<string>): string {
+export function renderFacts(pack: Pack, only?: ReadonlySet<string>, sizes = false): string {
   const byScope = new Map<string, Fact[]>();
   for (const fact of Object.values(pack.facts)) {
     if (only && !only.has(fact.id)) continue;
@@ -89,11 +91,16 @@ export function renderFacts(pack: Pack, only?: ReadonlySet<string>): string {
   }
 
   const out: string[] = [];
+  const size = (facts: Fact[]): string => {
+    if (!sizes) return "";
+    const words = facts.reduce((sum, fact) => sum + countWords(fact.text), 0);
+    return ` | ${facts.length} fact${facts.length === 1 ? "" : "s"}, ${words} words`;
+  };
   const emit = (heading: string, scope: string): void => {
     const facts = byScope.get(scope);
     if (!facts) return;
     byScope.delete(scope);
-    out.push(heading, ...facts.map(factLine), "");
+    out.push(`${heading}${size(facts)}`, ...facts.map(factLine), "");
   };
 
   for (const role of pack.roles) {
@@ -101,7 +108,7 @@ export function renderFacts(pack: Pack, only?: ReadonlySet<string>): string {
     if (!byScope.has(`role:${role.id}`) && projects.length === 0) continue;
     const heading = `## Role ${role.id} | ${role.title} | ${role.years}`;
     if (byScope.has(`role:${role.id}`)) emit(heading, `role:${role.id}`);
-    else out.push(heading, "");
+    else out.push(`${heading}${size([])}`, "");
     for (const sub of projects) {
       emit(`### Project ${sub.id} in role ${role.id} | subroleId: ${sub.id} | ${sub.heading}${sub.note ? ` (note: ${sub.note})` : ""}`, `project:${sub.id}`);
     }
@@ -151,6 +158,8 @@ export interface PlanPromptInput {
   research?: string;
   pack: Pack;
   roleKinds: RoleKind[];
+  /** Words the planned facts for experience should hold, in percent of a role kind's target CV words. 0: no number is given. */
+  minPlanWordsPercent: number;
   /** Set when the caller fixed the role kind. */
   forcedRoleKind?: string;
   /** Examples the writer may be given. Withheld examples are already removed. */
@@ -173,9 +182,9 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
     "2. `needs`: the three or four things this employer most needs from the person they hire. Real needs, read from the whole posting, not a list of its keywords. For each need, `factIds` holds the candidate's best evidence, strongest first, at most five. A need with no honest evidence gets an empty list and goes in `gaps`.",
     "3. `leadWith`: one or two sentences on what the top third of page one must establish for this reader.",
     "4. `headline`: the title line under the candidate's name. Use the posting's job title when the candidate's own titles and facts make it an honest description of their work, otherwise the closest title the candidate has held. No company name, no tool the candidate lacks.",
-    "5. `roles`: one entry for every role in the fact list, in source order within each experience section. `treatment` is `full` (description line plus bullets and any named projects), `condensed` (one to three bullets total, including any nested project bullets), `line` (title and years only) or `omit`. For a role with named projects, `subroleIds` lists the projects to show, best first: best means the strongest evidence for this job's main needs, so a project that directly shows what the posting asks for goes ahead of one that is only loosely related, such as internal or personal tooling. The projects print in this order. Set `additional: true` on roles that belong under the second experience heading, when the role kind has one. Give a short `reason` for anything condensed, reduced to a line or omitted. Follow the role kind on what leads and what shrinks. Old roles that say nothing to this employer are omitted. When the role kind allows one page, do not thin the CV to be safe: a role that matches this job, however old, gets `full` treatment when the facts support it, and only roles that say little to this employer are condensed or reduced to a line.",
+    "5. `roles`: one entry for every role in the fact list, in source order within each experience section. `treatment` is `full` (description line plus bullets and any named projects), `condensed` (one to three bullets total, including any nested project bullets), `line` (title and years only) or `omit`. For a role with named projects, `subroleIds` lists the projects to show, best first: best means the strongest evidence for this job's main needs, so a project that directly shows what the posting asks for goes ahead of one that is only loosely related, such as internal or personal tooling. The projects print in this order. Set `additional: true` on roles that belong under the second experience heading, when the role kind has one. Give a short `reason` for anything condensed, reduced to a line or omitted. Follow the role kind on what leads and what shrinks. Earlier roles in the same line of work as this job count as relevant, however old they are. Old roles that say nothing to this employer are omitted. When the role kind allows one page, do not thin the CV to be safe: a role that matches this job, however old, gets `full` treatment when the facts support it, and only roles that say little to this employer are condensed or reduced to a line.",
     "6. `sideProjectIds`: side projects worth a place, or an empty list.",
-    `7. \`factIds\`: every fact the writer may use, at most ${maxFacts}. Include all evidence listed under \`needs\`, enough facts for each role at its treatment (the writer needs some choice, so give about half as many again as will print), and any note-style fact that qualifies or corrects a chosen fact. A fact left out cannot be used, so the writer cannot stray into it.`,
+    `7. \`factIds\`: every fact the writer may use, at most ${maxFacts}. The planned facts are the writer's whole material: a fact left out cannot be printed by any later step. Include all evidence listed under \`needs\`. For a role at \`full\`, plan every fact that is honest and useful to this employer, its planned projects' facts included, not only the best few. For a role at \`condensed\`, plan the facts its few bullets can draw on. Add any note-style fact that qualifies or corrects a chosen fact. A printed line is shorter than the facts behind it, so a plan that only just matches the CV's target words makes a thin CV: plan as many words of facts for experience as the role kind below asks for, adding up the sizes shown in the fact list. When the useful facts hold fewer, plan those and stop. Never plan a fact its note rules out or that says nothing to this employer just to reach the number.`,
     "8. `leaveOut`: things a reader might expect that the documents should not mention, each with a few words on why.",
     "9. `gaps`: requirements in the posting that the facts do not support. These are reported to the candidate and never printed. Be honest and specific; do not stretch a fact to cover a gap.",
     "10. `jdAsksForAiCoding`: true only when the posting asks for AI-assisted software development, such as working with AI coding assistants or agents. Building AI features into a product does not count.",
@@ -205,7 +214,8 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
       const split = kind.additionalExperienceHeading
         ? ` Put directly relevant roles in "${kind.experienceHeading ?? "Experience"}" and mark the rest \`additional: true\` for "${kind.additionalExperienceHeading}".`
         : "";
-      return `- ${kind.id} (${kind.label}): ${kind.describes} Leads: ${kind.lead} Shrinks or goes: ${kind.condense} CV up to ${kind.maxCvPages} page${kind.maxCvPages === 1 ? "" : "s"}.${split}`;
+      const material = input.minPlanWordsPercent > 0 ? `; plan at least ${Math.ceil((kind.targetCvWords * input.minPlanWordsPercent) / 100)} words of facts for its experience` : "";
+      return `- ${kind.id} (${kind.label}): ${kind.describes} Leads: ${kind.lead} Shrinks or goes: ${kind.condense} CV up to ${kind.maxCvPages} page${kind.maxCvPages === 1 ? "" : "s"}, target about ${kind.targetCvWords} words${material}.${split}`;
     }),
     "",
     "# Candidate's positioning notes",
@@ -214,9 +224,9 @@ export function buildPlanPrompt(input: PlanPromptInput): StepPrompt {
     "",
     "# Candidate's facts",
     "",
-    "Each line starts with the fact's id in square brackets. Facts are grouped by the role, project or side project they belong to.",
+    "Each line starts with the fact's id in square brackets. Facts are grouped by the role, project or side project they belong to. Each role's and project's heading says how many facts and words of source text stand directly under it.",
     "",
-    fence("FACTS", renderFacts(pack), nonce),
+    fence("FACTS", renderFacts(pack, undefined, true), nonce),
     "",
     "# Skills the candidate lists",
     "",
@@ -296,7 +306,7 @@ const WRITING_RULES: readonly string[] = [
   "- `sideProjects`: only those in the plan.",
   "- `skills`: groups of items chosen from the candidate's skills list and the planned facts, most relevant to this job first. Never add a skill that is in neither.",
   "- `educationIds` and `certificationIds`: ids to print, in order. Their text, like employers, titles, dates and contact details, is copied from the record by the program. Never write those yourself.",
-  "- Aim for the role kind's word count. Longer is worse than shorter.",
+  "- The role kind's word count is a target to reach, not a ceiling to stay far under. Use the planned facts that help this employer, and keep what makes a fact specific (what was hard, how it was done, for whom, what changed) rather than boiling it down to a general line. Never pad: no filler, no fact said twice, no line stretched to fill space. When no unused fact would help, stop, even under the target. Running over the page limit is still wrong.",
   "",
   "# The letter",
   "",

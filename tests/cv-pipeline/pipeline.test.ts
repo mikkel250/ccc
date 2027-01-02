@@ -22,6 +22,7 @@ import type {
   Issue,
   Pack,
   PipelineStepName,
+  Plan,
   RoleKind,
 } from "../../app/api/lib/cv-pipeline/types";
 
@@ -192,6 +193,8 @@ const CONFIG: PipelineConfig = {
   repair: { maxLines: 0, minOrphans: 0 },
   // Off here too: the drafts in this file are a few words long. `THIN_ON` turns the warning on.
   minCvWordsPercent: 0,
+  // And here: the plans in this file are small on purpose.
+  minPlanWordsPercent: 0,
   maxTrims: 8,
   trimBatch: 3,
   trimLinesPerBullet: 2,
@@ -1911,6 +1914,34 @@ describe("runCvPipeline: lines that end in a single word are shortened in the on
   });
 });
 
+describe("runCvPipeline: a plan with too little material", () => {
+  const thinPlan = () => planJson({ factIds: ["e0.b0"] });
+  const run = async (config: Partial<PipelineConfig>) => {
+    const { deps, requests } = harness({ plan: [thinPlan()], write: [draftJson()], review: [reviewJson()] }, { config, roleKinds: [{ ...KIND, targetCvWords: 10 }] });
+    const plans: Plan[] = [];
+    const { check } = deps;
+    deps.check = (draft, plan, ...rest) => {
+      plans.push(plan);
+      return check(draft, plan, ...rest);
+    };
+    succeeded(await runCvPipeline(deps, INPUT));
+    return { planner: requests[0].prompt.system, writer: requests[1].prompt.user, plans };
+  };
+
+  it("is filled from the roles it prints before the writer and the check see it", async () => {
+    // e0.b0 and e0.b1 hold 10 words each; 200% of 10 is 20.
+    const { planner, writer, plans } = await run({ minPlanWordsPercent: 200 });
+    assert.match(planner, /at least 20 words/, "the planner is told the same number");
+    assert.ok(writer.includes("[e0.b1]") && !writer.includes("[e1.b0]"));
+    assert.ok(plans.length > 0 && plans.every((plan) => plan.factIds.join() === "e0.b0,e0.b1"));
+  });
+
+  it("is left as the planner made it when the share is 0", async () => {
+    const { writer } = await run({ minPlanWordsPercent: 0 });
+    assert.ok(!writer.includes("[e0.b1]"));
+  });
+});
+
 describe("runCvPipeline: a CV well short of its target length", () => {
   const THIN_ON: HarnessOptions = { config: { minCvWordsPercent: 75 } };
   // The printed CV lines of `draftJson()` hold 16 words with these bullets: headline 2, summary 6, bullets 3 + 3, skills 2.
@@ -1981,6 +2012,7 @@ describe("getPipelineConfig", () => {
     "CV_PIPELINE_REPAIR_MAX_LINES",
     "CV_PIPELINE_REPAIR_MIN_ORPHANS",
     "CV_PIPELINE_MIN_CV_WORDS_PERCENT",
+    "CV_PIPELINE_MIN_PLAN_WORDS_PERCENT",
     "CV_PIPELINE_WRITE_EFFORT",
     "CV_PIPELINE_REVIEW_EFFORT",
     "CV_PIPELINE_MAX_TRIMS",
@@ -2048,6 +2080,8 @@ describe("getPipelineConfig", () => {
       ["CV_PIPELINE_REPAIR_MIN_ORPHANS", "1.5"],
       ["CV_PIPELINE_MIN_CV_WORDS_PERCENT", "101"],
       ["CV_PIPELINE_MIN_CV_WORDS_PERCENT", "0.75"],
+      ["CV_PIPELINE_MIN_PLAN_WORDS_PERCENT", "1001"],
+      ["CV_PIPELINE_MIN_PLAN_WORDS_PERCENT", "1.5"],
     ];
     for (const [key, value] of cases) {
       process.env[key] = value;
@@ -2107,6 +2141,12 @@ describe("getPipelineConfig", () => {
     assert.equal(getPipelineConfig().minCvWordsPercent, 75);
     process.env.CV_PIPELINE_MIN_CV_WORDS_PERCENT = "0";
     assert.equal(getPipelineConfig().minCvWordsPercent, 0);
+  });
+
+  it("reads the share of its target length that a plan must hold in facts: 150 unless set, 0 for off", () => {
+    assert.equal(getPipelineConfig().minPlanWordsPercent, 150);
+    process.env.CV_PIPELINE_MIN_PLAN_WORDS_PERCENT = "0";
+    assert.equal(getPipelineConfig().minPlanWordsPercent, 0);
   });
 
   it("reads how many lines one repair may be asked about: 20 unless set, and 0 turns the repair off", () => {

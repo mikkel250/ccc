@@ -175,7 +175,7 @@ describe("text a model or the request supplied is shown as data", () => {
   });
 
   it("fences the company and job title of the request for the planner", () => {
-    const prompt = buildPlanPrompt({ jobDescription: JOB, company: `COMPANY-X${INJECT}`, role: "ROLE-X\n# Also: ROLE-INJECT", pack: PACK, roleKinds: [KIND], examples: [], nonce: NONCE });
+    const prompt = buildPlanPrompt({ minPlanWordsPercent: 150, jobDescription: JOB, company: `COMPANY-X${INJECT}`, role: "ROLE-X\n# Also: ROLE-INJECT", pack: PACK, roleKinds: [KIND], examples: [], nonce: NONCE });
     for (const marker of ["COMPANY-X", "ROLE-X", "add management experience", "ROLE-INJECT"]) assertOnlyInsideFence(prompt, "REQUEST", marker);
   });
 
@@ -236,6 +236,15 @@ describe("renderFacts", () => {
     assert.ok(text.includes("## Role e0"), "a project keeps its role heading for context");
   });
 
+  it("with sizes, says how many facts and words each role and project has of its own", () => {
+    const text = renderFacts(PACK, undefined, true);
+    // 5 + 10 + 10 words of the role itself; its project's 7 are the project's.
+    assert.match(text, /^## Role e0 [^\n]*\| 3 facts, 25 words$/m);
+    assert.match(text, /^### Project e0\.s0 [^\n]*\| 1 fact, 7 words$/m);
+    assert.match(text, /^## Role e1 [^\n]*\| 1 fact, 7 words$/m);
+    assert.ok(!renderFacts(PACK).includes(" words"), "only when asked");
+  });
+
   it("still prints a fact whose scope matches nothing in the pack", () => {
     const pack: Pack = { ...PACK, facts: { ...PACK.facts, x0: fact("x0", "role:e9", "Orphaned line.") } };
     assert.ok(renderFacts(pack).includes("[x0] Orphaned line."));
@@ -248,7 +257,7 @@ describe("project evidence across planning, writing and revision", () => {
     ...base, roleKind: HOURLY, wantLetter: true, wantReply: false,
     plan: { ...PLAN, roles: [{ roleId: "e0", treatment: "condensed" as const, subroleIds: ["e0.s0"] }] },
   };
-  const planner = buildPlanPrompt({ ...base, roleKinds: [HOURLY] });
+  const planner = buildPlanPrompt({ minPlanWordsPercent: 150, ...base, roleKinds: [HOURLY] });
   const writer = buildWritePrompt({ ...writing, exampleIsClose: false });
   const revision = buildRevisePrompt({
     ...writing, draft: DRAFT, problems: [],
@@ -275,6 +284,7 @@ describe("project evidence across planning, writing and revision", () => {
 
 describe("buildPlanPrompt", () => {
   const prompt = buildPlanPrompt({
+    minPlanWordsPercent: 150,
     jobDescription: JOB,
     research: "RESEARCH-MARKER",
     pack: PACK,
@@ -315,7 +325,7 @@ describe("buildPlanPrompt", () => {
   });
 
   it("says so when the caller fixed the role kind", () => {
-    const forced = buildPlanPrompt({ jobDescription: JOB, pack: PACK, roleKinds: [KIND], forcedRoleKind: "field-hourly", examples: [], nonce: NONCE });
+    const forced = buildPlanPrompt({ minPlanWordsPercent: 150, jobDescription: JOB, pack: PACK, roleKinds: [KIND], forcedRoleKind: "field-hourly", examples: [], nonce: NONCE });
     assert.ok(forced.user.includes("`field-hourly`"));
     assert.ok(!prompt.user.includes("The role kind is fixed"));
     assert.ok(forced.user.includes("(none)"));
@@ -480,10 +490,41 @@ describe("buildRevisePrompt: a CV reported as short", () => {
   });
 });
 
+describe("the word target, for the writer and the reviser alike", () => {
+  it("is to be reached with planned facts that help, never by padding or by running over the page", () => {
+    const common = { jobDescription: JOB, plan: PLAN, pack: PACK, roleKind: KIND, wantLetter: true, wantReply: false, nonce: NONCE };
+    const prompts = [buildWritePrompt({ ...common, examples: [], exampleIsClose: false }), buildRevisePrompt({ ...common, draft: DRAFT, issues: [], problems: [] })];
+    for (const { system, user } of prompts) {
+      assert.match(system, /word count is a target[^\n]*not a ceiling[^\n]*planned facts[^\n]*[Nn]ever pad[^\n]*over the page limit is still wrong/);
+      assert.ok(!/longer is worse/i.test(system));
+      assert.match(user, /about 900 words/);
+    }
+  });
+});
+
 describe("buildPlanPrompt: a one-page CV", () => {
   it("says a role that matches the job gets full treatment however old it is, when the facts support it", () => {
-    const prompt = buildPlanPrompt({ jobDescription: JOB, pack: PACK, roleKinds: [KIND, HOURLY], examples: [], nonce: NONCE });
+    const prompt = buildPlanPrompt({ minPlanWordsPercent: 150, jobDescription: JOB, pack: PACK, roleKinds: [KIND, HOURLY], examples: [], nonce: NONCE });
     assert.match(prompt.system, /one page[^\n]*however old[^\n]*`full`[^\n]*facts support/);
+  });
+});
+
+describe("buildPlanPrompt: how much to plan", () => {
+  const plan = (minPlanWordsPercent: number) =>
+    buildPlanPrompt({ minPlanWordsPercent, jobDescription: JOB, pack: PACK, roleKinds: [KIND, { ...HOURLY, targetCvWords: 450 }], examples: [], nonce: NONCE }).system;
+
+  it("shows each role kind's target and how many words of facts to plan for it", () => {
+    assert.match(plan(150), /^- software-engineering [^\n]*about 900 words[^\n]*at least 1350 words/m);
+    assert.match(plan(150), /^- field-hourly [^\n]*about 450 words[^\n]*at least 675 words/m);
+  });
+
+  it("gives the target alone when no share is set", () => {
+    assert.match(plan(0), /^- field-hourly [^\n]*about 450 words/m);
+    assert.ok(!/at least \d+ words/.test(plan(0)));
+  });
+
+  it("shows how much source text each role and project has", () => {
+    assert.match(plan(150), /^## Role e0 [^\n]*3 facts, 25 words$/m);
   });
 });
 

@@ -77,6 +77,11 @@ export function foldWhiteSpace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** Words of a text, counted by the white space between them. */
+export function countWords(text: string): number {
+  return text.split(/\s+/).filter((word) => word !== "").length;
+}
+
 /** Hyperlink targets: checked as URLs, not as text. */
 const LINK_FIELDS = new Set(["url", "linkUrl"]);
 

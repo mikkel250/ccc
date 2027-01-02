@@ -23,8 +23,9 @@ import {
 import { parseNamespacedProvider } from "../../../../lib/providers";
 import { assembleDocuments, printedDraft } from "./assemble";
 import type { SkillEvidence } from "./check";
+import { fillPlan } from "./fill-plan";
 import { closeLetterForms, getLetterForms, type LetterForms } from "./letter-forms";
-import { toPrintableText } from "./printable";
+import { countWords, toPrintableText } from "./printable";
 import { followableQuote, getParseLimits, linesHolding, MAX_PRIORITY, parseDraft, parsePlan, parseReview, parseVerify, REVIEW_WHERE, type ParseResult, type PlanContext } from "./parse";
 import {
   buildPlanPrompt,
@@ -83,6 +84,12 @@ export interface PipelineConfig {
   repair: RepairSettings;
   /** A CV whose printed lines hold fewer words than this share of its role kind's target, in percent, is reported as short. 0: never. */
   minCvWordsPercent: number;
+  /**
+   * Words the planned facts for experience must hold, as a share of the role
+   * kind's target CV words, in percent. The planner is told it, and a plan
+   * that holds fewer is given more facts of its roles in code. 0: neither.
+   */
+  minPlanWordsPercent: number;
   /** Most rounds of cutting bullets to fit the CV's page limit. */
   maxTrims: number;
   /** Bullets cut per round while the CV is more than a page over. */
@@ -185,6 +192,8 @@ const MAX_TRIM_BATCH = 50;
 const MAX_TRIM_LINES_PER_BULLET = 10;
 const MAX_LETTER_PAGES_LIMIT = 10;
 const WHOLE_PERCENT = 100;
+/** Source text may be asked for well beyond the words that print. */
+const MAX_PLAN_WORDS_PERCENT = 1000;
 
 /**
  * Reads every setting the pipeline uses. Throws on a setting it cannot use,
@@ -208,6 +217,7 @@ export function getPipelineConfig(): PipelineConfig {
     },
     repair: getRepairSettings(),
     minCvWordsPercent: getEnvBoundedInt("CV_PIPELINE_MIN_CV_WORDS_PERCENT", 75, 0, WHOLE_PERCENT),
+    minPlanWordsPercent: getEnvBoundedInt("CV_PIPELINE_MIN_PLAN_WORDS_PERCENT", 150, 0, MAX_PLAN_WORDS_PERCENT),
     maxTrims: getEnvBoundedInt("CV_PIPELINE_MAX_TRIMS", 8, 0, MAX_TRIMS_LIMIT),
     trimBatch: getEnvBoundedInt("CV_PIPELINE_TRIM_BATCH", 6, 1, MAX_TRIM_BATCH),
     trimLinesPerBullet: getEnvBoundedInt("CV_PIPELINE_TRIM_LINES_PER_BULLET", 2, 1, MAX_TRIM_LINES_PER_BULLET),
@@ -323,7 +333,7 @@ function projectHeadingFacts(pack: Pack): Map<string, string> {
 function underTarget(printedLines: DraftLineView[], roleKind: RoleKind, minPercent: number): Issue[] {
   const words = printedLines
     .filter((line) => line.where.startsWith("cv."))
-    .reduce((sum, line) => sum + line.text.split(/\s+/).filter((word) => word !== "").length, 0);
+    .reduce((sum, line) => sum + countWords(line.text), 0);
   if (words * WHOLE_PERCENT >= roleKind.targetCvWords * minPercent) return [];
   return [
     {
@@ -492,6 +502,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       research: input.research,
       pack,
       roleKinds: deps.roleKinds,
+      minPlanWordsPercent: config.minPlanWordsPercent,
       forcedRoleKind: input.roleKind,
       examples,
       nonce: deps.nonce(),
@@ -499,9 +510,10 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     (answer) => parsePlan(answer, planContext)
   );
   if (!planned.ok) return failure("plan", planned.reason, steps);
-  const plan = planned.data;
-  const roleKind = deps.roleKinds.find((kind) => kind.id === plan.roleKind);
+  const roleKind = deps.roleKinds.find((kind) => kind.id === planned.data.roleKind);
   if (!roleKind) return { ok: false, error: "Unknown role kind", status: 422, steps };
+  // Later steps may use planned facts only, so a plan with too little material is given more here.
+  const plan = fillPlan(planned.data, pack, roleKind, { minPercent: config.minPlanWordsPercent, maxFacts: planContext.maxFacts });
 
   // 2. Write, with the example the planner called close or, failing that, one for craft only. The
   // planner chooses only a close example: the craft example is the configured one, else the pack's
