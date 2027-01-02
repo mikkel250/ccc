@@ -353,6 +353,8 @@ interface Candidate {
   index: number;
   priority: number;
   order: number;
+  /** The condensed role this bullet is the last of: cutting it leaves the role its title line. */
+  lastOf?: string;
 }
 
 /**
@@ -369,18 +371,20 @@ function cutCandidates(printed: Draft, plan: Plan, roleKind: RoleKind): Candidat
   const condensed = new Set(plan.roles.filter((role) => role.treatment === "condensed").map((role) => role.roleId));
   const out: Candidate[] = [];
   let order = 0;
-  const add = (list: DraftLine[] | undefined, mayEmpty: boolean): void => {
+  const add = (list: DraftLine[] | undefined, mayEmpty: boolean, lastOf?: string): void => {
     if (!list) return;
     list.forEach((bullet, index) => {
       order += 1;
       const priority = bullet.priority ?? DEFAULT_PRIORITY;
-      if ((list.length > 1 || mayEmpty) && priority < MAX_PRIORITY) out.push({ list, index, priority, order });
+      if (priority === MAX_PRIORITY) return;
+      if (list.length > 1 || mayEmpty) out.push({ list, index, priority, order });
+      else if (lastOf !== undefined) out.push({ list, index, priority, order, lastOf });
     });
   };
   const sections: Partial<Record<CvSectionId, () => void>> = {
     experience: () => {
       for (const role of printed.cv.roles) {
-        add(role.bullets, (role.projects ?? []).length > 0 || condensed.has(role.roleId));
+        add(role.bullets, (role.projects ?? []).length > 0, condensed.has(role.roleId) ? role.roleId : undefined);
         for (const project of role.projects ?? []) add(project.bullets, false);
       }
     },
@@ -412,9 +416,9 @@ function errorTally(issues: Issue[], lines: DraftLineView[]): Map<string, number
 }
 
 interface Fitting {
-  check: (candidate: Draft) => Issue[];
+  check: (candidate: Draft, plan: Plan) => Issue[];
   /** The part of a draft that prints, sharing its bullet lists. */
-  printed: (candidate: Draft) => Draft;
+  printed: (candidate: Draft, plan: Plan) => Draft;
   /** Every line of a draft under the label the check gives it. */
   lines: (candidate: Draft) => DraftLineView[];
   plan: Plan;
@@ -426,27 +430,41 @@ interface Fitting {
  * when nothing can go. A cut is refused when it leaves any error that was not
  * there before, even if it removes another (the bullet may hold the qualifier
  * its section needs); the bullet is kept and the next weakest is tried.
+ *
+ * A condensed role that loses its last bullet loses its description line too
+ * and is at `line` treatment in the returned plan, which every later step
+ * uses. The plan that was made still decides what the writer's draft must hold.
  */
-function dropWeakest(draft: Draft, count: number, fitting: Fitting): Draft | undefined {
+function dropWeakest(draft: Draft, count: number, fitting: Fitting): { draft: Draft; plan: Plan } | undefined {
   const next = structuredClone(draft);
-  const tally = (): Map<string, number> => errorTally(fitting.check(next), fitting.lines(next));
+  let plan = fitting.plan;
+  const tally = (): Map<string, number> => errorTally(fitting.check(next, plan), fitting.lines(next));
   let before = tally();
   let dropped = 0;
   const kept = new Set<DraftLine>();
   while (dropped < count) {
-    const candidate = cutCandidates(fitting.printed(next), fitting.plan, fitting.roleKind).find((entry) => !kept.has(entry.list[entry.index]));
+    const candidate = cutCandidates(fitting.printed(next, plan), plan, fitting.roleKind).find((entry) => !kept.has(entry.list[entry.index]));
     if (!candidate) break;
     const [removed] = candidate.list.splice(candidate.index, 1);
+    const planBefore = plan;
+    const emptied = next.cv.roles.find((role) => role.roleId === candidate.lastOf);
+    const blurb = emptied?.blurb;
+    if (emptied) {
+      delete emptied.blurb;
+      plan = { ...plan, roles: plan.roles.map((role) => (role.roleId === emptied.roleId ? { ...role, treatment: "line" } : role)) };
+    }
     const after = tally();
     if ([...after].some(([key, times]) => times > (before.get(key) ?? 0))) {
       candidate.list.splice(candidate.index, 0, removed);
+      if (emptied && blurb) emptied.blurb = blurb;
+      plan = planBefore;
       kept.add(removed);
       continue;
     }
     before = after;
     dropped += 1;
   }
-  return dropped > 0 ? next : undefined;
+  return dropped > 0 ? { draft: next, plan } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -511,7 +529,8 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     (answer) => parsePlan(answer, planContext)
   );
   if (!planned.ok) return failure("plan", planned.reason, steps);
-  const plan = planned.data;
+  // Only fitting the page changes it: a role cut down to its title line.
+  let plan = planned.data;
   const roleKind = deps.roleKinds.find((kind) => kind.id === plan.roleKind);
   if (!roleKind) return { ok: false, error: "Unknown role kind", status: 422, steps };
 
@@ -659,9 +678,15 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
       if (cancelled()) return failure("trim", "aborted", steps);
       const { pages, lastPageLines } = cvLayout.inspection;
       const count = pages > roleKind.maxCvPages + 1 ? config.trimBatch : Math.max(1, Math.floor(lastPageLines / config.trimLinesPerBullet));
-      const shorter = dropWeakest(draft, count, { check, printed, lines: (candidate) => listDraftLines(candidate, pack), plan, roleKind });
+      const shorter = dropWeakest(draft, count, {
+        check: (candidate, fitted) => deps.check(candidate, fitted, roleKind, input),
+        printed: (candidate, fitted) => printedDraft(candidate, fitted, pack, roleKind),
+        lines: (candidate) => listDraftLines(candidate, pack),
+        plan,
+        roleKind,
+      });
       if (!shorter) break;
-      draft = shorter;
+      ({ draft, plan } = shorter);
       built = await deps.build(draft, plan, roleKind);
       cvLayout = await deps.layout(built.cvDocx);
     }

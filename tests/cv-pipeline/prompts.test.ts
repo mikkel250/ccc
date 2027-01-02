@@ -521,6 +521,8 @@ describe("buildPlanPrompt: how much to plan", () => {
   it("gives the target alone when no share is set", () => {
     assert.match(plan(0), /^- field-hourly [^\n]*about 450 words/m);
     assert.ok(!/at least \d+ words/.test(plan(0)));
+    assert.match(plan(150), /as the role kind below asks for/);
+    assert.ok(!/as the role kind below asks for/.test(plan(0)), "no reference to a number that is not given");
   });
 
   it("shows how much source text each role and project has", () => {

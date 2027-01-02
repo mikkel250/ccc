@@ -1,5 +1,6 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { checkDraft } from "../../app/api/lib/cv-pipeline/check";
 import {
   getPipelineConfig,
   runCvPipeline,
@@ -22,6 +23,7 @@ import type {
   Issue,
   Pack,
   PipelineStepName,
+  Plan,
   RoleKind,
 } from "../../app/api/lib/cv-pipeline/types";
 
@@ -900,6 +902,39 @@ describe("runCvPipeline: layout", () => {
     };
     assert.deepEqual(await run(2), { bullets: ["A5", "B4", "C3", "D3"] });
     assert.deepEqual(await run(5), { bullets: ["A5", "B4", "C3", "E"] });
+  });
+
+  it("makes an emptied condensed role a title line for the real code check too, and drops its description with the bullet", async () => {
+    const checkConfig = await loadCheckConfig("config/cv");
+    const written = JSON.parse(draftJson({ e0: [["A5", 5], ["B5", 5], ["C5", 5], ["D5", 5]], e1: [["E2", 2]] }));
+    written.cv.roles[1].blurb = { text: "A description line.", factIds: ["e1.b0"] };
+    const { deps } = harness({ plan: [planJson()], write: [JSON.stringify(written)], review: [reviewJson()] }, { roleKinds: [{ ...KIND, maxCvPages: 1 }] });
+    // Only the structure rules: this file's drafts are not made to pass the others.
+    deps.check = (draft, plan, roleKind, input) =>
+      checkDraft(draft, plan, PACK, { jobDescription: input.jobDescription, config: checkConfig, roleKind }).filter((issue) => issue.code === "structure");
+    const built: { draft: Draft; plan: Plan }[] = [];
+    const { build } = deps;
+    deps.build = (draft, plan, roleKind) => {
+      built.push({ draft, plan });
+      return build(draft, plan, roleKind);
+    };
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), []);
+    assert.equal(result.status, "ready");
+    const last = built[built.length - 1];
+    assert.deepEqual(last.draft.cv.roles[1], { roleId: "e1", bullets: [] });
+    assert.deepEqual(last.plan.roles.map((role) => role.treatment), ["full", "line"]);
+    assert.deepEqual(built[0].plan.roles.map((role) => role.treatment), ["full", "condensed"], "the plan that was made is not changed");
+  });
+
+  it("puts a condensed role's bullet and description back when cutting them breaks a check", async () => {
+    const written = JSON.parse(draftJson({ e0: [["A5", 5], ["B5", 5], ["C5", 5], ["D5", 5]], e1: [["E2", 2]] }));
+    written.cv.roles[1].blurb = { text: "A description line.", factIds: ["e1.b0"] };
+    const check = (draft: Draft): Issue[] => (draft.cv.roles[1].blurb ? [] : [{ code: "qualifier_dropped", severity: "error", where: "cv", message: "gone" }]);
+    const { deps } = harness({ plan: [planJson()], write: [JSON.stringify(written)], review: [reviewJson()] }, { check, roleKinds: [{ ...KIND, maxCvPages: 1 }] });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.deepEqual(codes(result), ["cv_over_page_limit@layout.cv"]);
+    assert.deepEqual(result.curatedJson, { bullets: ["A5", "B5", "C5", "D5", "E2"] });
   });
 
   it("never removes a full role's only bullet; a CV that cannot be cut further needs review", async () => {
