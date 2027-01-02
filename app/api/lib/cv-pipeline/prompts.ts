@@ -876,7 +876,7 @@ export interface RepairLineView {
   scopes?: string[];
   /** What is wrong with the line, one report each. Empty for a line that is only to be shortened. */
   faults: string[];
-  /** The one word the line's last printed line holds, when it ends in one. */
+  /** The one word the line's last printed line holds, for a line that is only to be shortened. */
   orphan?: string;
 }
 

@@ -141,6 +141,9 @@ describe("verdicts: what the verify step has passed", () => {
   });
 });
 
+/** Every line may be shortened. */
+const ANY = (): boolean => true;
+
 describe("selectRepairLines", () => {
   const lines = () => listReplaceableLines(draft(), PACK);
 
@@ -153,7 +156,8 @@ describe("selectRepairLines", () => {
         { where: "cv.e0.b1", report: "[claim_unsupported] B" },
       ],
       new Map(),
-      { maxLines: 20, minOrphans: 4 }
+      { maxLines: 20, minOrphans: 4 },
+      ANY
     );
     assert.deepEqual(selected, [
       { where: "cv.e0.b1", text: "Ran the on-call handover", factIds: ["e0.b1"], scopes: ["role:e0", "global"], faults: ["[number_untraced] A", "[claim_unsupported] B"] },
@@ -163,36 +167,43 @@ describe("selectRepairLines", () => {
 
   it("leaves out a fault on anything that is not one line of the draft", () => {
     const faults = ["cv.headline", "cv.skills.0", "letter.greeting", "cv.e0", "draft", "layout.cv", "cv.e0.b7"].map((where) => ({ where, report: "R" }));
-    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 20, minOrphans: 4 }), []);
+    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 20, minOrphans: 4 }, ANY), []);
   });
 
   it("lists no more lines than the setting allows, the first in print order", () => {
     const faults = ["reply", "letter.p0", "cv.e1.b0", "cv.e0.b0", "cv.summary"].map((where) => ({ where, report: "R" }));
-    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 2, minOrphans: 4 }).map((line) => line.where), ["cv.summary", "cv.e0.b0"]);
-    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 0, minOrphans: 4 }), []);
+    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 2, minOrphans: 4 }, ANY).map((line) => line.where), ["cv.summary", "cv.e0.b0"]);
+    assert.deepEqual(selectRepairLines(lines(), faults, new Map(), { maxLines: 0, minOrphans: 4 }, ANY), []);
   });
 
   const ORPHANS = new Map([["cv.summary", "teams."], ["cv.e0.b1", "handover"], ["letter.p0", "minutes."]]);
   const where = (selected: { where: string }[]): string[] => selected.map((line) => line.where);
 
-  it("adds the lines that end in a single word after the lines at fault, each with the word and nothing wrong", () => {
-    const selected = selectRepairLines(lines(), [{ where: "cv.e0.b1", report: "R" }, { where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 4 });
+  it("adds the lines that end in a single word after the lines at fault, each with the word and nothing wrong; a line at fault is sent for its fault alone", () => {
+    const selected = selectRepairLines(lines(), [{ where: "cv.e0.b1", report: "R" }, { where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 4 }, ANY);
     assert.deepEqual(where(selected), ["cv.e0.b1", "cv.e1.b0", "cv.summary", "letter.p0"]);
-    assert.deepEqual(selected.map((line) => [line.faults, line.orphan]), [[["R"], "handover"], [["R"], undefined], [[], "teams."], [[], "minutes."]]);
+    assert.deepEqual(selected.map((line) => [line.faults, line.orphan]), [[["R"], undefined], [["R"], undefined], [[], "teams."], [[], "minutes."]]);
   });
 
   it("asks about such lines alone only when there are at least as many as the setting says", () => {
-    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 4 }), []);
-    assert.deepEqual(where(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 3 })), ["cv.summary", "cv.e0.b1", "letter.p0"]);
+    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 4 }, ANY), []);
+    assert.deepEqual(where(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 3 }, ANY)), ["cv.summary", "cv.e0.b1", "letter.p0"]);
+  });
+
+  it("lists and counts only lines that may be shortened, and a line at fault whether it may or not", () => {
+    const may = (text: string) => text !== "An export once took 40 minutes." && text !== "Answered around 30 tickets a day";
+    assert.deepEqual(where(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 2 }, may)), ["cv.summary", "cv.e0.b1"]);
+    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 3 }, may), []);
+    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 4 }, may)), ["cv.e1.b0", "cv.summary", "cv.e0.b1"]);
   });
 
   it("never lists such a line when the setting is 0, and still lists the lines at fault", () => {
-    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 0 }), []);
-    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 0 })), ["cv.e1.b0"]);
+    assert.deepEqual(selectRepairLines(lines(), [], ORPHANS, { maxLines: 20, minOrphans: 0 }, ANY), []);
+    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "cv.e1.b0", report: "R" }], ORPHANS, { maxLines: 20, minOrphans: 0 }, ANY)), ["cv.e1.b0"]);
   });
 
   it("counts both kinds against the most lines one call may hold, the lines at fault first", () => {
-    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "letter.p0", report: "R" }], ORPHANS, { maxLines: 2, minOrphans: 1 })), ["letter.p0", "cv.summary"]);
+    assert.deepEqual(where(selectRepairLines(lines(), [{ where: "letter.p0", report: "R" }], ORPHANS, { maxLines: 2, minOrphans: 1 }, ANY)), ["letter.p0", "cv.summary"]);
   });
 });
 

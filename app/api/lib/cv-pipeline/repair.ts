@@ -3,7 +3,7 @@
  * the final text used to have no remedy, because the only revision was
  * already spent; here the lines at fault are rewritten once, each on its own,
  * and every replacement is checked in code and verified before it is kept.
- * The same call shortens sound lines that print ending in a single word.
+ * The same call shortens plain sound lines that print ending in a single word.
  *
  * The rule this module keeps: every claim line of the draft that is returned
  * has a verify verdict on exactly the label, text, citations and evidence it
@@ -154,16 +154,25 @@ export function orphanLines(lines: ReplaceableLine[], document: "cv." | "letter.
  * The lines to ask the repair step about, at most `settings.maxLines`: first
  * those with a fault that are one draft line each, in print order, then the
  * sound lines that end in a single word (`orphans`: label to word), which are
- * only to be shortened. Sound lines alone are listed only when there are at
- * least `settings.minOrphans`. A fault on anything else (the headline, a
+ * only to be shortened. A sound line is listed only when `mayShorten` says its
+ * text holds nothing a shorter wording could lose; any other keeps its
+ * single-word last line. Sound lines alone are listed only when there are at
+ * least `settings.minOrphans`. A line at fault is listed for its fault alone,
+ * whatever its last line holds. A fault on anything else (the headline, a
  * skill group, a whole entry) is not listed and stays an error.
  */
-export function selectRepairLines(lines: ReplaceableLine[], faults: LineFault[], orphans: ReadonlyMap<string, string>, settings: RepairSettings): RepairLineView[] {
+export function selectRepairLines(
+  lines: ReplaceableLine[],
+  faults: LineFault[],
+  orphans: ReadonlyMap<string, string>,
+  settings: RepairSettings,
+  mayShorten: (text: string) => boolean
+): RepairLineView[] {
   const atFault: RepairLineView[] = [];
   const sound: RepairLineView[] = [];
   for (const entry of lines) {
     const reports = faults.filter((fault) => fault.where === entry.where).map((fault) => fault.report);
-    const orphan = settings.minOrphans > 0 ? orphans.get(entry.where) : undefined;
+    const orphan = reports.length === 0 && settings.minOrphans > 0 && mayShorten(entry.line.text) ? orphans.get(entry.where) : undefined;
     if (reports.length === 0 && orphan === undefined) continue;
     (reports.length > 0 ? atFault : sound).push({
       where: entry.where,
@@ -306,8 +315,8 @@ export interface RepairContext {
   acceptable: (draft: Draft) => boolean;
   /** The unlisted skills of a printed draft with the facts that mention them. */
   skillEvidence: (printed: Draft) => SkillEvidence[];
-  /** Whether a line reworded to be shorter still has every number, hedge, status and absolute of the original. */
-  keepsNumbersAndQualifiers: (original: string, shortened: string) => boolean;
+  /** Whether a sound line holds nothing a shorter wording could lose: no number, period, hedge, status, negation or absolute. */
+  mayShorten: (text: string) => boolean;
   /** Builds a draft's documents and lays them out. Undefined when they cannot be built, or when the run was cancelled meanwhile. */
   render: (draft: Draft) => Promise<Rendering | undefined>;
   /** One model step, recorded in the run's telemetry. */
@@ -345,12 +354,12 @@ function notCompleted(message: string): Issue {
  * line at fault that the second verify fails keeps its error: there is no
  * second repair.
  *
- * A shortened line is polish and never costs the run anything. It must be
- * shorter, cite exactly what its original cited, so the facts the draft
- * cites stay the same, and keep every number, hedge, status and absolute the
- * original had; if the second verify fails it, the original goes back,
- * which has its verdict from the first verify under the same label, text and
- * citations.
+ * A shortened line is polish and never costs the run anything. Only a line
+ * with no number or qualifier to lose is sent (`mayShorten`), so what it kept
+ * never has to be judged. It must be shorter and cite exactly what its
+ * original cited, so the facts the draft cites stay the same; if the second
+ * verify fails it, the original goes back, which has its verdict from the
+ * first verify under the same label, text and citations.
  */
 export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts, checkIssues: Issue[]): Promise<RepairOutcome> {
   const unchanged = (notes: string[] = [], issues: Issue[] = []): RepairOutcome => ({ ok: true, rendering: first, notes, issues });
@@ -370,7 +379,7 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     ...(first.cvLayout.ok ? orphanLines(firstLines, "cv.", first.cvLayout.inspection.orphans) : []),
     ...(first.letterLayout?.ok ? orphanLines(firstLines, "letter.", first.letterLayout.inspection.orphans) : []),
   ]);
-  const lines = selectRepairLines(firstLines, faults, orphans, ctx.settings);
+  const lines = selectRepairLines(firstLines, faults, orphans, ctx.settings, ctx.mayShorten);
   if (lines.length === 0) return unchanged();
   /** The lines with nothing wrong, sent only to be shortened. */
   const sound = new Map(lines.filter((line) => line.faults.length === 0).map((line) => [line.where, line]));
@@ -381,19 +390,15 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     buildRepairPrompt({ jobDescription: ctx.input.jobDescription, research: ctx.input.research, plan: ctx.plan, pack: ctx.pack, lines, nonce: ctx.nonce() }),
     (answer) => parseRepair(answer, labels)
   );
+  // Before the answer or its failure is used: either can end in `first`, which a cancelled run must not return.
+  if (ctx.cancelled() || (!answered.ok && answered.reason === "aborted")) return { ok: false, step: "repair" };
   if (!answered.ok) {
-    if (answered.reason === "aborted") return { ok: false, step: "repair" };
     return unchanged([], [notCompleted("The repair step did not complete, so the lines at fault were left as they were.")]);
   }
 
   const replacements = answered.data.filter((replacement) => {
     const original = sound.get(replacement.where);
-    if (!original) return true;
-    return (
-      replacement.text.length < original.text.length &&
-      replacement.factIds.join("\n") === original.factIds.join("\n") &&
-      ctx.keepsNumbersAndQualifiers(original.text, replacement.text)
-    );
+    return !original || (replacement.text.length < original.text.length && replacement.factIds.join("\n") === original.factIds.join("\n"));
   });
   const applied = applyReplacements(first.draft, replacements, { check: ctx.check, replaceable, acceptable: ctx.acceptable });
   if (applied.replaced.length === 0) return unchanged(["The repair step gave no replacement that passed the checks, so the lines were left as they were."]);
@@ -407,7 +412,6 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
       fitsAsBefore(first.letterLayout, rendering.letterLayout, ctx.maxLetterPages);
     return fits ? rendering : undefined;
   };
-  if (ctx.cancelled()) return { ok: false, step: "repair" };
   const repaired = await rendered(applied.draft);
   // Read after every await and before its result is used: a cancelled run neither keeps a repair nor falls back to `first`.
   if (ctx.cancelled()) return { ok: false, step: "repair" };

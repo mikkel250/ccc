@@ -250,9 +250,9 @@ describe("createLivePipelineDeps: the code check it wires", () => {
     assert.notDeepEqual(found(draft, { company: "Zephyrine Labs" }, planned), [], "without the role");
   });
 
-  it("reads a shortened line with the loaded check config: a dropped hedge is seen", () => {
-    assert.ok(deps.keepsNumbersAndQualifiers("Cut export time from about 40 minutes to 6 for the team", "Cut export time from about 40 minutes to 6"));
-    assert.ok(!deps.keepsNumbersAndQualifiers("Cut export time from about 40 minutes to 6", "Cut export time from 40 minutes to 6"));
+  it("decides with the loaded check config which lines may be shortened", () => {
+    assert.ok(deps.mayShorten("Wrote the export tool for the depot team"));
+    assert.ok(!deps.mayShorten("Built a prototype export tool for the depot team"));
   });
 
   it("gives the check the role kind, so it judges what that kind prints", () => {

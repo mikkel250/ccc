@@ -9,7 +9,7 @@ import {
   type PipelineConfig,
 } from "../../app/api/lib/cv-pipeline/pipeline";
 import { join } from "node:path";
-import { keepsNumbersAndQualifiers } from "../../app/api/lib/cv-pipeline/check";
+import { mayShorten } from "../../app/api/lib/cv-pipeline/check";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { getParseLimits, parseDraft } from "../../app/api/lib/cv-pipeline/parse";
 import { listDraftLines, type StepPrompt } from "../../app/api/lib/cv-pipeline/prompts";
@@ -237,7 +237,7 @@ interface HarnessOptions {
   roleKinds?: RoleKind[];
   pack?: Pack;
   skillEvidence?: CvPipelineDeps["skillEvidence"];
-  keepsNumbersAndQualifiers?: CvPipelineDeps["keepsNumbersAndQualifiers"];
+  mayShorten?: CvPipelineDeps["mayShorten"];
 }
 
 function harness(script: Script, options: HarnessOptions = {}) {
@@ -296,7 +296,7 @@ function harness(script: Script, options: HarnessOptions = {}) {
     runStep,
     check: (draft) => (options.check ?? markerCheck)(draft),
     skillEvidence: options.skillEvidence ?? (() => []),
-    keepsNumbersAndQualifiers: options.keepsNumbersAndQualifiers ?? (() => true),
+    mayShorten: options.mayShorten ?? (() => true),
     build,
     layout,
     nonce: () => `n7q${(markers += 1)}`,
@@ -1780,28 +1780,38 @@ describe("runCvPipeline: lines that end in a single word are shortened in the on
     assert.equal(result.letterText, "Opening paragraph.\n\nClosing runs to a tail.");
   });
 
-  it("keeps the original when the shortened form drops a number or a qualifier the original had", async () => {
+  it("sends only a line that holds no number, qualifier or absolute, and counts only those", async () => {
     const config = await loadCheckConfig(join(process.cwd(), "config/cv"));
-    const write = ragged({ e0: [["Cut export time from about 40 minutes to 6 on the long tail.", 5], ["E0-B", 3]], e1: [["E1-A", 2]], letter: ["Opening paragraph."] });
-    const shortened = [
-      "Cut export time to 6 minutes on the tail",
-      "Cut export time from 40 minutes to 6 on the tail",
-    ];
-    for (const text of shortened) {
-      const { deps, requests } = harness(scripted(write, [{ where: "cv.e0.b0", text }]), {
-        ...on(1),
-        keepsNumbersAndQualifiers: (original, replacement) => keepsNumbersAndQualifiers(original, replacement, config),
-      });
-      const result = succeeded(await runCvPipeline(deps, INPUT));
-      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"], text);
-      assert.equal(result.status, "ready");
-      assert.deepEqual(bulletsOf(result), ["Cut export time from about 40 minutes to 6 on the long tail.", "E0-B", "E1-A"]);
+    const write = ragged({ e0: [["Never missed a handoff and never lost a tail.", 5], ["Wrote the handover guide for the tail.", 3]], e1: [["E1-A", 2]], letter: ["Opening paragraph."] });
+    const may = (text: string) => mayShorten(text, config);
+    const { deps, requests } = harness(scripted(write, [{ where: "cv.e0.b1", text: "Wrote the handover guide" }]), { ...on(1), mayShorten: may });
+    const result = succeeded(await runCvPipeline(deps, INPUT));
+    assert.ok(requests[4].prompt.user.includes("cv.e0.b1") && !requests[4].prompt.user.includes("cv.e0.b0"));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(bulletsOf(result), ["Never missed a handoff and never lost a tail.", "Wrote the handover guide", "E1-A"]);
+    assert.deepEqual(codes(result, "warn"), ["orphan_line@layout.cv"], "the other line keeps its single-word last line");
+
+    const two = harness({ plan: [planJson()], write: [write], review: [reviewJson()] }, { ...on(2), mayShorten: may });
+    succeeded(await runCvPipeline(two.deps, INPUT));
+    assert.deepEqual(stepsOf(two.requests), ["plan", "write", "review", "verify"], "one line that may be shortened is not two");
+  });
+
+  it("fails the run when the caller aborts as the repair answers, whatever it answered", async () => {
+    const replies: Scripted[] = [repairJson([{ where: "cv.e0.b0", text: "E0-A runs on and on to a tail" }]), repairJson([]), { fail: "bad_output" }, repairJson(TIGHT)];
+    for (const reply of replies) {
+      const controller = new AbortController();
+      const { deps, layouts } = harness({ ...scripted(ragged(), []), repair: [reply] }, on(3));
+      const { runStep } = deps;
+      deps.runStep = async (request) => {
+        const answered = await runStep(request);
+        if (request.step === "repair") controller.abort();
+        return answered;
+      };
+      const result = await runCvPipeline(deps, { ...INPUT, signal: controller.signal });
+      assert.ok(!result.ok, JSON.stringify(reply));
+      assert.equal(result.status, 503);
+      assert.equal(layouts.length, 2, "nothing is laid out after the abort");
     }
-    const { deps } = harness(scripted(write, [{ where: "cv.e0.b0", text: "Cut export time from about 40 minutes to 6 on the tail" }]), {
-      ...on(1),
-      keepsNumbersAndQualifiers: (original, replacement) => keepsNumbersAndQualifiers(original, replacement, config),
-    });
-    assert.deepEqual(bulletsOf(succeeded(await runCvPipeline(deps, INPUT))), ["Cut export time from about 40 minutes to 6 on the tail", "E0-B", "E1-A"], "one that keeps them all is taken");
   });
 
   describe("a caller who aborts while the repaired documents are built or laid out", () => {
