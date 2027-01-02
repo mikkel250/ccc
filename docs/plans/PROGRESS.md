@@ -17,13 +17,13 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 
 ## In progress
 
-**Latest, 2027-01-01 23:40.** Start here; the notes below are older.
+**Latest, 2027-01-02.** Start here; the notes below are older.
 
-- **Owner:** another project has priority on the Claude quota. Run one Claude worker at a time, check `claude -p '/usage'` between units, and pause this goal if it uses the quota fast.
-- **Astra recheck of `unit/u5-repair`: block** (2 P1, 1 P2; six of eight items closed). The guard that compares what a shortened line kept failed twice, so it is replaced: a line holding any number, hedge, status or negation is no longer shortened at all. Brief: `tmp/review/u5/brief-repair-3.md`, part A.
-- **Astra review of `unit/u5-blind`: block** (1 P0, 4 P1, 4 P2, all accepted). Brief: `tmp/review/u5/brief-blind-2.md`. `tmp/eval/blind1/` must be prepared again after the fix.
-- **Thin CVs, cause found** with one traced run (`tmp/eval/t0/` in the repair worktree): the planner is never told the word target and planned 29 facts, 7 of 11 from the key role; the writer and the revision may use planned facts only. Fix: part B of the repair brief.
-- **Order:** repair worker, blind worker, Astra check of each fix diff, merge both, one seven-job run, prepare and judge a new blind set, then the v2 wiring. Dependabot PRs #104 to #108 wait until after that.
+- **Owner:** another project has priority on the Claude quota. One Claude worker at a time, check `claude -p '/usage'` between units, pause this goal if it uses the quota fast.
+- **Quality round 2 is merged into `feature/cv-quality-2`** (repair step, page-sized word targets, blind comparison script). One PR to `main`, with `review-pr --full`.
+- **Thin CVs were mostly a wrong target.** A full page in this layout prints about 320 words; the old targets (600 on one page, up to 950 on two) did not fit. Targets are now 230 and 700 to 750, and count only the draft's own lines. The planner is told the target. A `condensed` role may shrink to its title line to fit the page. The first diagnosis (planner picks too few facts) was wrong, and the code that added facts to a plan was removed before merging.
+- **Blind set:** `tmp/eval/blind1/` and `r4-sonnet` are stale. New run `r5-sonnet` in the repair worktree at `a2f5189`; then prepare, judge with Astra (one fresh context per folder), and the owner's form.
+- **Then** the `TAILOR_PIPELINE=v2` wiring if v2 wins. Dependabot PRs #104 to #108 wait until after that.
 
 **Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
 
@@ -271,6 +271,8 @@ Collected here as they come up; none of them blocks the build.
 | PR #103 `667cb86..e1d71ce` and the merge of `main` | Astra, adversarial check | 2 P1, 4 P2 | all six fixed at `4c5c957`, each test seen failing first; not rechecked again |
 | Frontend #68, #70, #69 (as #73) | `review-pr`, Astra lead; CodeRabbit ran on #68, rate-limited on the others | #68: 2 P2 and 5 P3, plus 2 CodeRabbit minor. #70: none. #69: 2 P3 | Docs index, matcher and test findings fixed; Cursor workflow findings declined (see In progress); #69's two fixed in #73 |
 | `unit/u5-repair` `54f4ef3..360e8e7` | Astra, review with adversarial pass | 1 P0, 4 P1, 3 P2 | all eight fixed at `2f95295`; recheck pending on the Codex reset |
+| `unit/u5-repair` recheck, then `2f95295..dc3d825` | Astra | recheck 2 P1, 1 P2; second pass 1 P1, 2 P2, 1 P3 | all fixed by `a2f5189`; the last fixes are covered by the PR review |
+| `unit/u5-blind`, and its recheck | Astra | 1 P0, 4 P1, 4 P2; recheck 1 P1, 3 P2 | all fixed by `1bd9b6b`; the last fixes are covered by the PR review |
 
 ## API spend
 
