@@ -344,7 +344,7 @@ function notCompleted(message: string): Issue {
  * A fault is a code check error or a failed verdict, and nothing else. The
  * reviewer's problems are not sent: whether one has been answered is a
  * judgement no check here can confirm, so the repair clears none, and the
- * caller reports every one that stood before it.
+ * caller reports every one that stood before it or whose words came back.
  *
  * The repaired draft is returned only when every replacement passed
  * `applyReplacements`, the documents still fit their pages, and the verify

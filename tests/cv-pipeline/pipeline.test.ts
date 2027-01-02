@@ -1375,6 +1375,53 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     assert.ok(result.issues.some((issue) => issue.code === "review_unresolved" && issue.message.includes("PROBLEM-MARKER")));
   });
 
+  // The revision takes the reviewer's words out and puts an unsupported claim in. The repair of that claim writes the words back,
+  // and the verifier passes them: it judges evidence, not the never-say list or whether the letter matches the CV.
+  const REINTRODUCED = [
+    { kind: "avoid_list", where: "cv.e0.b0", quote: "single-handedly rebuilt", written: { e0: [["E0-A single-handedly rebuilt exports", 5]] as Bullet[] }, revised: { e0: [["E0-A rebuilt exports OVERSTATED", 5]] as Bullet[] }, back: "E0-A single-handedly rebuilt exports" },
+    { kind: "mismatch", where: "letter.p0", quote: "trained the night staff", written: { letter: ["I trained the night staff."] }, revised: { letter: ["I ran the night shift OVERSTATED."] }, back: "I trained the night staff." },
+  ];
+  for (const { kind, where, quote, written, revised, back } of REINTRODUCED) {
+    it(`reports a blocking ${kind} problem again, once, when the repair writes back the words the revision took out`, async () => {
+      const { deps, requests } = harness(
+        {
+          plan: [planJson()],
+          write: [draftJson(written)],
+          review: [reviewJson([{ where, kind, quote, problem: "PROBLEM-MARKER", fix: "FIX-MARKER" }])],
+          revise: [draftJson(revised)],
+          unsupportedText: { OVERSTATED: "REASON-MARKER" },
+          repair: [repairJson([{ where, text: back }])],
+        },
+        REPAIR_ON
+      );
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "revise", "verify", "repair", "verify"]);
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), [`review_unresolved@${where}`]);
+      assert.equal(result.reviewerNotes.filter((note) => note.includes("PROBLEM-MARKER")).length, 1);
+    });
+
+    it(`reports a blocking ${kind} problem that stood before the repair once, whether its words stay or go`, async () => {
+      const standing = JSON.parse(JSON.stringify(written).replace(back, `${back} OVERSTATED`)) as DraftSpec;
+      for (const text of [back, "Something else entirely"]) {
+        const { deps } = harness(
+          {
+            plan: [planJson()],
+            write: [draftJson(standing)],
+            review: [reviewJson([{ where, kind, quote, problem: "PROBLEM-MARKER", fix: "FIX-MARKER" }])],
+            revise: [draftJson(standing)],
+            unsupportedText: { OVERSTATED: "REASON-MARKER" },
+            repair: [repairJson([{ where, text }])],
+          },
+          REPAIR_ON
+        );
+        const result = succeeded(await runCvPipeline(deps, INPUT));
+        assert.equal(result.status, "needs_review", text);
+        assert.deepEqual(codes(result), [`review_unresolved@${where}`], text);
+      }
+    });
+  }
+
   it("makes no repair call when no line is at fault, or when the repair is turned off", async () => {
     const clean = harness({ plan: [planJson()], write: [draftJson()], review: [reviewJson()] }, REPAIR_ON);
     assert.equal(succeeded(await runCvPipeline(clean.deps, INPUT)).status, "ready");

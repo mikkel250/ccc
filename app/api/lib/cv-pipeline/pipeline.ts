@@ -757,11 +757,8 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     stepIssues.push({ code: "step_failed", severity: "error", where: "verify", message: "The verify step did not complete, so the lines were not checked against their evidence." });
   }
 
-  // The reviewer's problems that the revision and the cuts left in place, settled here: the repair
-  // below is not shown them and clears none. Dropping a quoted word answers no problem, and no check
-  // can confirm that a rewrite did, so each stands at its line whatever the repaired line says. The
-  // repair moves no line, so the labels still name the same lines afterwards.
-  const standingProblems = unresolvedProblems(problems, reviewedLines, printedLines(draft));
+  // The repair below is not shown the reviewer's problems and clears none, so what it starts from is kept.
+  const linesBeforeRepair = printedLines(draft);
 
   // 8. Repair once the lines still at fault (a code check error or a failed verdict), each on its
   // own, and verify again what changed. Without the first verdicts nothing vouches for the lines a
@@ -807,6 +804,16 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     stepIssues.push(...repaired.issues);
   }
 
+  // The reviewer's problems, each reported once. One that the revision and the cuts left in place stands
+  // whatever the repaired line says: dropping a quoted word answers no problem, and no check can confirm
+  // that a rewrite did. The repair moves no line, so its label still names the same line. One that was
+  // gone stands again when the repair wrote its quoted words back.
+  const linesReturned = printedLines(draft);
+  const standingProblems = problems.flatMap((problem) => {
+    const stood = unresolvedProblems([problem], reviewedLines, linesBeforeRepair);
+    return stood.length > 0 ? stood : unresolvedProblems([problem], reviewedLines, linesReturned);
+  });
+
   // Every claim line of the draft that is returned is reported unless a verdict passed exactly what it says and cites now.
   const verifyIssues: Issue[] = verified.ok ? verdictIssues(verdicts, claimLinesOf(draft)) : [];
   for (const issue of verifyIssues) {
@@ -840,7 +847,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     orphans("layout.letter", letterLayout.inspection);
   }
 
-  // 9. Result. Reviewer problems that stood before the repair are reported, never dropped.
+  // 9. Result.
   const reviewIssues: Issue[] = standingProblems.map((problem) => ({
     code: "review_unresolved",
     severity: blocking(problem) ? "error" : "warn",
