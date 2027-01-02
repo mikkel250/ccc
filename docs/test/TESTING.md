@@ -142,7 +142,7 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 | `tests/inbox-scan-railway.test.ts` | Railway cron toml vs always-on API toml |
 | `tests/route.test.ts` | Auth, curator cutover, dual response |
 | `tests/tailor-cv-validation.test.ts` | Request body + JD size validation |
-| `tests/cv-pipeline/*.test.ts` | CV pipeline, one file per module in `app/api/lib/cv-pipeline/`: pack loading, text signals, the code check, prompts, answer parsing, the step runner, the orchestrator with stand-in models, live wiring, assembly, `.docx` builders and reader, render. Invented pack in `tests/fixtures/cv-pack/`; no model is called |
+| `tests/cv-pipeline/*.test.ts` | CV pipeline, one file per module in `app/api/lib/cv-pipeline/`: pack loading, text signals, the code check, prompts, answer parsing, the step runner, the orchestrator with stand-in models, the line repair, live wiring, assembly, `.docx` builders and reader, render. Invented pack in `tests/fixtures/cv-pack/`; no model is called |
 | `tests/cli-provider.test.ts` | `cli` provider: enable flag, hosted and CI refusal, login check, allowlisted environment, prompt on stdin only, error kinds; runs a stand-in CLI (`tests/helpers/fake-cli.ts`) |
 | `tests/cli-process.test.ts` | Spawning one CLI without a shell: stdin, output limits, and the process tree gone on timeout or abort |
 | `tests/cli-tools.test.ts` | How Claude Code's stdout and login status are read |

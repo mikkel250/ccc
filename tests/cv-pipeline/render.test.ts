@@ -76,13 +76,29 @@ describe("findOrphans", () => {
 
   it("reports a one-word last line of a wrapped paragraph", () => {
     assert.deepEqual(findOrphans(bbox([{ words: full }, { words: [["end.", 54, 75]] }]), 12), [
-      { page: 1, text: "end." },
+      { page: 1, text: "end.", paragraph: "long line end." },
     ]);
   });
 
   it("reports a one-word last line of a wrapped paragraph in the middle of a block", () => {
     const xml = bbox([{ words: full }, { words: [["end.", 68, 89]] }, { words: [["•", 54, 58], ...[["next", 68, 540] as [string, number, number]]] }]);
-    assert.deepEqual(findOrphans(xml, 12), [{ page: 1, text: "end." }]);
+    assert.deepEqual(findOrphans(xml, 12), [{ page: 1, text: "end.", paragraph: "long line end." }]);
+  });
+
+  it("gives the whole paragraph the word ends, from its first line, without its bullet glyph", () => {
+    const bullet = (first: string): [string, number, number][] => [["•", 54, 58], [first, 68, 300], ["on", 305, 540]];
+    const xml = bbox([
+      { words: bullet("Pruned") },
+      { words: [["roses.", 68, 100]] },
+      { words: bullet("Trained") },
+      { words: [["and", 68, 300], ["tied", 305, 540]] },
+      { words: [["vines.", 68, 100]] },
+      { words: bullet("Mowed") },
+    ]);
+    assert.deepEqual(findOrphans(xml, 12), [
+      { page: 1, text: "roses.", paragraph: "Pruned on roses." },
+      { page: 1, text: "vines.", paragraph: "Trained on and tied vines." },
+    ]);
   });
 
   it("does not report a one-word paragraph such as a heading inside a block", () => {
@@ -281,7 +297,7 @@ describe("render and inspect", { skip: binariesMissing }, () => {
     const inspected = await inspectPdf(result.pdf);
     assert.ok(inspected.ok);
     assert.equal(inspected.data.pages, 1);
-    assert.deepEqual(inspected.data.orphans, [{ page: 1, text: "planted." }]);
+    assert.deepEqual(inspected.data.orphans, [{ page: 1, text: "planted.", paragraph: `${"m".repeat(56)} planted.` }]);
     const text = await pdfToText(result.pdf);
     assert.ok(text.ok);
     assert.match(text.text, /Robin Example/);

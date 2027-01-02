@@ -250,6 +250,11 @@ describe("createLivePipelineDeps: the code check it wires", () => {
     assert.notDeepEqual(found(draft, { company: "Zephyrine Labs" }, planned), [], "without the role");
   });
 
+  it("decides with the loaded check config which lines may be shortened", () => {
+    assert.ok(deps.mayShorten("Wrote the export tool for the depot team"));
+    assert.ok(!deps.mayShorten("Built a prototype export tool for the depot team"));
+  });
+
   it("gives the check the role kind, so it judges what that kind prints", () => {
     const draft = cleanFixtureDraft();
     draft.cv.roles = draft.cv.roles.filter((role) => role.roleId !== "e2");

@@ -72,6 +72,8 @@ import {
   sentenceSpans,
   sharesContentWord,
   skeletonPattern,
+  statesHedge,
+  statesPeriod,
   type HedgeClass,
   type NumberSignal,
   type NumberUnit,
@@ -329,6 +331,25 @@ export function skillsFromFacts(draft: Draft, plan: Plan, pack: Pack, config: Ch
   });
 }
 
+/**
+ * True when a sound line may be reworded only to be shorter: it holds no
+ * number, period, hedge, status (proof of concept, pilot), negation or
+ * absolute, read with the same signals and config as the rest of this check.
+ * Anything of that kind could go missing in a shorter wording, and neither
+ * `checkDraft` (it reads what a line still says) nor the verifier (it allows a
+ * detail to be left out) would notice. A word that only looks like one keeps
+ * the line as it is, which costs nothing but a short last line. So does a
+ * text longer than the check reads.
+ */
+export function mayShorten(text: string, config: CheckConfig): boolean {
+  if (text.length > config.limits.maxTextChars) return false;
+  const line = normaliseText(text);
+  const { hedges, status, negations } = config.qualifiers;
+  const phrases = [...status.flatMap((entry) => entry.terms), ...negations].map(phrasePattern);
+  const patterns = [...phrases, ...config.absolutes.map((rule) => rule.pattern)];
+  return extractNumbers(line).length === 0 && !statesPeriod(line) && !statesHedge(line, hedges) && !patterns.some((pattern) => compilePattern(pattern).test(line));
+}
+
 export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckContext): Issue[] {
   const { config } = ctx;
   const { limits } = config;
@@ -409,6 +430,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     return disallowedCharacters(superscripts + normaliseText(fact.text).replace(/[\r\n]+/g, " "), extraCharacters);
   }
 
+  /** The absolute claims a text makes. Rules sharing an id are one absolute; a `noun` group makes the noun part of the claim. */
   function absoluteClaims(text: string): { key: string; quote: string; start: number; end: number }[] {
     return absolutes.flatMap(({ id, pattern }) =>
       [...text.matchAll(pattern)].map((match) => ({

@@ -8,7 +8,7 @@
  * Tolerant by design: an id the pack does not have is left out, not thrown.
  * The code check reports it, and the draft is still returned for review.
  */
-import { isPrintableLink } from "./printable";
+import { foldWhiteSpace, isPrintableLink } from "./printable";
 import type { PrintableCv, PrintableLetter, PrintableRole, PrintableSection } from "./printable";
 import type { CvSectionId, Draft, DraftLine, DraftRole, DraftSideProject, Pack, PackRole, Plan, RoleKind } from "./types";
 
@@ -42,11 +42,6 @@ export interface AssembledDocuments {
 const CONTACT_SEPARATOR = " | ";
 const SKILL_SEPARATOR = ", ";
 
-/** One line of text: runs of whitespace (line breaks included) become a single space. */
-function tidy(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 const HAS_HTTP_SCHEME = /^https?:\/\//i;
 /** A host with a dot, then an optional path; nothing a URL may not hold. */
 const BARE_WEB_ADDRESS = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#][^\s<>"{}|\\^`[\]]*)?$/i;
@@ -60,6 +55,21 @@ function webUrl(raw: string): string {
   const url = raw.trim();
   const candidate = HAS_HTTP_SCHEME.test(url) ? url : BARE_WEB_ADDRESS.test(url) ? `https://${url}` : "";
   return isPrintableLink(candidate) ? candidate : "";
+}
+
+/**
+ * The site a web address names: its host name without `www.` and without the
+ * final suffix (`www.site.example/me` gives `site`), in lower case. It is
+ * read from the parsed host, so a name in a path, a query or a longer host
+ * (`site.other.example`) never counts. Empty when `raw` is not a web address.
+ */
+function siteName(raw: string): string {
+  const url = webUrl(raw);
+  if (url === "") return "";
+  // `webUrl` returns only what `isPrintableLink` passed, and that parses.
+  const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  const suffixAt = host.lastIndexOf(".");
+  return suffixAt > 0 ? host.slice(0, suffixAt) : "";
 }
 
 /** Only copied prose gets this edit. Never rewrite a link target, address or model claim. */
@@ -77,9 +87,13 @@ type CopiedFields = Pick<Pack, "name" | "contact" | "roles" | "sideProjects" | "
 /** The checker and both documents must see the same selected and formatted pack fields. */
 export function copiedFields(pack: Pack, plan: Plan, kind: RoleKind): CopiedFields {
   const shows = (section: CvSectionId): boolean => kind.sectionOrder.includes(section) && !kind.omitSections.includes(section);
+  // A configured label names a link by its exact label or by the site its target goes to. A pack's
+  // label is often the address itself, but it is read as one only when the link has no target: a
+  // label that names one site over a target on another must not pass for the site it names.
   const labels = kind.contactLinkLabels?.map((label) => label.trim().toLowerCase());
+  const namesOf = (link: { label: string; url: string }): string[] => [link.label.trim().toLowerCase(), siteName(link.url.trim() === "" ? link.label : link.url)];
   const links = pack.contact.links
-    .filter((link) => !labels || labels.includes(link.label.trim().toLowerCase()))
+    .filter((link) => !labels || namesOf(link).some((name) => name !== "" && labels.includes(name)))
     .map((link) => ({ label: copiedText(link.label), url: webUrl(link.url) }));
   const planned = new Map(plan.roles.map((role) => [role.roleId, role.treatment]));
   const roles = pack.roles
@@ -104,18 +118,18 @@ export function copiedFields(pack: Pack, plan: Plan, kind: RoleKind): CopiedFiel
 }
 
 function texts(lines: DraftLine[] | undefined): string[] {
-  return (lines ?? []).map((line) => tidy(line.text)).filter((text) => text !== "");
+  return (lines ?? []).map((line) => foldWhiteSpace(line.text)).filter((text) => text !== "");
 }
 
 function printableRole(role: PackRole, draft: DraftRole): PrintableRole {
-  const blurb = draft.blurb ? tidy(draft.blurb.text) : "";
+  const blurb = draft.blurb ? foldWhiteSpace(draft.blurb.text) : "";
   return {
     title: role.title,
     years: role.years,
     ...(blurb ? { blurb } : {}),
     projects: (draft.projects ?? []).map((project) => {
-      const tech = project.tech ? tidy(project.tech.text) : "";
-      return { heading: tidy(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
+      const tech = project.tech ? foldWhiteSpace(project.tech.text) : "";
+      return { heading: foldWhiteSpace(project.heading.text), ...(tech ? { tech } : {}), bullets: texts(project.bullets) };
     }),
     bullets: texts(draft.bullets),
   };
@@ -134,7 +148,10 @@ interface PrintSelection {
  * The one place that decides which drafted roles and projects print, and in
  * what order. Roles follow the master CV's order, once each, unless the plan
  * leaves them out; a role, project or side project the pack does not have is
- * never printed. Bullet lists are the draft's own arrays.
+ * never printed. Inside a role, projects follow the plan's `subroleIds`
+ * ("best first"), not the order the writer returned them in; one the plan
+ * does not list comes after, in the writer's order. Bullet lists are the
+ * draft's own arrays.
  */
 function selectPrinted(draft: Draft, plan: Plan, fields: CopiedFields, roleKind: RoleKind): PrintSelection {
   const split = roleKind.additionalExperienceHeading !== undefined;
@@ -144,7 +161,11 @@ function selectPrinted(draft: Draft, plan: Plan, fields: CopiedFields, roleKind:
     const found = draft.cv.roles.find((candidate) => candidate.roleId === source.id);
     if (!found) continue;
     const subroleIds = new Set(source.subroles.map((subrole) => subrole.id));
-    const drafted: DraftRole = found.projects ? { ...found, projects: found.projects.filter((project) => subroleIds.has(project.subroleId)) } : found;
+    const bestFirst = plan.roles.find((role) => role.roleId === source.id)?.subroleIds ?? [];
+    const rank = (subroleId: string): number => (bestFirst.includes(subroleId) ? bestFirst.indexOf(subroleId) : bestFirst.length);
+    // `sort` is stable, so projects of one rank keep the writer's order.
+    const projects = found.projects?.filter((project) => subroleIds.has(project.subroleId)).sort((a, b) => rank(a.subroleId) - rank(b.subroleId));
+    const drafted: DraftRole = projects ? { ...found, projects } : found;
     roles.push({ source, drafted, additional: split && secondSection.has(source.id) });
   }
   const sideProjects = fields.sideProjects.flatMap((source) => {
@@ -182,7 +203,7 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   const { name, contact } = fields;
   const { links } = contact;
   const contactLine = [contact.location, contact.phone, contact.email].filter((part) => part !== "").join(CONTACT_SEPARATOR);
-  const summary = omitted.has("summary") ? "" : tidy(draft.cv.summary.text);
+  const summary = omitted.has("summary") ? "" : foldWhiteSpace(draft.cv.summary.text);
 
   const selection = selectPrinted(draft, plan, fields, roleKind);
   const printedRoles = (additional: boolean): PrintableRole[] =>
@@ -197,7 +218,7 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
     bullets: texts(drafted.bullets),
   }));
   const groups = draft.cv.skills
-    .map((group) => ({ category: tidy(group.category), items: group.items.map(tidy).filter((item) => item !== "") }))
+    .map((group) => ({ category: foldWhiteSpace(group.category), items: group.items.map(foldWhiteSpace).filter((item) => item !== "") }))
     .filter((group) => group.items.length > 0);
   const education = fields.education.filter((entry) => draft.cv.educationIds.includes(entry.id)).map((entry) => entry.text);
   const certifications = fields.certifications.filter((entry) => draft.cv.certificationIds.includes(entry.id)).map((entry) => entry.text);
@@ -222,7 +243,7 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
     }
   }
 
-  const headline = tidy(draft.cv.headline);
+  const headline = foldWhiteSpace(draft.cv.headline);
   const cv: PrintableCv = { name, headline, contactLine, links, summary, sections };
 
   const shows = (id: string): boolean => printed.has(id);
@@ -247,8 +268,8 @@ export function assembleDocuments(draft: Draft, plan: Plan, pack: Pack, roleKind
   };
 
   if (!draft.letter) return { cv, curatedJson };
-  const greeting = tidy(draft.letter.greeting);
-  const closing = tidy(draft.letter.closing);
+  const greeting = foldWhiteSpace(draft.letter.greeting);
+  const closing = foldWhiteSpace(draft.letter.closing);
   const paragraphs = texts(draft.letter.paragraphs);
   const letter: PrintableLetter = { name, contactLine, links, greeting, paragraphs, closing, signature: name };
   return { cv, letter, letterText: [greeting, ...paragraphs, `${closing}\n${name}`].join("\n\n"), curatedJson };

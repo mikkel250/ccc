@@ -364,7 +364,11 @@ function orphansOf(pages: LayoutPage[], maxChars: number): PdfInspection["orphan
         if (i === 0 || row.words.length !== 1 || [...word.text].length > maxChars) return;
         if (!wraps(rows[i - 1], row, columnRight)) return;
         if (i + 1 < rows.length && wraps(row, rows[i + 1], columnRight)) return;
-        orphans.push({ page: index + 1, text: word.text });
+        let start = i - 1;
+        while (start > 0 && wraps(rows[start - 1], rows[start], columnRight)) start--;
+        const words = rows.slice(start, i + 1).flatMap((paragraphRow) => paragraphRow.words.map((entry) => entry.text));
+        if (BULLET_GLYPH.test(words[0])) words.shift();
+        orphans.push({ page: index + 1, text: word.text, paragraph: words.join(" ") });
       });
     }
   });
