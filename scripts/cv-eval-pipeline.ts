@@ -1,6 +1,6 @@
 /**
  * Runs the CV pipeline in-process on every JD in the private eval set and
- * writes the documents and the run record under tmp/eval/<name>/ (gitignored).
+ * writes the documents, the posting used and the run record under tmp/eval/<name>/ (gitignored).
  * Manual, live-model, not part of npm test.
  *
  * Usage:
@@ -34,6 +34,7 @@ import {
   argValue,
   caseConsoleLine,
   disableTracing,
+  EVAL_ROOT,
   evalFailureLine,
   EvalSetupError,
   isSafePathComponent,
@@ -63,7 +64,7 @@ async function main(): Promise<void> {
   }
   const packDir = resolve(getCvPackDir());
   const setPath = resolve(argValue("--set") ?? join(packDir, "eval-set.json"));
-  const outDir = resolve("tmp/eval", name);
+  const outDir = join(EVAL_ROOT, name);
   const only = new Set((argValue("--only") ?? "").split(",").filter(Boolean));
   const parallel = positiveIntegerArg("--parallel", 1);
 
@@ -88,9 +89,12 @@ async function main(): Promise<void> {
     const dir = makeCaseDir(outDir, evalCase.id, RUN_FLAG);
     made.add(dir);
     const write = (file: string, data: string | Uint8Array): void => writeNewFile(dir, file, data, RUN_FLAG);
+    // The posting file can change before another run, and a comparison of the two must be able to tell.
+    const posting = readFileSync(resolve(evalCase.jd));
+    write("posting.txt", posting);
     const started = Date.now();
     const result = await runCvPipeline(deps, {
-      jobDescription: readFileSync(resolve(evalCase.jd), "utf8"),
+      jobDescription: posting.toString("utf8"),
       company: evalCase.company,
       role: evalCase.role,
       roleKind: evalCase.roleKind,

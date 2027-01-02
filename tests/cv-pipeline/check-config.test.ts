@@ -1,6 +1,6 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCheckConfigDir, getCheckLimits, loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
@@ -50,6 +50,15 @@ describe("loadCheckConfig", () => {
     );
     rmSync(dir, { recursive: true });
     await assert.rejects(loadCheckConfig(withFile("exempt-terms.json", '{"exempt":[]}')), /exempt-terms\.json/);
+  });
+
+  it("refuses qualifiers without the words that keep a line from being shortened", async () => {
+    const shipped: Record<string, unknown> = JSON.parse(readFileSync(join(SHIPPED, "qualifiers.json"), "utf8"));
+    for (const list of ["negations", "keptWords"]) {
+      const rest = Object.fromEntries(Object.entries(shipped).filter(([name]) => name !== list));
+      await assert.rejects(loadCheckConfig(withFile("qualifiers.json", JSON.stringify(rest))), new RegExp(`qualifiers\\.json ${list}`));
+      rmSync(dir, { recursive: true });
+    }
   });
 
   it("loads the known tools, the hedge abbreviations and the coordination words", async () => {

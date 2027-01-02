@@ -154,7 +154,13 @@ export interface RoleKind {
    * section under this heading, straight after the first (e.g. "Additional Experience").
    */
   additionalExperienceHeading?: string;
-  /** Contact link labels to include (case-insensitive). Omitted means all, [] means none. */
+  /**
+   * Contact links to include, each named by its exact label or by the site
+   * its target goes to (the host without `www.` and the final suffix:
+   * `LinkedIn` keeps a link to `linkedin.com/...`). A label that is itself an
+   * address is read as one only when the link has no target. Case-insensitive.
+   * Omitted means all, [] means none.
+   */
   contactLinkLabels?: string[];
   /** Sections never printed for this kind. */
   omitSections: CvSectionId[];
@@ -293,6 +299,7 @@ export type IssueCode =
   | "cv_over_page_limit"
   | "letter_over_page_limit"
   | "orphan_line"
+  | "cv_under_target"
   | "layout_unverified"
   | "review_unresolved"
   | "claim_unsupported"
@@ -327,10 +334,21 @@ export interface UnsupportedLine {
   reason: string;
 }
 
+/** One line as the repair step rewrote it: the label of the line it replaces, and what stands there instead. */
+export interface LineReplacement {
+  where: string;
+  text: string;
+  factIds: string[];
+}
+
 export interface PdfInspection {
   pages: number;
-  /** Lines holding a single short word at the end of a paragraph. */
-  orphans: { page: number; text: string }[];
+  /**
+   * Lines holding a single short word at the end of a paragraph. `paragraph`
+   * is the whole paragraph as printed, words joined by single spaces, without
+   * a leading bullet glyph: it is how the line of the draft is found again.
+   */
+  orphans: { page: number; text: string; paragraph: string }[];
   /** Number of text lines on the last page. */
   lastPageLines: number;
 }
@@ -339,7 +357,7 @@ export interface PdfInspection {
 // Telemetry and result
 // ---------------------------------------------------------------------------
 
-export type PipelineStepName = "plan" | "write" | "review" | "revise" | "trim" | "verify";
+export type PipelineStepName = "plan" | "write" | "review" | "revise" | "trim" | "verify" | "repair";
 
 export interface StepTelemetry {
   step: PipelineStepName;

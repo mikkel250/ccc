@@ -24,10 +24,11 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │           │   ├── check-config.ts # loadCheckConfig — config/cv/*.json word lists and patterns
 │           │   ├── text-signals.ts # Numbers, years, hedges and terms read from text
 │           │   ├── check.ts      # checkDraft — code check of a draft against its cited facts
-│           │   ├── prompts.ts    # Prompt builders: plan, write, review, revise, verify
-│           │   ├── parse.ts      # Model answer to validated Plan, Draft, review, verify
+│           │   ├── prompts.ts    # Prompt builders: plan, write, review, revise, verify, repair
+│           │   ├── parse.ts      # Model answer to validated Plan, Draft, review, verify, repair
 │           │   ├── step-runner.ts # One model step over a chain of models + telemetry rows
 │           │   ├── pipeline.ts   # runCvPipeline — the orchestrator
+│           │   ├── repair.ts     # repairOnce — one line-level repair after verify
 │           │   ├── live.ts       # createLivePipelineDeps — pack, chat(), check, builders, renderer
 │           │   ├── assemble.ts   # Draft + pack to PrintableCv / PrintableLetter
 │           │   ├── printable.ts  # Printable types and the printable-text rule
@@ -91,6 +92,7 @@ Canonical project tree for the CV Tailoring API. The tree is the source of truth
 │   ├── cv-eval-set.ts             # Shared by the CV eval scripts: eval set, flags, stop signals
 │   ├── cv-eval-baseline.ts        # Manual: single-call tailor on the private eval set → tmp/eval/
 │   ├── cv-eval-pipeline.ts        # Manual: CV pipeline on the private eval set → tmp/eval/<name>/
+│   ├── cv-eval-blind.ts           # Manual: blind comparison of two eval runs
 │   ├── e2e-tailor-cv.ts           # npm run smoke — live API + artifacts
 │   ├── gmail-auth.ts              # npm run gmail:auth — mint GMAIL_REFRESH_TOKEN
 │   ├── gmail-list.ts              # npm run gmail:list — labeled message ids

@@ -49,5 +49,10 @@
     { "id": "demo", "label": "demo", "terms": ["demo", "demos"] },
     { "id": "staging", "label": "staging", "terms": ["staging"] },
     { "id": "beta", "label": "beta", "terms": ["beta"] }
-  ]
+  ],
+  "negations": [
+    "not", "no", "nor", "none", "neither", "nobody", "nothing", "never", "without", "cannot", "can't", "couldn't", "didn't", "doesn't", "don't",
+    "hadn't", "hasn't", "haven't", "isn't", "aren't", "wasn't", "weren't", "won't", "wouldn't", "shouldn't"
+  ],
+  "keptWords": ["only", "first", "all", "planned", "in progress"]
 }

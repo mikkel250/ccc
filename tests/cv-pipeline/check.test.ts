@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assembleDocuments } from "../../app/api/lib/cv-pipeline/assemble";
-import { checkDraft, printableStrings, skillsFromFacts, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
+import { checkDraft, mayShorten, printableStrings, skillsFromFacts, type CheckContext } from "../../app/api/lib/cv-pipeline/check";
 import { loadRoleKinds } from "../../app/api/lib/cv-pipeline/role-kinds";
 import { loadCheckConfig } from "../../app/api/lib/cv-pipeline/check-config";
 import { loadPack, packFromSources } from "../../app/api/lib/cv-pipeline/pack";
@@ -1153,6 +1153,41 @@ describe("skillsFromFacts", () => {
     assert.deepEqual(skillsFromFacts(draft, { ...plan, factIds }, pack, ctx.config), [
       { where: "cv.skills.0", skills: ["server-side caching", "Terraform"], factIds: [] },
     ]);
+  });
+});
+
+describe("mayShorten", () => {
+  const may = (text: string) => mayShorten(text, ctx.config);
+
+  it("lets a plain line be shortened", () => {
+    for (const text of ["Led the planning meeting for the whole depot team", "Wrote the handover guide new drivers still use", "I build tools for small teams."]) assert.ok(may(text), text);
+  });
+
+  const signals: Record<string, string[]> = {
+    "a number": ["Served 40 depots", "Led a team of five", "Cut costs by a third", "Joined in 2019"],
+    "a period, with or without a number": ["Ran the weekly rota", "Reviewed each route twice a year", "Wrote one report per quarter", "Checked stock every day"],
+    "a hedge, with or without a number": ["Moved nearly the whole fleet", "Saved an estimated month of work", "Handled up to a full depot", "Kept the queue under control"],
+    "a status": ["Built a proof of concept for route planning", "Ran the pilot of the new rota", "Shipped the tool to staging"],
+    "an absolute or status the verifier names and no other rule reads": [
+      "Served as the only engineer supporting the migration team",
+      "Wrote the first handover guide for the depot",
+      "Mapped the planned move to the new billing tool",
+      "Led the move to the new billing tool, in progress",
+      "Led the in-progress move to the new billing tool",
+      "Answered for it all",
+      "Shipped it with zero fuss",
+    ],
+    "a negation": ["Did not miss a delivery", "Ran releases without a handover", "Took no shortcuts", "Made sure drivers didn\u2019t wait", "Used neither vendor"],
+    "an absolute": ["Never missed a handoff and never lost a parcel", "Moved every customer", "Kept a flawless record", "Trained all the drivers"],
+  };
+  for (const [kind, texts] of Object.entries(signals)) {
+    it(`keeps a line that holds ${kind} as it is`, () => {
+      for (const text of texts) assert.ok(!may(text), text);
+    });
+  }
+
+  it("keeps a line longer than the check reads as it is, whatever it says", () => {
+    assert.ok(!may("word ".repeat(ctx.config.limits.maxTextChars)));
   });
 });
 

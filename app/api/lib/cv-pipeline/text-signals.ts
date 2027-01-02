@@ -320,6 +320,12 @@ const PERIOD_WORDS: Record<string, string> = {
 };
 const PERIOD_WORD_LIST = Object.keys(PERIOD_WORDS).join("|");
 const PERIOD_UNITS: Record<string, string> = { annum: "year", y: "year", qtr: "quarter", q: "quarter", d: "day" };
+/** `/yr`, ` a year`, ` per working day`, but not ` a year later`. */
+const PERIOD_UNIT =
+  "(?:\\s*\\/\\s*|[\\s-]+(?:per|each|every|an?(?![\\s-]+(?:second|sec|s|minute|min)\\b))[\\s-]+)" +
+  "(?:(?:single|working|business|calendar)\\s+)?" +
+  "(?<unit>years?|yrs?|y|annum|quarters?|qtr|q|months?|mos?|weeks?|wks?|days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s)\\b" +
+  "(?!\\s+(?:later|ago|earlier|early)\\b)";
 /**
  * A period right after an amount or the words it counts: `/yr`, `a year`,
  * `per working day`, `annually`; after `(est.)`, `or so` or a short `in vendor
@@ -329,10 +335,7 @@ const PERIOD_UNITS: Record<string, string> = { annum: "year", y: "year", qtr: "q
 const PERIOD_AFTER = new RegExp(
   "\\+?(?:\\s*\\([^()\\n]{0,30}\\)|\\s+or\\s+(?:so|more|less|fewer))?" +
     "(?:\\s+(?:in|of|from|for|on|across)(?:\\s+\\p{L}+){1,3}?)?" +
-    "(?:(?:\\s*\\/\\s*|[\\s-]+(?:per|each|every|an?(?![\\s-]+(?:second|sec|s|minute|min)\\b))[\\s-]+)" +
-    "(?:(?:single|working|business|calendar)\\s+)?" +
-    "(?<unit>years?|yrs?|y|annum|quarters?|qtr|q|months?|mos?|weeks?|wks?|days?|d|hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s)\\b" +
-    `(?!\\s+(?:later|ago|earlier|early)\\b)|[\\s-]+(?<word>${PERIOD_WORD_LIST})\\b)`,
+    `(?:${PERIOD_UNIT}|[\\s-]+(?<word>${PERIOD_WORD_LIST})\\b)`,
   "iuy"
 );
 /** `monthly savings: $120K`, `monthly savings of about $120K`; before an amount of money also `cut monthly spend by $120K`. */
@@ -340,6 +343,7 @@ const PERIOD_BEFORE = new RegExp(
   `(?<![\\p{L}\\p{N}])(${PERIOD_WORD_LIST})(?:(?:\\s+\\p{L}+){1,2}\\s+(of|by)\\s+|(?:\\s+\\p{L}+){0,2}\\s*:\\s*)(?:[\\p{L}.]+\\s+){0,3}~?$`, "iu"
 );
 const PERIOD_NEAR = new RegExp(`(?<![\\p{L}\\p{N}])(?:${PERIOD_WORD_LIST})(?![\\p{L}\\p{N}])`, "giu");
+const PERIOD_ANYWHERE = new RegExp(`${PERIOD_UNIT}|${PERIOD_NEAR.source}`, "iu");
 /** Characters before an amount searched for its period. */
 const PERIOD_LOOK_BACK_CHARS = 60;
 const MONEY_UNITS: ReadonlySet<NumberUnit> = new Set(["usd", "eur", "gbp", "jpy"]);
@@ -354,6 +358,11 @@ function periodAfter(text: string, from: number, counted: number): { period: str
     if (found && period !== undefined) return { period, end: found.index + found[0].length };
   }
   return undefined;
+}
+
+/** True when a text states a period anywhere, with an amount or without one ("the weekly rota", "twice a year"). */
+export function statesPeriod(text: string): boolean {
+  return PERIOD_ANYWHERE.test(` ${normaliseText(text)}`);
 }
 
 /** The words after a number that say what it counts, up to the first stop word, number or punctuation mark. */
@@ -1002,6 +1011,12 @@ function listIsClosed(text: string, numbers: NumberSignal[], index: number, conf
   const answer = closed.get(last) ?? joinerBefore(text, numbers, last, config) !== undefined;
   for (let i = index; i <= last; i++) closed.set(i, answer);
   return answer;
+}
+
+/** True when a text holds a hedge word of any class, next to a number or not. */
+export function statesHedge(text: string, config: HedgeConfig): boolean {
+  const words = config.classes.flatMap((c) => [...c.before, ...(c.wide ?? []), ...c.after].map((phrase) => ({ phrase, classId: c.id })));
+  return consume(normaliseText(text), [...config.ignore.map((phrase) => ({ phrase })), ...words]).size > 0;
 }
 
 function hedgesAround(

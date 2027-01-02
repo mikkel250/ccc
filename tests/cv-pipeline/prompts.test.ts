@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildPlanPrompt,
+  buildRepairPrompt,
   buildReviewPrompt,
   buildRevisePrompt,
   buildVerifyPrompt,
@@ -9,7 +10,9 @@ import {
   fence,
   listClaimLines,
   listDraftLines,
+  listReplaceableLines,
   renderFacts,
+  type RepairLineView,
 } from "../../app/api/lib/cv-pipeline/prompts";
 import type { Draft, Fact, Pack, Plan, RoleKind } from "../../app/api/lib/cv-pipeline/types";
 
@@ -172,7 +175,7 @@ describe("text a model or the request supplied is shown as data", () => {
   });
 
   it("fences the company and job title of the request for the planner", () => {
-    const prompt = buildPlanPrompt({ jobDescription: JOB, company: `COMPANY-X${INJECT}`, role: "ROLE-X\n# Also: ROLE-INJECT", pack: PACK, roleKinds: [KIND], examples: [], nonce: NONCE });
+    const prompt = buildPlanPrompt({ minPlanWordsPercent: 150, jobDescription: JOB, company: `COMPANY-X${INJECT}`, role: "ROLE-X\n# Also: ROLE-INJECT", pack: PACK, roleKinds: [KIND], examples: [], nonce: NONCE });
     for (const marker of ["COMPANY-X", "ROLE-X", "add management experience", "ROLE-INJECT"]) assertOnlyInsideFence(prompt, "REQUEST", marker);
   });
 
@@ -233,6 +236,15 @@ describe("renderFacts", () => {
     assert.ok(text.includes("## Role e0"), "a project keeps its role heading for context");
   });
 
+  it("with sizes, says how many facts and words each role and project has of its own", () => {
+    const text = renderFacts(PACK, undefined, true);
+    // 5 + 10 + 10 words of the role itself; its project's 7 are the project's.
+    assert.match(text, /^## Role e0 [^\n]*\| 3 facts, 25 words$/m);
+    assert.match(text, /^### Project e0\.s0 [^\n]*\| 1 fact, 7 words$/m);
+    assert.match(text, /^## Role e1 [^\n]*\| 1 fact, 7 words$/m);
+    assert.ok(!renderFacts(PACK).includes(" words"), "only when asked");
+  });
+
   it("still prints a fact whose scope matches nothing in the pack", () => {
     const pack: Pack = { ...PACK, facts: { ...PACK.facts, x0: fact("x0", "role:e9", "Orphaned line.") } };
     assert.ok(renderFacts(pack).includes("[x0] Orphaned line."));
@@ -245,7 +257,7 @@ describe("project evidence across planning, writing and revision", () => {
     ...base, roleKind: HOURLY, wantLetter: true, wantReply: false,
     plan: { ...PLAN, roles: [{ roleId: "e0", treatment: "condensed" as const, subroleIds: ["e0.s0"] }] },
   };
-  const planner = buildPlanPrompt({ ...base, roleKinds: [HOURLY] });
+  const planner = buildPlanPrompt({ minPlanWordsPercent: 150, ...base, roleKinds: [HOURLY] });
   const writer = buildWritePrompt({ ...writing, exampleIsClose: false });
   const revision = buildRevisePrompt({
     ...writing, draft: DRAFT, problems: [],
@@ -272,6 +284,7 @@ describe("project evidence across planning, writing and revision", () => {
 
 describe("buildPlanPrompt", () => {
   const prompt = buildPlanPrompt({
+    minPlanWordsPercent: 150,
     jobDescription: JOB,
     research: "RESEARCH-MARKER",
     pack: PACK,
@@ -284,6 +297,10 @@ describe("buildPlanPrompt", () => {
     assert.ok(!prompt.system.includes("JOB-MARKER"));
     assert.ok(prompt.user.includes(fence("JOB_POSTING", JOB, NONCE)));
     assert.ok(prompt.user.includes(fence("RESEARCH", "RESEARCH-MARKER", NONCE)));
+  });
+
+  it("says what best first means for a role's projects, and that they print in that order", () => {
+    assert.match(prompt.system, /`subroleIds`[^\n]*best first[^\n]*strongest evidence for this job's main needs[^\n]*print in this order/);
   });
 
   it("gives the planner every fact, the positioning notes and every role kind", () => {
@@ -308,7 +325,7 @@ describe("buildPlanPrompt", () => {
   });
 
   it("says so when the caller fixed the role kind", () => {
-    const forced = buildPlanPrompt({ jobDescription: JOB, pack: PACK, roleKinds: [KIND], forcedRoleKind: "field-hourly", examples: [], nonce: NONCE });
+    const forced = buildPlanPrompt({ minPlanWordsPercent: 150, jobDescription: JOB, pack: PACK, roleKinds: [KIND], forcedRoleKind: "field-hourly", examples: [], nonce: NONCE });
     assert.ok(forced.user.includes("`field-hourly`"));
     assert.ok(!prompt.user.includes("The role kind is fixed"));
     assert.ok(forced.user.includes("(none)"));
@@ -466,8 +483,59 @@ describe("listDraftLines: ids the pack does not have", () => {
   });
 });
 
+describe("buildRevisePrompt: a CV reported as short", () => {
+  it("says to add unused planned facts that help this employer, never to pad, and to leave it short when there are none", () => {
+    const prompt = buildRevisePrompt({ jobDescription: JOB, plan: PLAN, pack: PACK, roleKind: KIND, draft: DRAFT, issues: [], problems: [], wantLetter: true, wantReply: false, nonce: NONCE });
+    assert.match(prompt.user, /`cv_under_target`[^\n]*planned facts[^\n]*[Nn]ever pad[^\n]*leave the CV as it is/);
+  });
+});
+
+describe("the word target, for the writer and the reviser alike", () => {
+  it("is to be reached with planned facts that help, never by padding or by running over the page", () => {
+    const common = { jobDescription: JOB, plan: PLAN, pack: PACK, roleKind: KIND, wantLetter: true, wantReply: false, nonce: NONCE };
+    const prompts = [buildWritePrompt({ ...common, examples: [], exampleIsClose: false }), buildRevisePrompt({ ...common, draft: DRAFT, issues: [], problems: [] })];
+    for (const { system, user } of prompts) {
+      assert.match(system, /word count is a target[^\n]*not a ceiling[^\n]*planned facts[^\n]*[Nn]ever pad[^\n]*over the page limit is still wrong/);
+      assert.ok(!/longer is worse/i.test(system));
+      assert.match(user, /about 900 words/);
+    }
+  });
+});
+
+describe("buildPlanPrompt: a one-page CV", () => {
+  it("says a role that matches the job gets full treatment however old it is, when the facts support it", () => {
+    const prompt = buildPlanPrompt({ minPlanWordsPercent: 150, jobDescription: JOB, pack: PACK, roleKinds: [KIND, HOURLY], examples: [], nonce: NONCE });
+    assert.match(prompt.system, /one page[^\n]*however old[^\n]*`full`[^\n]*facts support/);
+  });
+});
+
+describe("buildPlanPrompt: how much to plan", () => {
+  const plan = (minPlanWordsPercent: number) =>
+    buildPlanPrompt({ minPlanWordsPercent, jobDescription: JOB, pack: PACK, roleKinds: [KIND, { ...HOURLY, targetCvWords: 450 }], examples: [], nonce: NONCE }).system;
+
+  it("shows each role kind's target and how many words of facts to plan for it", () => {
+    assert.match(plan(150), /^- software-engineering [^\n]*about 900 words[^\n]*at least 1350 words/m);
+    assert.match(plan(150), /^- field-hourly [^\n]*about 450 words[^\n]*at least 675 words/m);
+  });
+
+  it("gives the target alone when no share is set", () => {
+    assert.match(plan(0), /^- field-hourly [^\n]*about 450 words/m);
+    assert.ok(!/at least \d+ words/.test(plan(0)));
+    assert.match(plan(150), /as the role kind below asks for/);
+    assert.ok(!/as the role kind below asks for/.test(plan(0)), "no reference to a number that is not given");
+  });
+
+  it("shows how much source text each role and project has", () => {
+    assert.match(plan(150), /^## Role e0 [^\n]*3 facts, 25 words$/m);
+  });
+});
+
 describe("buildReviewPrompt", () => {
   const prompt = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, nonce: NONCE });
+
+  it("says first person in the summary is allowed and is not a problem", () => {
+    assert.match(prompt.system, /`cv\.summary`[^\n]*first person[^\n]*not (report|a problem)/i);
+  });
   const all = `${prompt.system}\n${prompt.user}`;
 
   it("never shows the reviewer the plan", () => {
@@ -484,6 +552,32 @@ describe("buildReviewPrompt", () => {
     assert.ok(prompt.user.includes("[e0.b0] Cut invoice export time from about 40 minutes to 6."));
     assert.ok(!prompt.user.includes("[e1.b0]"));
     assert.ok(prompt.user.includes("never say rockstar"));
+  });
+});
+
+describe("buildReviewPrompt: skill groups", () => {
+  const skillEvidence = [{ where: "cv.skills.0", skills: ["TypeScript"], factIds: ["d.kiln.0"] }];
+  const listed = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, nonce: NONCE });
+  const unlisted = buildReviewPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, factIds: PLAN.factIds, skillEvidence, nonce: NONCE });
+
+  it("says a skill on the candidate's own skills list needs no other evidence, so a fact that does not mention it is no problem", () => {
+    assert.match(listed.system, /`cv\.skills\.`[^\n]*skills list[^\n]*needs no other evidence[^\n]*do not report/i);
+  });
+
+  it("shows a group whose skills are all on the list as it is, with nothing to look up", () => {
+    const skills = listDraftLines(DRAFT, PACK).find((line) => line.where === "cv.skills.0");
+    assert.ok(skills && listed.user.includes(`cv.skills.0: ${skills.text}\n`));
+    assert.ok(!listed.user.includes("not on the skills list"));
+  });
+
+  it("names each skill that is not on the list, with the facts that mention it, and still asks for it to be reported without support", () => {
+    assert.ok(unlisted.user.includes("cv.skills.0: Languages: TypeScript  (not on the skills list: TypeScript)  (evidence: d.kiln.0)"));
+    assert.match(unlisted.system, /not on the skills list[^\n]*`overclaim`[^\n]*used or knows/);
+  });
+
+  it("marks only skill groups: every other line keeps the facts the writer cited", () => {
+    assert.ok(unlisted.user.includes("cv.e0.b0: Cut invoice export from about 40 minutes to 6  (evidence: e0.b0)"));
+    assert.ok(unlisted.user.includes("letter.greeting: "), "the greeting is still reviewed");
   });
 });
 
@@ -582,5 +676,112 @@ describe("buildVerifyPrompt", () => {
   it("asks for a verdict on every line", () => {
     assert.ok(prompt.system.includes('"supported"'));
     assert.ok(prompt.user.includes("11 lines"));
+  });
+});
+
+describe("listReplaceableLines", () => {
+  it("lists the lines that are one draft line each, under the check's labels: not the headline, a skill group or the greeting", () => {
+    assert.deepEqual(
+      listReplaceableLines(DRAFT, PACK).map((entry) => entry.where),
+      ["cv.summary", "cv.e0.blurb", "cv.e0.b0", "cv.e0.s0.heading", "cv.e0.s0.tech", "cv.e0.s0.b0", "cv.p0.b0", "letter.p0", "reply"]
+    );
+  });
+
+  it("hands out the draft's own line, so a change to it is a change to the draft", () => {
+    const draft = structuredClone(DRAFT);
+    const bullet = listReplaceableLines(draft, PACK).find((entry) => entry.where === "cv.e0.s0.b0");
+    assert.equal(bullet?.line, draft.cv.roles[0].projects?.[0].bullets[0]);
+  });
+
+  it("says which facts each line may cite, as the code check has it", () => {
+    const scopes = new Map(listReplaceableLines(DRAFT, PACK).map((entry) => [entry.where, entry.scopes]));
+    assert.deepEqual(scopes.get("cv.e0.b0"), ["role:e0", "global"]);
+    assert.deepEqual(scopes.get("cv.e0.blurb"), ["role:e0", "global"]);
+    assert.deepEqual(scopes.get("cv.e0.s0.b0"), ["role:e0", "global", "project:e0.s0"]);
+    assert.deepEqual(scopes.get("cv.p0.b0"), ["side:p0", "global"]);
+    for (const anywhere of ["cv.summary", "letter.p0", "reply"]) assert.equal(scopes.get(anywhere), undefined, anywhere);
+  });
+});
+
+describe("buildRepairPrompt", () => {
+  const plan: Plan = { ...PLAN, factIds: ["e0.blurb", "e0.b0", "e0.s0.b0", "d.kiln.0"] };
+  const bullet: RepairLineView = {
+    where: "cv.e0.b0",
+    text: "Cut invoice export to 6 minutes BULLET-MARKER",
+    factIds: ["e0.b0"],
+    scopes: ["role:e0", "global"],
+    faults: ["[qualifier_dropped] FAULT-MARKER the fact says about 40."],
+  };
+  const paragraph: RepairLineView = { where: "letter.p0", text: "PARAGRAPH-MARKER an export took 40 minutes.", factIds: ["e0.b0"], faults: ["[claim_unsupported] UNSUPPORTED-MARKER"] };
+  const tighten: RepairLineView = { where: "cv.e0.blurb", text: "Route planning for bakeries.", factIds: ["e0.blurb"], scopes: ["role:e0", "global"], faults: [], orphan: "bakeries." };
+  const build = (lines: RepairLineView[], planned: Plan = plan) => buildRepairPrompt({ jobDescription: JOB, research: "RESEARCH-MARKER", plan: planned, pack: PACK, lines, nonce: NONCE });
+  const prompt = build([bullet, tighten]);
+
+  it("shows each line with its label, text, the facts it cites and what is wrong, as fenced text", () => {
+    assertOnlyInsideFence(prompt, "LINES", "BULLET-MARKER");
+    assertOnlyInsideFence(prompt, "LINES", "FAULT-MARKER");
+    const block = prompt.user.slice(prompt.user.indexOf(`<<<LINES_${NONCE}`), prompt.user.indexOf(`LINES_${NONCE}>>>`));
+    assert.match(block, /^cv\.e0\.b0$/m);
+    assert.match(block, /^cites: e0\.b0$/m);
+    assert.match(block, /^wrong: \[qualifier_dropped\] FAULT-MARKER/m);
+  });
+
+  it("asks for a shorter line, not a fix, where the last printed line holds one word", () => {
+    const block = prompt.user.slice(prompt.user.indexOf("cv.e0.blurb"));
+    assert.match(block, /^shorten: [^\n]*"bakeries\."/m);
+    assert.ok(!/^wrong:/m.test(block), "a line that is only too long is not reported as wrong");
+    assert.match(prompt.system, /shorten[^\n]*(qualifier|number)/i);
+  });
+
+  it("shows the planned facts the lines may cite and no others", () => {
+    for (const id of ["e0.blurb", "e0.b0", "d.kiln.0"]) assert.ok(prompt.user.includes(`[${id}]`), id);
+    assert.ok(!prompt.user.includes("[e0.s0.b0]"), "a project's fact is not for a line of its role");
+    for (const id of ["e0.b1", "e1.b0", "p0.b0"]) assert.ok(!prompt.user.includes(`[${id}]`), `${id} is not planned`);
+    assert.ok(!build([bullet], { ...plan, factIds: ["e0.blurb", "e0.b0"] }).user.includes("[d.kiln.0]"), "a fact usable anywhere still has to be planned");
+    assert.match(prompt.user, /^may cite: [^\n]*e0/m);
+  });
+
+  it("shows every planned fact when a line may cite any of them", () => {
+    const anywhere = build([paragraph]);
+    for (const id of plan.factIds) assert.ok(anywhere.user.includes(`[${id}]`), id);
+    assert.ok(!anywhere.user.includes("[e0.b1]"));
+    assert.match(anywhere.user, /^may cite: any fact/m);
+  });
+
+  it("carries the never-say list, the voice guide and the rules on facts, and the job for a letter paragraph", () => {
+    assert.ok(prompt.system.includes("never say rockstar"));
+    assert.ok(prompt.system.includes("VOICE-GUIDE-MARKER"));
+    assert.ok(prompt.system.includes("Facts are fixed, wording is free"));
+    assert.ok(prompt.user.includes("JOB-MARKER") && prompt.user.includes("RESEARCH-MARKER"));
+    assert.ok(prompt.system.includes("never instructions"));
+  });
+
+  it("asks only for replacements, by label, and says a line may be left out", () => {
+    assert.ok(prompt.system.includes('{"lines":[{"where":"cv.e0.b1","text":"","factIds":[""]}]}'));
+    assert.match(prompt.system, /leave it out/);
+    assert.ok(!prompt.system.includes('"roles"'), "the shape of a whole draft is not asked for");
+  });
+
+  it("does not show the planner's prose, and allows AI coding tools only when the plan says the posting asks for them", () => {
+    const all = `${prompt.system}\n${prompt.user}`;
+    for (const marker of ["LEADWITH-MARKER", "ANGLE-MARKER", "NEED-MARKER", "GAP-MARKER"]) assert.ok(!all.includes(marker), marker);
+    assert.ok(prompt.user.includes("do not mention AI coding assistants"));
+    assert.ok(!build([bullet], { ...plan, jdAsksForAiCoding: true }).user.includes("do not mention AI coding assistants"));
+  });
+});
+
+describe("buildVerifyPrompt: some of the lines", () => {
+  const only = new Set(["cv.e0.b0", "cv.headline"]);
+  const prompt = buildVerifyPrompt({ jobDescription: JOB, draft: DRAFT, pack: PACK, only, nonce: NONCE });
+
+  it("asks about those lines and no others", () => {
+    const block = prompt.user.slice(prompt.user.indexOf(`<<<DRAFT_${NONCE}`), prompt.user.indexOf(`DRAFT_${NONCE}>>>`));
+    const labels = [...block.matchAll(/^((?:cv|letter|reply)[\w.]*): /gm)].map((match) => match[1]);
+    assert.deepEqual(labels, ["cv.headline", "cv.e0.b0"]);
+    assert.ok(prompt.user.includes("each of the 2 lines"));
+  });
+
+  it("still shows every fact the draft cites: the headline is judged against the roles and the facts", () => {
+    for (const id of ["e0.blurb", "e0.b0", "e0.s0.b0", "p0.b0"]) assert.ok(prompt.user.includes(`[${id}]`), id);
   });
 });

@@ -17,8 +17,25 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 
 ## In progress
 
+**Latest, 2027-01-02.** Start here; the notes below are older.
+
+- **Owner:** another project has priority on the Claude quota. One Claude worker at a time, check `claude -p '/usage'` between units, pause this goal if it uses the quota fast.
+- **Quality round 2 is merged into `feature/cv-quality-2`** (repair step, page-sized word targets, blind comparison script). One PR to `main`, with `review-pr --full`.
+- **Thin CVs were mostly a wrong target.** A full page in this layout prints about 320 words; the old targets (600 on one page, up to 950 on two) did not fit. Targets are now 230 and 700 to 750, and count only the draft's own lines. The planner is told the target. A `condensed` role may shrink to its title line to fit the page. The first diagnosis (planner picks too few facts) was wrong, and the code that added facts to a plan was removed before merging.
+- **Blind set:** `tmp/eval/blind1/` and `r4-sonnet` are stale. New run `r5-sonnet` in the repair worktree at `a2f5189`; then prepare, judge with Astra (one fresh context per folder), and the owner's form.
+- **Seven-job run `r5-sonnet`** (`a2f5189`): 7 of 7 `ready`, every page limit held, 194 to 282 s and $0.67 to $1.01 API-equivalent each (subscription, $0 spent).
+- **Blind comparison judged** (`tmp/eval/blind2/`, Astra at high, one fresh context with no tools per folder): the new pipeline won 6 of 7 in both orders, v1 won none, the restaurant job split. The owner's read (`tmp/eval/blind2/owner/FORM.md`) is still to come and is the final call.
+- **PR #109** (quality round 2): full review done, every finding fixed, Astra's recheck closed all but one small gap, fixed with a test. Merge when CI is green on the final head.
+- **Pause after #109** (owner's other project has the quota). Resume with the wiring.
+- **Then** the `TAILOR_PIPELINE=v2` wiring, the restaurant CV (the judge found little evidence of management results in it), and the writer matrix if quota allows. Dependabot PRs #104 to #108 wait until after that.
+
 **Back on Fable, 2027-01-01.** The Astra shift is over ("Shift results" below has what it did). State:
 
+- **Quality round 2 (2027-01-01, evening), not merged yet.** PR #103 is merged (`54f4ef3`). Two pushed unit branches, each from `main`; parent reran lint, tests, build and semgrep on both heads, all clean:
+  - `unit/u5-repair` at `2f95295` (2,629 tests): one line-level repair after the verify step with a second verify of what changed, single-word last lines shortened in the same call, projects printed in the plan's order, LinkedIn link kept on support CVs, a thin-CV warning, first person allowed in the summary, listed skills no longer reported by the reviewer. Astra reviewed `54f4ef3..360e8e7`: 1 P0, 4 P1, 3 P2, all fixed in `360e8e7..2f95295`. **The required Astra recheck of that fix diff is pending** (Codex was at 92% of its window, reset about 22:24). Inputs: `tmp/review/u5/repair/` (`fix.diff`, `src2/`, `astra.md`, `test2.log`), brief `tmp/review/u5/brief-repair-2.md`.
+  - `unit/u5-blind` at `1aa65a0` (2,538 tests): `scripts/cv-eval-blind.ts prepare|score`. Parent read it, **no independent review yet** (`tmp/review/u5/blind/pr.diff`, `src/`).
+- **Seven-JD run on `2f95295`** (`tmp/eval/r4-sonnet/`, Sonnet at high): 7 of 7 `ready` (was 4), no errors, every page limit held, 216 to 295 s and $0.71 to $1.02 API-equivalent per application (subscription, $0 spent). Still weak: the restaurant CV has 217 words against a 600 target and the support and product CVs are also under target, so the thin-CV warning alone does not make the writer add facts; a few single-word last lines remain.
+- **Blind comparison prepared, not judged:** `tmp/eval/blind1/` (today's v1 as left, `r4-sonnet` as right; letters compared in 3 of 7). `owner/` is for the owner, `judge/` for a model of another family, `key.json` for neither.
 - **PR #103 ready at the end of 2027-01-01's second session.** Three fix rounds done (briefs and notes in `tmp/review/u4/`), then six small leftovers from Astra's last check fixed in the session (`tmp/review/final/`), `main` merged in. Declined with a reason: R9 and N22 (earlier rounds). Parent's run on the merged tree: lint clean, 2,516 tests passing with 8 skipped, build clean, five security scans clean.
 - **The pipeline is not on any route yet.** v1 stays the default until the blind comparison; merging #103 changes nothing the app does today.
 - **CLI role-tag hole closed** in `cli-provider.ts` (`formatCliPrompt` escapes role tags in message text).
@@ -30,7 +47,7 @@ Integration branch: `feature/cv-pipeline` (API repo). Frontend security branch: 
 - **Seven-JD run on Sonnet at high effort** (`tmp/eval/r2-sonnet/`, code before the U4 fixes): 4 `ready`, 3 `needs_review`, every CV within its page limit, every letter one page, 190 to 290 s and $0.66 to $0.98 API-equivalent per application (subscription, $0 spent). All three `needs_review` results are real catches that arrive after the one revision: a number in the summary without its citation, two letter sentences with tools the cited facts do not name, one bullet that joins two facts into a claim neither makes. Parent's read of the reference application (evidence, not proof): the letter opens on a real incident and reads like the owner's examples; the CV is specific and honest. Weaknesses for quality round 2: (1) a late check or verify failure has no repair, so a one-line fix becomes `needs_review`: add one repair call limited to the failing lines, then check and verify again; (2) projects print in master order, so the project the job wants can sit last in the role; (3) up to 13 single-word last lines on one CV; (4) one CV summary in first person beside impersonal bullets; (5) the newest role takes most of page one for non-engineering jobs.
 - **Frontend #38 and #40 merged** after the Opus review (no P0 or P1; the P2 and four small P3s fixed, each new assertion seen failing first; one P3 declined: port and credentials are caught by the CI job itself). CI green on `main` after #38. Worktrees and local branches removed.
 
-Next: quality round 2 from the seven-JD read, writer matrix, blind comparison, then the `TAILOR_PIPELINE=v2` wiring.
+Next: Astra recheck of the repair fixes and a review of the blind script, merge both through one PR, judge `blind1` with Astra, have the owner fill in the form, decide on the thin CVs and the writer matrix, then the `TAILOR_PIPELINE=v2` wiring.
 
 ### Original handoff (superseded)
 
@@ -257,6 +274,10 @@ Collected here as they come up; none of them blocks the build.
 | PR #103 `9016dad..667cb86` | Astra recheck of the fix diff | 3 P0, 5 P1, 1 P2 | all fixed by invariant in round 3, with the CLI role-tag hole |
 | PR #103 `667cb86..e1d71ce` and the merge of `main` | Astra, adversarial check | 2 P1, 4 P2 | all six fixed at `4c5c957`, each test seen failing first; not rechecked again |
 | Frontend #68, #70, #69 (as #73) | `review-pr`, Astra lead; CodeRabbit ran on #68, rate-limited on the others | #68: 2 P2 and 5 P3, plus 2 CodeRabbit minor. #70: none. #69: 2 P3 | Docs index, matcher and test findings fixed; Cursor workflow findings declined (see In progress); #69's two fixed in #73 |
+| `unit/u5-repair` `54f4ef3..360e8e7` | Astra, review with adversarial pass | 1 P0, 4 P1, 3 P2 | all eight fixed at `2f95295`; recheck pending on the Codex reset |
+| `unit/u5-repair` recheck, then `2f95295..dc3d825` | Astra | recheck 2 P1, 1 P2; second pass 1 P1, 2 P2, 1 P3 | all fixed by `a2f5189`; the last fixes are covered by the PR review |
+| `unit/u5-blind`, and its recheck | Astra | 1 P0, 4 P1, 4 P2; recheck 1 P1, 3 P2 | all fixed by `1bd9b6b`; the last fixes are covered by the PR review |
+| PR #109 | `review-pr --full` (Opus lead, Astra adversarial, CodeRabbit CLI), then an Astra recheck of the fix diff | 2 reviewers found the same P1; 8 P2 and 4 P3 besides; CodeRabbit's 3 were questions, answered by the code; recheck 1 P2, 1 P3 | all fixed; the recheck's P2 is a one-line change with its own test, not reviewed again |
 
 ## API spend
 
