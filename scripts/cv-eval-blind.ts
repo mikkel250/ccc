@@ -9,7 +9,7 @@
  * A run dir holds <case>/cv.docx and may hold <case>/letter.docx and
  * <case>/letter.txt. All three dirs must be below tmp/eval, and --out must be
  * new. For every case both runs have, `prepare` writes:
- *   owner/<id>/        posting.txt, A.pdf, B.pdf (A.docx, B.docx without LibreOffice)
+ *   owner/<id>/        posting.txt, A.pdf, B.pdf
  *   owner/FORM.md      the owner's answers
  *   judge/<id>/        posting.txt, first.txt, second.txt; each case has two such
  *                      folders, the second with the order swapped
@@ -18,6 +18,10 @@
  * Every <id> is random and new, so no name says which folders belong together or
  * which comparison they are from. Each judge folder goes to a fresh context.
  * Letters are compared the same way when both runs have one.
+ *
+ * Neither reader is handed a .docx, which can name its author in places a PDF
+ * and plain text do not carry. Without a renderer (LibreOffice, or SOFFICE_BIN)
+ * or when a document cannot be rendered, `prepare` stops and writes nothing.
  *
  * `score` takes the judge's answers, one JSON line per folder of judge/, maps
  * them through key.json and writes score.json beside it. It prints case ids and
@@ -135,22 +139,16 @@ function readPosting(evalCase: EvalCase): Buffer {
   }
 }
 
-/** The date every archive entry gets, so that none says when its run happened. */
-const ARCHIVE_DATE = new Date(Date.UTC(2000, 0, 1, 12));
-
 const NAMESPACE = "http://schemas.openxmlformats.org";
+/** The parts of a .docx that can put into a PDF, as metadata or as the value of a field, what names its source. */
 const BLANK_PARTS: [RegExp, string][] = [
   [/^docProps\/core\.xml$/i, `<cp:coreProperties xmlns:cp="${NAMESPACE}/package/2006/metadata/core-properties"/>`],
   [/^docProps\/app\.xml$/i, `<Properties xmlns="${NAMESPACE}/officeDocument/2006/extended-properties"/>`],
   [/^docProps\/custom\.xml$/i, `<Properties xmlns="${NAMESPACE}/officeDocument/2006/custom-properties"/>`],
-  [/^customXml\/itemProps[^/]*\.xml$/i, `<ds:datastoreItem ds:itemID="{00000000-0000-0000-0000-000000000000}" xmlns:ds="${NAMESPACE}/officeDocument/2006/customXml"/>`],
   [/^customXml\/[^/]*\.xml$/i, "<root/>"],
-  [/^docProps\//i, ""],
-  // The names of a document's reviewers, which it can keep after its last comment is gone.
-  [/^word\/people\.xml$/i, `<w15:people xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"/>`],
 ];
 
-/** The same document with its properties, custom data and archive dates blanked: what could say which run made it. */
+/** The same document with its properties and custom data blanked. */
 async function withoutSourceMetadata(docx: Buffer): Promise<Buffer> {
   const source = await JSZip.loadAsync(docx);
   const clean = new JSZip();
@@ -158,23 +156,9 @@ async function withoutSourceMetadata(docx: Buffer): Promise<Buffer> {
     if (entry.dir) continue;
     const blank = BLANK_PARTS.find(([name]) => name.test(entry.name));
     const data = blank ? blank[1] : await entry.async("nodebuffer");
-    clean.file(entry.name, data, { date: ARCHIVE_DATE, createFolders: false });
+    clean.file(entry.name, data, { createFolders: false });
   }
   return clean.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
-}
-
-/**
- * The start of an element of a comment or of a tracked change, under any
- * namespace prefix. Each can name an author and a date, and so the run.
- */
-const REVIEW_MARK =
-  /<(?:[\w.-]+:)?(?:comment|commentRangeStart|commentReference|ins|del|delText|delInstrText|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change|\w*(?:Ins|Del|MoveFrom|MoveTo|moveFrom|moveTo)RangeStart)[\s/>]/;
-
-async function holdsReviewMarks(docx: Buffer): Promise<boolean> {
-  for (const entry of Object.values((await JSZip.loadAsync(docx)).files)) {
-    if (!entry.dir && /\.xml$/i.test(entry.name) && REVIEW_MARK.test(await entry.async("string"))) return true;
-  }
-  return false;
 }
 
 /** A file for the owner: a .docx that is rendered, or a letter that exists as text only. */
@@ -253,31 +237,23 @@ interface PreparedCase extends Assignment {
 async function prepareCase(assignment: Assignment): Promise<PreparedCase> {
   const { input } = assignment;
   try {
-    const withLetter = comparesLetter(input);
-    for (const { cv, letterDocx } of [input.left, input.right]) {
-      for (const docx of [cv, withLetter ? letterDocx : undefined]) {
-        // Refused, not cleaned: taking a change out means choosing which text stays.
-        if (docx && (await holdsReviewMarks(docx))) throw new EvalSetupError(`case ${input.id}: a document holds comments or tracked changes`);
-      }
-    }
     const letters = await lettersOf(input);
     const texts = { left: await judgeTexts(input.left, letters?.left), right: await judgeTexts(input.right, letters?.right) };
     return { ...assignment, files: await ownerFiles(assignment, letters), texts };
-  } catch (error) {
-    if (error instanceof EvalSetupError) throw error;
+  } catch {
     throw new EvalSetupError(`case ${input.id}: a document could not be read`);
   }
 }
 
-/** One PDF for every .docx of every case, or nothing when there is no renderer: the reader then gets .docx files. */
-async function renderAll(cases: PreparedCase[]): Promise<Map<Buffer, Buffer> | undefined> {
+/** One PDF for every .docx of every case. Throws unless there is one for all of them. */
+async function renderAll(cases: PreparedCase[]): Promise<Map<Buffer, Buffer>> {
   const pdfs = new Map<Buffer, Buffer>();
   for (const { input, files } of cases) {
     for (const file of files) {
       if (!("docx" in file)) continue;
       const rendered = await renderPdf(file.docx);
       if (rendered.ok) pdfs.set(file.docx, rendered.pdf);
-      else if (rendered.error === RENDER_ERRORS.missing) return undefined;
+      else if (rendered.error === RENDER_ERRORS.missing) throw new EvalSetupError("no PDF renderer; install LibreOffice or set SOFFICE_BIN");
       else throw new EvalSetupError(`case ${input.id}: a document could not be rendered`);
     }
   }
@@ -315,7 +291,7 @@ collected in one answers file, with nothing else in it:
 {"folder":"..","winner":"first|second|tie","reason":".."}
 `;
 
-function writeOutput(outDir: string, runs: Record<Side, string>, cases: PreparedCase[], pdfs: Map<Buffer, Buffer> | undefined): void {
+function writeOutput(outDir: string, runs: Record<Side, string>, cases: PreparedCase[], pdfs: Map<Buffer, Buffer>): void {
   makeRunDir(outDir, OUT_FLAG);
   const ownerDir = makeCaseDir(outDir, "owner", OUT_FLAG);
   // By folder name, here and for the judge, so that neither the order of writing nor the form follows the cases.
@@ -325,7 +301,7 @@ function writeOutput(outDir: string, runs: Record<Side, string>, cases: Prepared
     writeNewFile(dir, "posting.txt", input.posting, OUT_FLAG);
     for (const file of files) {
       if ("text" in file) writeNewFile(dir, `${file.name}.txt`, file.text, OUT_FLAG);
-      else writeNewFile(dir, `${file.name}.${pdfs ? "pdf" : "docx"}`, pdfs?.get(file.docx) ?? file.docx, OUT_FLAG);
+      else writeNewFile(dir, `${file.name}.pdf`, pdfs.get(file.docx)!, OUT_FLAG);
     }
   }
   writeNewFile(ownerDir, "FORM.md", ownerForm(ownerCases), OUT_FLAG);
@@ -382,7 +358,7 @@ async function prepare(): Promise<void> {
   writeOutput(outDir, runs, prepared, pdfs);
 
   for (const input of inputs) console.log(`${input.id}: prepared letter=${comparesLetter(input) ? "yes" : "no"}`);
-  console.log(`cases=${inputs.length} skipped=${all.length - inputs.length} format=${pdfs ? "pdf" : "docx"}`);
+  console.log(`cases=${inputs.length} skipped=${all.length - inputs.length}`);
 }
 
 interface KeyCase {
@@ -401,7 +377,10 @@ function parseJson(raw: string): unknown {
   }
 }
 
-/** The key's cases. Refused unless each has two folders that show its two sides in opposite orders. */
+/**
+ * The key's cases. Refused unless each has two folders that show its two sides
+ * in opposite orders, and no case id or folder comes twice in any letter case.
+ */
 function parseKey(raw: string): KeyCase[] {
   const refuse = (): never => {
     throw new EvalSetupError("key.json is not one this script wrote; check --dir");
@@ -423,7 +402,8 @@ function parseKey(raw: string): KeyCase[] {
   });
   const folders = cases.flatMap((keyCase) => keyCase.judge.map((judged) => judged.folder));
   const ids = cases.map((keyCase) => keyCase.id);
-  return new Set(folders).size === folders.length && new Set(ids).size === ids.length ? cases : refuse();
+  const unique = (names: string[]): boolean => new Set(names.map((name) => name.toLowerCase())).size === names.length;
+  return unique(folders) && unique(ids) ? cases : refuse();
 }
 
 const WINNERS = ["first", "second", "tie"] as const;

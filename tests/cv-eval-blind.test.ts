@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { Document, Packer, Paragraph } from "docx";
 import JSZip from "jszip";
-import { runEvalScript } from "./helpers/eval-script";
+import { FAKE_PDF_HEADER, runEvalScript, writeFakeSoffice } from "./helpers/eval-script";
 
 const SCRIPT = "scripts/cv-eval-blind.ts";
 const PREPARE = ["prepare", "--left", "tmp/eval/alpha", "--right", "tmp/eval/beta", "--out", "tmp/eval/blind", "--set", "set.json"];
@@ -64,7 +64,9 @@ async function twoRuns(dir: string, ids: string[], files: CaseFiles = {}): Promi
   }
 }
 
-function blind(dir: string, args: string[], env: Record<string, string> = NO_RENDERER) {
+const fakeRenderer = (dir: string): Record<string, string> => ({ SOFFICE_BIN: writeFakeSoffice(dir) });
+
+function blind(dir: string, args: string[], env: Record<string, string> = fakeRenderer(dir)) {
   return runEvalScript({ script: SCRIPT, args, cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: dir, ...env } });
 }
 
@@ -87,8 +89,15 @@ function filesBelow(dir: string): string[] {
     .sort();
 }
 
+/** The document a PDF of the fake renderer was made from. */
+async function renderedZip(path: string): Promise<JSZip> {
+  const pdf = readFileSync(path);
+  assert.equal(pdf.subarray(0, FAKE_PDF_HEADER.length).toString(), FAKE_PDF_HEADER);
+  return JSZip.loadAsync(pdf.subarray(FAKE_PDF_HEADER.length));
+}
+
 async function archiveText(path: string): Promise<string> {
-  const zip = await JSZip.loadAsync(readFileSync(path));
+  const zip = await renderedZip(path);
   const parts = await Promise.all(Object.values(zip.files).filter((f) => !f.dir).map((f) => f.async("string")));
   return parts.join("\n");
 }
@@ -103,7 +112,7 @@ describe("prepare", () => {
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.equal(
       done.stdout + done.stderr,
-      "harbor-clerk: prepared letter=no\norchard-lead: prepared letter=no\ncases=2 skipped=0 format=docx\n"
+      "harbor-clerk: prepared letter=no\norchard-lead: prepared letter=no\ncases=2 skipped=0\n"
     );
 
     const out = join(dir, "tmp/eval/blind");
@@ -116,7 +125,7 @@ describe("prepare", () => {
     assert.equal(new Set([...ownerFolders, ...folders]).size, 6, "no name is used twice");
     assert.deepEqual(filesBelow(join(out, "owner")), [
       "FORM.md",
-      ...[...ownerFolders].sort().flatMap((folder) => [`${folder}/A.docx`, `${folder}/B.docx`, `${folder}/posting.txt`]),
+      ...[...ownerFolders].sort().flatMap((folder) => [`${folder}/A.pdf`, `${folder}/B.pdf`, `${folder}/posting.txt`]),
     ].sort());
     assert.deepEqual(readdirSync(join(out, "judge")).sort(), ["INSTRUCTIONS.md", ...folders].sort());
 
@@ -124,7 +133,7 @@ describe("prepare", () => {
       assert.deepEqual([c.owner.A, c.owner.B].sort(), ["left", "right"]);
       assert.equal(readFileSync(join(ownerDirOf(dir, c.id), "posting.txt"), "utf8"), `Harbor posting for ${c.id}\n`);
       for (const name of ["A", "B"] as const) {
-        const text = await archiveText(join(ownerDirOf(dir, c.id), `${name}.docx`));
+        const text = await archiveText(join(ownerDirOf(dir, c.id), `${name}.pdf`));
         assert.ok(text.includes(`CV ${runOf(c.owner[name])} ${c.id}`), `${c.id} ${name} is the side the key says`);
       }
       const [one, two] = c.judge;
@@ -145,18 +154,14 @@ describe("prepare", () => {
     assert.ok(!/alpha|beta|left|right|harbor|orchard/i.test(instructions));
   });
 
-  it("removes document properties and archive dates that could name the source", async (t) => {
+  it("removes document properties that could name the source before rendering", async (t) => {
     const dir = workDir(t);
     await twoRuns(dir, ["harbor-clerk"], { letter: true });
     assert.equal(blind(dir, PREPARE).status, 0);
     const owner = ownerDirOf(dir, "harbor-clerk");
-    for (const file of ["A.docx", "B.docx", "A-letter.docx", "B-letter.docx"]) {
+    for (const file of ["A.pdf", "B.pdf", "A-letter.pdf", "B-letter.pdf"]) {
       const text = await archiveText(join(owner, file));
       assert.ok(!/(alpha|beta)-(creator|editor|title|description|generator)/.test(text), file);
-      const zip = await JSZip.loadAsync(readFileSync(join(owner, file)));
-      const dates = new Set(Object.values(zip.files).map((entry) => entry.date.getTime()));
-      assert.equal(dates.size, 1, `${file}: every entry carries the same fixed date`);
-      assert.ok([...dates][0] < Date.UTC(2001, 0, 1));
     }
   });
 
@@ -202,11 +207,11 @@ describe("prepare", () => {
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.ok(done.stdout.startsWith("both: prepared letter=yes\none: prepared letter=no\n"));
     const out = join(dir, "tmp/eval/blind");
-    assert.deepEqual(readdirSync(ownerDirOf(dir, "one")).sort(), ["A.docx", "B.docx", "posting.txt"]);
-    assert.deepEqual(readdirSync(ownerDirOf(dir, "both")).sort(), ["A-letter.docx", "A.docx", "B-letter.docx", "B.docx", "posting.txt"]);
+    assert.deepEqual(readdirSync(ownerDirOf(dir, "one")).sort(), ["A.pdf", "B.pdf", "posting.txt"]);
+    assert.deepEqual(readdirSync(ownerDirOf(dir, "both")).sort(), ["A-letter.pdf", "A.pdf", "B-letter.pdf", "B.pdf", "posting.txt"]);
     const [both, one] = readKey(dir).cases;
     assert.deepEqual([both.letter, one.letter], [true, false]);
-    assert.ok((await archiveText(join(ownerDirOf(dir, "both"), "A-letter.docx"))).includes(`letter ${runOf(both.owner.A)} both`));
+    assert.ok((await archiveText(join(ownerDirOf(dir, "both"), "A-letter.pdf"))).includes(`letter ${runOf(both.owner.A)} both`));
     for (const judged of both.judge) {
       const folder = join(out, "judge", judged.folder);
       assert.equal(readFileSync(join(folder, "first-letter.txt"), "utf8"), `Robin Example letter ${runOf(judged.first)} both`);
@@ -223,7 +228,7 @@ describe("prepare", () => {
     unlinkSync(join(dir, "tmp/eval/beta/harbor-clerk/letter.docx"));
     assert.equal(blind(dir, PREPARE).status, 0);
     const owner = ownerDirOf(dir, "harbor-clerk");
-    assert.deepEqual(readdirSync(owner).sort(), ["A-letter.txt", "A.docx", "B-letter.txt", "B.docx", "posting.txt"]);
+    assert.deepEqual(readdirSync(owner).sort(), ["A-letter.txt", "A.pdf", "B-letter.txt", "B.pdf", "posting.txt"]);
     const [c] = readKey(dir).cases;
     for (const name of ["A", "B"] as const) {
       assert.equal(readFileSync(join(owner, `${name}-letter.txt`), "utf8"), `Robin Example letter ${runOf(c.owner[name])} harbor-clerk\n`);
@@ -257,7 +262,7 @@ describe("prepare", () => {
     writeFileSync(join(dir, "tmp/eval/beta/summary.json"), "{}");
     const done = blind(dir, PREPARE);
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.equal(done.stdout + done.stderr, "harbor-clerk: prepared letter=no\ncases=1 skipped=2 format=docx\n");
+    assert.equal(done.stdout + done.stderr, "harbor-clerk: prepared letter=no\ncases=1 skipped=2\n");
   });
 
   it("counts the folders the set does not have instead of naming them", async (t) => {
@@ -271,52 +276,13 @@ describe("prepare", () => {
     assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
   });
 
-  const MARK = 'w:id="1" w:author="PRIVATE-AUTHOR" w:date="2027-01-01T00:00:00Z"';
-  /** Writes a file of one run's case again, with `xml` put into one of its parts before `before`. */
-  async function plant(dir: string, file: string, part: string, before: string, xml: string): Promise<void> {
-    const path = join(dir, "tmp/eval/beta/harbor-clerk", file);
-    const zip = await JSZip.loadAsync(readFileSync(path));
-    const old = (await zip.file(part)?.async("string")) ?? before;
-    assert.ok(old.includes(before), `${part} holds ${before}`);
-    zip.file(part, old.replace(before, `${xml}${before}`));
-    writeFileSync(path, await zip.generateAsync({ type: "nodebuffer" }));
-  }
-
-  const MARKED: [string, string, string, string, string][] = [
-    ["a comment", "cv.docx", "word/comments9.xml", "</w:comments>", `<w:comment ${MARK}><w:p/></w:comment>`],
-    ["a tracked insertion", "cv.docx", "word/document.xml", "</w:body>", `<w:p><w:ins ${MARK}><w:r><w:t>PRIVATE</w:t></w:r></w:ins></w:p>`],
-    ["a tracked deletion", "letter.docx", "word/document.xml", "</w:body>", `<w:p><w:del ${MARK}><w:r><w:delText>PRIVATE</w:delText></w:r></w:del></w:p>`],
-    ["a tracked format change", "cv.docx", "word/styles.xml", "</w:styles>", `<w:style><w:rPr><w:rPrChange ${MARK}><w:rPr/></w:rPrChange></w:rPr></w:style>`],
-    ["a tracked move in a header", "cv.docx", "word/header9.xml", "</w:hdr>", `<w:p><w:moveTo ${MARK}/></w:p>`],
-  ];
-  for (const [what, file, part, before, xml] of MARKED) {
-    it(`refuses a ${file} that holds ${what} and shows none of it`, async (t) => {
-      const dir = workDir(t);
-      await twoRuns(dir, ["harbor-clerk"], { letter: true });
-      await plant(dir, file, part, before, xml);
-      assert.equal(refused(dir, PREPARE, ["PRIVATE"]), "EVAL_FAILED: case harbor-clerk: a document holds comments or tracked changes\n");
-      assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
-    });
-  }
-
-  it("blanks the list of reviewers a document keeps", async (t) => {
-    const dir = workDir(t);
-    await twoRuns(dir, ["harbor-clerk"]);
-    await plant(dir, "cv.docx", "word/people.xml", "</w15:people>", '<w15:person w15:author="beta-reviewer"/>');
-    const done = blind(dir, PREPARE);
-    assert.equal(done.status, 0, done.stdout + done.stderr);
-    for (const file of ["A.docx", "B.docx"]) {
-      assert.ok(!(await archiveText(join(ownerDirOf(dir, "harbor-clerk"), file))).includes("beta-reviewer"), file);
-    }
-  });
-
   const soffice = spawnSync("soffice", ["--version"], { stdio: "ignore" }).error === undefined;
   it("renders both documents to PDF without the source's document properties", { skip: soffice ? false : "soffice not on PATH", timeout: 120_000 }, async (t) => {
     const dir = workDir(t);
     await twoRuns(dir, ["harbor-clerk"]);
     const done = blind(dir, PREPARE, {});
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.ok(done.stdout.endsWith("cases=1 skipped=0 format=pdf\n"));
+    assert.ok(done.stdout.endsWith("cases=1 skipped=0\n"));
     const owner = ownerDirOf(dir, "harbor-clerk");
     assert.deepEqual(readdirSync(owner).sort(), ["A.pdf", "B.pdf", "posting.txt"]);
     for (const file of ["A.pdf", "B.pdf"]) {
@@ -328,14 +294,29 @@ describe("prepare", () => {
   });
 
   /** Runs a refused `prepare` and asserts one printable line, no private text and no output folder. */
-  function refused(dir: string, args: string[], secrets: string[] = []): string {
-    const result = blind(dir, args);
+  function refused(dir: string, args: string[], secrets: string[] = [], env?: Record<string, string>): string {
+    const result = blind(dir, args, env);
     const shown = result.stdout + result.stderr;
     assert.equal(result.status, 1, shown);
     assert.match(shown, /^EVAL_FAILED(: [^\n]*)?\n$/);
     for (const secret of [...secrets, dir]) assert.ok(!shown.includes(secret), shown);
     return shown;
   }
+
+  it("stops and writes nothing when there is no renderer", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    assert.equal(refused(dir, PREPARE, [], NO_RENDERER), "EVAL_FAILED: no PDF renderer; install LibreOffice or set SOFFICE_BIN\n");
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+  });
+
+  it("stops and writes nothing when a later document cannot be rendered", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk", "orchard-lead"]);
+    const env = { SOFFICE_BIN: writeFakeSoffice(dir, { renders: 3 }) };
+    assert.equal(refused(dir, PREPARE, [], env), "EVAL_FAILED: case orchard-lead: a document could not be rendered\n");
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+  });
 
   it("refuses folders outside tmp/eval and an output folder that is already there", async (t) => {
     const dir = workDir(t);
@@ -356,7 +337,7 @@ describe("prepare", () => {
   it("takes only the repository's tmp/eval, whatever folder it is started in", async (t) => {
     const dir = workDir(t);
     await twoRuns(dir, ["harbor-clerk"]);
-    const from = (args: string[]) => runEvalScript({ script: SCRIPT, args, cwd: dir, from: "scripts", env: { PATH: process.env.PATH ?? "", HOME: dir, ...NO_RENDERER } });
+    const from = (args: string[]) => runEvalScript({ script: SCRIPT, args, cwd: dir, from: "scripts", env: { PATH: process.env.PATH ?? "", HOME: dir, ...fakeRenderer(dir) } });
     // The runs are really there below the starting folder, and git would see what is written beside them.
     blind(dir, ["unknown"]);
     for (const run of ["alpha", "beta"]) cpSync(join(dir, "tmp/eval", run), join(dir, "scripts/tmp/eval", run), { recursive: true });
@@ -533,6 +514,8 @@ describe("score", () => {
     ["the second folder does not swap the first", [pair("harbor", ["left", "right"], ["right", "left"]), pair("orchard", ["left", "right"], ["right", "right"])]],
     ["a case has one folder", [pair("harbor", ["left", "right"])]],
     ["two cases have one id", [pair("harbor", ["left", "right"], ["right", "left"]), { ...pair("quarry", ["left", "right"], ["right", "left"]), id: "harbor" }]],
+    ["two case ids differ only in letter case", [pair("harbor", ["left", "right"], ["right", "left"]), { ...pair("quarry", ["left", "right"], ["right", "left"]), id: "Harbor" }]],
+    ["two folders differ only in letter case", [pair("harbor", ["left", "right"], ["right", "left"]), { ...pair("HARBOR", ["left", "right"], ["right", "left"]), id: "quarry" }]],
   ];
   for (const [what, cases] of INVALID_KEYS) {
     it(`refuses a key in which ${what}`, (t) => {

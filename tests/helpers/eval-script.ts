@@ -8,7 +8,7 @@
  * the code they import is linked.
  */
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { untilRecorded } from "./fake-cli";
@@ -18,6 +18,37 @@ const tsx = createRequire(resolve("package.json")).resolve("tsx");
 const BASE_ENV = { NODE_ENV: "test", TSX_TSCONFIG_PATH: resolve("tsconfig.json") };
 const EXIT_DEADLINE_MS = 15_000;
 const LINKED = ["app", "lib", "node_modules"];
+
+/** What the fake renderer writes ahead of the document it was given. */
+export const FAKE_PDF_HEADER = "%PDF-fake\n";
+
+/**
+ * Writes a stand-in for `soffice`, which CI does not have, and gives its path
+ * for SOFFICE_BIN. Its "PDF" is FAKE_PDF_HEADER and then the bytes of the
+ * .docx, so a test can tell which document it came from. After `renders`
+ * documents it fails.
+ */
+export function writeFakeSoffice(dir: string, { renders = Number.MAX_SAFE_INTEGER } = {}): string {
+  const path = join(dir, "fake-soffice.cjs");
+  const counter = join(dir, "fake-soffice.count");
+  writeFileSync(
+    path,
+    [
+      "#!/usr/bin/env node",
+      'const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");',
+      'const { basename, join } = require("node:path");',
+      `appendFileSync(${JSON.stringify(counter)}, ".");`,
+      `if (readFileSync(${JSON.stringify(counter)}).length > ${renders}) process.exit(1);`,
+      "const input = process.argv[process.argv.length - 1];",
+      'const outDir = process.argv[process.argv.indexOf("--outdir") + 1];',
+      `const pdf = Buffer.concat([Buffer.from(${JSON.stringify(FAKE_PDF_HEADER)}), readFileSync(input)]);`,
+      'writeFileSync(join(outDir, basename(input, ".docx") + ".pdf"), pdf);',
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  return path;
+}
 
 /** Puts the eval scripts into `repo` (once), and gives the path of `script` there. */
 function scriptIn(repo: string, script: string): string {
