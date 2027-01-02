@@ -25,8 +25,9 @@
  *
  * Which run is A, which is shown first and every folder's name are drawn with
  * crypto randomness. Everything is read and rendered before the
- * first file is written. The console shows case ids, counts and fixed words;
- * an error never holds a file's text or a path.
+ * first file is written. The console shows case ids of the eval set, counts and
+ * fixed words; a folder the set does not have and a skipped folder are only
+ * counted, and an error never holds a file's text or a path.
  */
 import { config as loadDotenv } from "dotenv";
 import { randomBytes, randomInt } from "node:crypto";
@@ -332,9 +333,12 @@ async function prepare(): Promise<void> {
   const { getCvPackDir } = await import("../app/api/lib/cv-pipeline/pack");
   const setPath = resolve(argValue("--set") ?? join(getCvPackDir(), "eval-set.json"));
   const evalCases = new Map(parseEvalSet(readFileSync(setPath, "utf8")).map((evalCase) => [evalCase.id, evalCase]));
-  const inputs = shared.map((id): CaseInput => {
-    const evalCase = evalCases.get(id);
-    if (!evalCase) throw new EvalSetupError(`case ${id}: the eval set does not have it; check --set`);
+  // A folder's name may be private, and only the set's own ids are ever shown.
+  const known = shared.flatMap((id) => evalCases.get(id) ?? []);
+  const unknown = shared.length - known.length;
+  if (unknown > 0) throw new EvalSetupError(`${unknown} case folder(s) with a CV in both runs are not in the eval set; check --set`);
+  const inputs = known.map((evalCase): CaseInput => {
+    const { id } = evalCase;
     return { id, posting: readPosting(evalCase), left: readDocuments(runs.left, id), right: readDocuments(runs.right, id) };
   });
 
@@ -343,10 +347,7 @@ async function prepare(): Promise<void> {
   const pdfs = await renderAll(prepared);
   writeOutput(outDir, runs, prepared, pdfs);
 
-  for (const id of all) {
-    const input = inputs.find((candidate) => candidate.id === id);
-    console.log(input ? `${id}: prepared letter=${comparesLetter(input) ? "yes" : "no"}` : `${id}: skipped, no cv.docx in both runs`);
-  }
+  for (const input of inputs) console.log(`${input.id}: prepared letter=${comparesLetter(input) ? "yes" : "no"}`);
   console.log(`cases=${inputs.length} skipped=${all.length - inputs.length} format=${pdfs ? "pdf" : "docx"}`);
 }
 

@@ -230,20 +230,28 @@ describe("prepare", () => {
     }
   });
 
-  it("takes only the cases both runs have and says which it left out", async (t) => {
+  it("takes only the cases both runs have and gives the rest as a count, without their names", async (t) => {
     const dir = workDir(t);
     writeSet(dir, ["harbor-clerk"]);
     await writeCase(dir, "alpha", "harbor-clerk");
     await writeCase(dir, "beta", "harbor-clerk");
-    await writeCase(dir, "alpha", "alpha-only");
-    mkdirSync(join(dir, "tmp/eval/beta/crashed"));
+    await writeCase(dir, "alpha", "PrivateClient-2027");
+    mkdirSync(join(dir, "tmp/eval/beta/PrivateCrashed"));
     writeFileSync(join(dir, "tmp/eval/beta/summary.json"), "{}");
     const done = blind(dir, PREPARE);
     assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(done.stdout + done.stderr, "harbor-clerk: prepared letter=no\ncases=1 skipped=2 format=docx\n");
+  });
+
+  it("counts the folders the set does not have instead of naming them", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    for (const run of ["alpha", "beta"]) await writeCase(dir, run, "PrivateClient-2027");
     assert.equal(
-      done.stdout,
-      "alpha-only: skipped, no cv.docx in both runs\ncrashed: skipped, no cv.docx in both runs\nharbor-clerk: prepared letter=no\ncases=1 skipped=2 format=docx\n"
+      refused(dir, PREPARE, ["PrivateClient"]),
+      "EVAL_FAILED: 1 case folder(s) with a CV in both runs are not in the eval set; check --set\n"
     );
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
   });
 
   const soffice = spawnSync("soffice", ["--version"], { stdio: "ignore" }).error === undefined;
@@ -331,7 +339,7 @@ describe("prepare", () => {
     assert.ok(refused(dir, PREPARE, ["PRIVATE"]).includes("orchard-lead"));
     assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
     writeSet(dir, ["harbor-clerk"]);
-    assert.ok(refused(dir, PREPARE).includes("orchard-lead"));
+    assert.match(refused(dir, PREPARE, ["orchard-lead"]), /not in the eval set/);
     assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
   });
 
