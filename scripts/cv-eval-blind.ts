@@ -401,24 +401,29 @@ function parseJson(raw: string): unknown {
   }
 }
 
+/** The key's cases. Refused unless each has two folders that show its two sides in opposite orders. */
 function parseKey(raw: string): KeyCase[] {
   const refuse = (): never => {
     throw new EvalSetupError("key.json is not one this script wrote; check --dir");
   };
   const safeName = (value: unknown): string => (typeof value === "string" && isSafePathComponent(value) ? value : refuse());
+  const side = (value: unknown): Side => (value === "left" || value === "right" ? value : refuse());
   const key = parseJson(raw);
   if (!isRecord(key) || !Array.isArray(key.cases) || key.cases.length === 0) return refuse();
   const cases = key.cases.map((entry: unknown): KeyCase => {
     if (!isRecord(entry) || !Array.isArray(entry.judge) || entry.judge.length !== 2) return refuse();
     const judge = entry.judge.map((judged: unknown) => {
-      if (!isRecord(judged) || (judged.first !== "left" && judged.first !== "right")) return refuse();
-      const first: Side = judged.first;
+      if (!isRecord(judged)) return refuse();
+      const first = side(judged.first);
+      if (side(judged.second) !== otherSide(first)) return refuse();
       return { folder: safeName(judged.folder), first };
     });
+    if (judge[0].first === judge[1].first) return refuse();
     return { id: safeName(entry.id), judge };
   });
   const folders = cases.flatMap((keyCase) => keyCase.judge.map((judged) => judged.folder));
-  return new Set(folders).size === folders.length ? cases : refuse();
+  const ids = cases.map((keyCase) => keyCase.id);
+  return new Set(folders).size === folders.length && new Set(ids).size === ids.length ? cases : refuse();
 }
 
 const WINNERS = ["first", "second", "tie"] as const;

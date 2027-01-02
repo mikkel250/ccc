@@ -502,6 +502,28 @@ describe("score", () => {
     assert.match(run(SCORE), /key/);
   });
 
+  const pair = (id: string, ...orders: [Side, Side][]) => ({ id, judge: orders.map(([first, second], i) => judged(`${id}-${i}`, first, second)) });
+  const INVALID_KEYS: [string, ReturnType<typeof pair>[]][] = [
+    ["both folders show the same side first", [pair("harbor", ["left", "right"], ["left", "right"])]],
+    ["a folder shows one side twice", [pair("harbor", ["left", "left"], ["right", "right"])]],
+    ["the second folder does not swap the first", [pair("harbor", ["left", "right"], ["right", "left"]), pair("orchard", ["left", "right"], ["right", "right"])]],
+    ["a case has one folder", [pair("harbor", ["left", "right"])]],
+    ["two cases have one id", [pair("harbor", ["left", "right"], ["right", "left"]), { ...pair("quarry", ["left", "right"], ["right", "left"]), id: "harbor" }]],
+  ];
+  for (const [what, cases] of INVALID_KEYS) {
+    it(`refuses a key in which ${what}`, (t) => {
+      const dir = workDir(t);
+      mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
+      writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ cases }));
+      const answers = cases.flatMap((c) => c.judge.map((j) => answer(j.folder, "first")));
+      writeFileSync(join(dir, "answers.jsonl"), answers.join("\n"));
+      const refused = blind(dir, SCORE);
+      assert.equal(refused.status, 1, refused.stdout);
+      assert.equal(refused.stderr, "EVAL_FAILED: key.json is not one this script wrote; check --dir\n");
+      assert.ok(!existsSync(join(dir, "tmp/eval/blind/score.json")));
+    });
+  }
+
   it("refuses the answers given to another comparison", async (t) => {
     const dir = workDir(t);
     await twoRuns(dir, ["harbor-clerk"]);
