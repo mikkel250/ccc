@@ -230,6 +230,23 @@ describe("prepare", () => {
     }
   });
 
+  it("gives the owner and the judge the same text of a letter that a run holds in two forms", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"], { letter: true });
+    // Left holds a .docx and an older .txt that says something else; right holds text only.
+    writeFileSync(join(dir, "tmp/eval/alpha/harbor-clerk/letter.txt"), "An earlier draft\n");
+    unlinkSync(join(dir, "tmp/eval/beta/harbor-clerk/letter.docx"));
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const [c] = readKey(dir).cases;
+    for (const judged of c.judge) {
+      for (const [shown, side] of [["first", judged.first], ["second", judged.second]] as const) {
+        const name = c.owner.A === side ? "A" : "B";
+        const owner = readFileSync(join(ownerDirOf(dir, c.id), `${name}-letter.txt`), "utf8");
+        assert.equal(readFileSync(join(dir, "tmp/eval/blind/judge", judged.folder, `${shown}-letter.txt`), "utf8"), owner);
+      }
+    }
+  });
+
   it("takes only the cases both runs have and gives the rest as a count, without their names", async (t) => {
     const dir = workDir(t);
     writeSet(dir, ["harbor-clerk"]);

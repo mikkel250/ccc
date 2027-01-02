@@ -206,17 +206,29 @@ function assign(inputs: CaseInput[]): Assignment[] {
   });
 }
 
+/** One side's letter, in the one form that both readers are given. */
+type Letter = { docx: Buffer } | { text: Buffer };
+
+/**
+ * Each side's letter, when letters are compared: the .docx of both when both
+ * runs made one, else text for both, from letter.txt where there is one.
+ */
+async function lettersOf(input: CaseInput): Promise<Record<Side, Letter> | undefined> {
+  if (!comparesLetter(input)) return undefined;
+  const asDocx = Boolean(input.left.letterDocx && input.right.letterDocx);
+  const letterOf = async ({ letterDocx, letterText }: Documents): Promise<Letter> =>
+    asDocx ? { docx: letterDocx! } : { text: letterText ?? Buffer.from(await docxToText(letterDocx!)) };
+  return { left: await letterOf(input.left), right: await letterOf(input.right) };
+}
+
 /** The owner's files of one case, A before B, so neither file times nor render order follow the runs. */
-async function ownerFiles({ input, owner }: Assignment): Promise<OwnerFile[]> {
+async function ownerFiles({ input, owner }: Assignment, letters: Record<Side, Letter> | undefined): Promise<OwnerFile[]> {
   const files: OwnerFile[] = [];
   for (const name of ["A", "B"] as const) files.push({ name, docx: await withoutSourceMetadata(input[owner[name]].cv) });
-  if (!comparesLetter(input)) return files;
-  const asDocx = Boolean(input.left.letterDocx && input.right.letterDocx);
+  if (!letters) return files;
   for (const name of ["A", "B"] as const) {
-    const { letterDocx, letterText } = input[owner[name]];
-    const letter = `${name}-letter`;
-    if (asDocx && letterDocx) files.push({ name: letter, docx: await withoutSourceMetadata(letterDocx) });
-    else files.push({ name: letter, text: letterText ?? Buffer.from(await docxToText(letterDocx!)) });
+    const letter = letters[owner[name]];
+    files.push({ name: `${name}-letter`, ...("docx" in letter ? { docx: await withoutSourceMetadata(letter.docx) } : letter) });
   }
   return files;
 }
@@ -226,12 +238,10 @@ interface JudgeTexts {
   letter?: string;
 }
 
-async function judgeTexts(documents: Documents, withLetter: boolean): Promise<JudgeTexts> {
+async function judgeTexts(documents: Documents, letter: Letter | undefined): Promise<JudgeTexts> {
   const cv = await docxToText(documents.cv);
-  if (!withLetter) return { cv };
-  // The .docx first, so both sides are read the same way whenever both runs made one.
-  const letter = documents.letterDocx ? await docxToText(documents.letterDocx) : documents.letterText!.toString("utf8");
-  return { cv, letter };
+  if (!letter) return { cv };
+  return { cv, letter: "docx" in letter ? await docxToText(letter.docx) : letter.text.toString("utf8") };
 }
 
 /** Everything one case writes, built before anything is written. */
@@ -250,8 +260,9 @@ async function prepareCase(assignment: Assignment): Promise<PreparedCase> {
         if (docx && (await holdsReviewMarks(docx))) throw new EvalSetupError(`case ${input.id}: a document holds comments or tracked changes`);
       }
     }
-    const texts = { left: await judgeTexts(input.left, withLetter), right: await judgeTexts(input.right, withLetter) };
-    return { ...assignment, files: await ownerFiles(assignment), texts };
+    const letters = await lettersOf(input);
+    const texts = { left: await judgeTexts(input.left, letters?.left), right: await judgeTexts(input.right, letters?.right) };
+    return { ...assignment, files: await ownerFiles(assignment, letters), texts };
   } catch (error) {
     if (error instanceof EvalSetupError) throw error;
     throw new EvalSetupError(`case ${input.id}: a document could not be read`);
