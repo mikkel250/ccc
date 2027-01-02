@@ -1529,6 +1529,26 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     }
   });
 
+  it("gives a line changed only by a sign a new verdict on exactly the new text", async () => {
+    for (const [unsupported, status] of [["Closed 120 tickets", "ready"], ["Closed 120", "needs_review"]] as const) {
+      const { deps, requests } = harness(
+        {
+          plan: [planJson()],
+          write: [draftJson({ e0: [["Closed 120 tickets", 5]] })],
+          review: [reviewJson()],
+          unsupportedText: { [unsupported]: "REASON" },
+          repair: [repairJson([{ where: "cv.e0.b0", text: "Closed 120+ tickets" }])],
+        },
+        REPAIR_ON
+      );
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair", "verify"]);
+      assert.ok(requests[5].prompt.user.includes("cv.e0.b0: Closed 120+ tickets"));
+      assert.equal(result.status, status, unsupported);
+      assert.deepEqual(codes(result), status === "ready" ? [] : ["claim_unsupported@cv.e0.b0"]);
+    }
+  });
+
   it("judges and prints one string: a draft line the writer spaced oddly is verified as the page holds it", async () => {
     const { deps, requests } = harness({ plan: [planJson()], write: [draftJson({ e0: [["Led  the\tmigration", 5], ["E0-B", 3]] })], review: [reviewJson()] });
     const result = succeeded(await runCvPipeline(deps, INPUT));
