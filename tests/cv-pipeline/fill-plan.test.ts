@@ -28,7 +28,6 @@ const FACTS: Fact[] = [
   fact("e3.b0", "role:e3"),
   fact("p0.b0", "side:p0"),
   fact("d.0", "global", { kind: "doc" }),
-  fact("d.1", "role:e0", { kind: "doc" }),
 ];
 
 function pack(facts: Fact[] = FACTS): Pack {
@@ -79,15 +78,15 @@ describe("fillPlan", () => {
   });
 
   it("goes on to the condensed roles only when the full ones have run out, and stops when they have too", () => {
-    const full = ["e0.b1", "e0.s0.h", "e0.s0.b0", "e2.b0", "e2.b1", "d.1"];
-    assert.deepEqual(added(70), full);
-    assert.deepEqual(added(80), [...full, "e1.b0"]);
+    const full = ["e0.b1", "e0.s0.h", "e0.s0.b0", "e2.b0", "e2.b1"];
+    assert.deepEqual(added(60), full);
+    assert.deepEqual(added(70), [...full, "e1.b0"]);
     assert.deepEqual(added(500), [...full, "e1.b0", "e1.b1"], "never a role at line, a project the plan does not show, a side project or a global fact");
   });
 
   it("never adds a fact of a role that is left out", () => {
     const roles: Plan["roles"] = [{ roleId: "e0", treatment: "full" }, { roleId: "e1", treatment: "omit" }, { roleId: "e2", treatment: "omit" }, { roleId: "e3", treatment: "omit" }];
-    assert.deepEqual(added(500, { ...PLAN, roles }), ["e0.b1", "d.1"]);
+    assert.deepEqual(added(500, { ...PLAN, roles }), ["e0.b1"]);
   });
 
   it("returns the plan as it is when it holds enough words, or when the share is 0", () => {
@@ -109,9 +108,14 @@ describe("fillPlan", () => {
   it("never adds a fact that carries a note, nor another fact of the role or project the note is on", () => {
     const noted = FACTS.map((entry) => (entry.id.startsWith("e0.s0") || entry.id === "e2.b0" || entry.id === "e2.b1" ? { ...entry, note: "only when asked" } : entry));
     const withDocs = pack([...noted, fact("d.2", "project:e0.s0", { kind: "doc" })]);
-    assert.deepEqual(added(500, PLAN, withDocs), ["e0.b1", "d.1", "e1.b0", "e1.b1"]);
+    assert.deepEqual(added(500, PLAN, withDocs), ["e0.b1", "e1.b0", "e1.b1"]);
     // One the planner chose itself stays, and its words count.
     assert.deepEqual(added(20, { ...PLAN, factIds: ["e2.b0"] }, withDocs), ["e0.b0"]);
+  });
+
+  it("never adds from a role or project with fact-file lines, which may correct its other facts", () => {
+    const withDocs = pack([...FACTS, fact("d.2", "project:e0.s0", { kind: "doc" }), fact("d.3", "role:e2", { kind: "doc" })]);
+    assert.deepEqual(added(500, PLAN, withDocs), ["e0.b1", "e1.b0", "e1.b1"]);
   });
 
   it("changes nothing but the facts, and not the plan it was given", () => {

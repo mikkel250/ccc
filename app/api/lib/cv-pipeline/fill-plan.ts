@@ -18,10 +18,10 @@ const PERCENT = 100;
  * `condensed`, in source order: the role's own and those of the projects the
  * plan shows, never of a role at `line` or `omit`.
  *
- * A note is a condition on use that code cannot judge, and the pack puts one
- * on every master entry of the role or project it belongs to. So a role or
- * project with a noted fact gives nothing here, its fact-file lines included.
- * Such facts are used only when the planner, who reads the note, chose them.
+ * Two things need the planner's judgement, so a role or project with either
+ * gives nothing here: a note, which is a condition on use, and fact-file
+ * lines, which may correct another fact of the same role or project. Such
+ * facts are used only when the planner, who reads both, chose them.
  */
 export function fillPlan(plan: Plan, pack: Pack, roleKind: RoleKind, limits: { minPercent: number; maxFacts: number }): Plan {
   if (!roleKind.sectionOrder.includes("experience") || roleKind.omitSections.includes("experience")) return plan;
@@ -36,14 +36,14 @@ export function fillPlan(plan: Plan, pack: Pack, roleKind: RoleKind, limits: { m
   };
   const printable = [...factsOf("full"), ...factsOf("condensed")];
   const planned = new Set(plan.factIds);
-  const noted = new Set(facts.filter((fact) => fact.note).map((fact) => fact.scope));
+  const needsJudgement = new Set(facts.filter((fact) => fact.note || fact.kind === "doc").map((fact) => fact.scope));
 
   const wanted = (roleKind.targetCvWords * limits.minPercent) / PERCENT;
   let words = printable.filter((fact) => planned.has(fact.id)).reduce((sum, fact) => sum + countWords(fact.text), 0);
   const added: string[] = [];
   for (const fact of printable) {
     if (words >= wanted || planned.size + added.length >= limits.maxFacts) break;
-    if (planned.has(fact.id) || noted.has(fact.scope)) continue;
+    if (planned.has(fact.id) || needsJudgement.has(fact.scope)) continue;
     added.push(fact.id);
     words += countWords(fact.text);
   }
