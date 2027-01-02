@@ -146,6 +146,8 @@ const BLANK_PARTS: [RegExp, string][] = [
   [/^customXml\/itemProps[^/]*\.xml$/i, `<ds:datastoreItem ds:itemID="{00000000-0000-0000-0000-000000000000}" xmlns:ds="${NAMESPACE}/officeDocument/2006/customXml"/>`],
   [/^customXml\/[^/]*\.xml$/i, "<root/>"],
   [/^docProps\//i, ""],
+  // The names of a document's reviewers, which it can keep after its last comment is gone.
+  [/^word\/people\.xml$/i, `<w15:people xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"/>`],
 ];
 
 /** The same document with its properties, custom data and archive dates blanked: what could say which run made it. */
@@ -159,6 +161,20 @@ async function withoutSourceMetadata(docx: Buffer): Promise<Buffer> {
     clean.file(entry.name, data, { date: ARCHIVE_DATE, createFolders: false });
   }
   return clean.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
+/**
+ * The start of an element of a comment or of a tracked change, under any
+ * namespace prefix. Each can name an author and a date, and so the run.
+ */
+const REVIEW_MARK =
+  /<(?:[\w.-]+:)?(?:comment|commentRangeStart|commentReference|ins|del|delText|delInstrText|moveFrom|moveTo|cellIns|cellDel|cellMerge|\w+Change|\w*(?:Ins|Del|MoveFrom|MoveTo|moveFrom|moveTo)RangeStart)[\s/>]/;
+
+async function holdsReviewMarks(docx: Buffer): Promise<boolean> {
+  for (const entry of Object.values((await JSZip.loadAsync(docx)).files)) {
+    if (!entry.dir && /\.xml$/i.test(entry.name) && REVIEW_MARK.test(await entry.async("string"))) return true;
+  }
+  return false;
 }
 
 /** A file for the owner: a .docx that is rendered, or a letter that exists as text only. */
@@ -228,9 +244,16 @@ async function prepareCase(assignment: Assignment): Promise<PreparedCase> {
   const { input } = assignment;
   try {
     const withLetter = comparesLetter(input);
+    for (const { cv, letterDocx } of [input.left, input.right]) {
+      for (const docx of [cv, withLetter ? letterDocx : undefined]) {
+        // Refused, not cleaned: taking a change out means choosing which text stays.
+        if (docx && (await holdsReviewMarks(docx))) throw new EvalSetupError(`case ${input.id}: a document holds comments or tracked changes`);
+      }
+    }
     const texts = { left: await judgeTexts(input.left, withLetter), right: await judgeTexts(input.right, withLetter) };
     return { ...assignment, files: await ownerFiles(assignment), texts };
-  } catch {
+  } catch (error) {
+    if (error instanceof EvalSetupError) throw error;
     throw new EvalSetupError(`case ${input.id}: a document could not be read`);
   }
 }

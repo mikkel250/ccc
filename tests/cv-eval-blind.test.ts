@@ -254,6 +254,45 @@ describe("prepare", () => {
     assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
   });
 
+  const MARK = 'w:id="1" w:author="PRIVATE-AUTHOR" w:date="2027-01-01T00:00:00Z"';
+  /** Writes a file of one run's case again, with `xml` put into one of its parts before `before`. */
+  async function plant(dir: string, file: string, part: string, before: string, xml: string): Promise<void> {
+    const path = join(dir, "tmp/eval/beta/harbor-clerk", file);
+    const zip = await JSZip.loadAsync(readFileSync(path));
+    const old = (await zip.file(part)?.async("string")) ?? before;
+    assert.ok(old.includes(before), `${part} holds ${before}`);
+    zip.file(part, old.replace(before, `${xml}${before}`));
+    writeFileSync(path, await zip.generateAsync({ type: "nodebuffer" }));
+  }
+
+  const MARKED: [string, string, string, string, string][] = [
+    ["a comment", "cv.docx", "word/comments9.xml", "</w:comments>", `<w:comment ${MARK}><w:p/></w:comment>`],
+    ["a tracked insertion", "cv.docx", "word/document.xml", "</w:body>", `<w:p><w:ins ${MARK}><w:r><w:t>PRIVATE</w:t></w:r></w:ins></w:p>`],
+    ["a tracked deletion", "letter.docx", "word/document.xml", "</w:body>", `<w:p><w:del ${MARK}><w:r><w:delText>PRIVATE</w:delText></w:r></w:del></w:p>`],
+    ["a tracked format change", "cv.docx", "word/styles.xml", "</w:styles>", `<w:style><w:rPr><w:rPrChange ${MARK}><w:rPr/></w:rPrChange></w:rPr></w:style>`],
+    ["a tracked move in a header", "cv.docx", "word/header9.xml", "</w:hdr>", `<w:p><w:moveTo ${MARK}/></w:p>`],
+  ];
+  for (const [what, file, part, before, xml] of MARKED) {
+    it(`refuses a ${file} that holds ${what} and shows none of it`, async (t) => {
+      const dir = workDir(t);
+      await twoRuns(dir, ["harbor-clerk"], { letter: true });
+      await plant(dir, file, part, before, xml);
+      assert.equal(refused(dir, PREPARE, ["PRIVATE"]), "EVAL_FAILED: case harbor-clerk: a document holds comments or tracked changes\n");
+      assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+    });
+  }
+
+  it("blanks the list of reviewers a document keeps", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    await plant(dir, "cv.docx", "word/people.xml", "</w15:people>", '<w15:person w15:author="beta-reviewer"/>');
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    for (const file of ["A.docx", "B.docx"]) {
+      assert.ok(!(await archiveText(join(ownerDirOf(dir, "harbor-clerk"), file))).includes("beta-reviewer"), file);
+    }
+  });
+
   const soffice = spawnSync("soffice", ["--version"], { stdio: "ignore" }).error === undefined;
   it("renders both documents to PDF without the source's document properties", { skip: soffice ? false : "soffice not on PATH", timeout: 120_000 }, async (t) => {
     const dir = workDir(t);
