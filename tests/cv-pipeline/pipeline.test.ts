@@ -2047,6 +2047,42 @@ describe("runCvPipeline: a CV well short of its target length", () => {
     assert.deepEqual(codes(result), []);
   });
 
+  const LOST: [string, Scripted][] = [
+    ["times out", { fail: "timeout" }],
+    ["is not a draft", "Here is a longer CV."],
+    ["cannot be printed", draftJson({ e0: [["- REVISED", 5]] })],
+  ];
+  for (const [what, revise] of LOST) {
+    it(`keeps the draft with a warning, and is ready, when a revision asked for only because the CV is short ${what}`, async () => {
+      const { deps } = harness({ plan: [planJson()], write: [short()], review: [reviewJson()], revise: [revise] }, kindWith(100));
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.equal(result.status, "ready");
+      assert.deepEqual(codes(result), []);
+      assert.deepEqual(codes(result, "warn").sort(), ["cv_under_target@cv", "step_failed@revise"]);
+      assert.deepEqual((result.curatedJson as { bullets: string[] }).bullets, ["one two three", "four five six"]);
+    });
+
+    it(`needs review when a revision asked for the length and for anything else ${what}`, async () => {
+      const reasons: [string, Script][] = [
+        ["a warning from the code check", { write: [draftJson({ e0: [["one two WARNME", 5]], e1: [["four five six", 2]] })], review: [reviewJson()] }],
+        ["an advisory reviewer problem", { write: [short()], review: [reviewJson([{ where: "cv.e0.b0", kind: "voice", quote: "", problem: "Stiff." }])] }],
+      ];
+      for (const [reason, script] of reasons) {
+        const { deps } = harness({ plan: [planJson()], revise: [revise], ...script }, kindWith(100));
+        const result = succeeded(await runCvPipeline(deps, INPUT));
+        assert.equal(result.status, "needs_review", reason);
+        assert.deepEqual(codes(result), ["step_failed@revise"], reason);
+      }
+    });
+  }
+
+  it("ends the run when the caller aborts a revision asked for only because the CV is short", async () => {
+    const { deps } = harness({ plan: [planJson()], write: [short()], review: [reviewJson()], revise: [{ fail: "aborted" }] }, kindWith(100));
+    const result = await runCvPipeline(deps, INPUT);
+    assert.ok(!result.ok);
+    assert.equal(result.status, 503);
+  });
+
   it("no longer warns once the revision brings the CV up to length", async () => {
     const longer = draftJson({ e0: [["one two three", 5], ["a b c d e f g h i j", 4]], e1: [["four five six", 2]] });
     const { deps } = harness({ plan: [planJson()], write: [short()], review: [reviewJson()], revise: [longer] }, kindWith(30));

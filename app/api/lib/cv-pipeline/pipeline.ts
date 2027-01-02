@@ -630,6 +630,15 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
 
   // 5. Revise once, then check again. A revision that checks worse, or that could not be printed, is not kept.
   if (firstIssues.length > 0 || problems.length > 0) {
+    // A short CV is a warning and never blocks, so losing a revision asked for only because of it does not either.
+    const onlyShort = problems.length === 0 && firstIssues.every((issue) => issue.code === "cv_under_target");
+    const revisionLost = (what: string): void => {
+      stepIssues.push(
+        onlyShort
+          ? { code: "step_failed", severity: "warn", where: "revise", message: `${what}, so the draft was kept at the length it had.` }
+          : { code: "step_failed", severity: "error", where: "revise", message: `${what}, so the problems found were not fixed.` }
+      );
+    };
     const revised = await run(
       "revise",
       "revise",
@@ -639,7 +648,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     const revision = revised.ok ? inClosedForm(revised.data) : undefined;
     if (revision) {
       if (!canPrint(revision)) {
-        stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision held text that cannot be printed, so it was not kept and the problems found were not fixed." });
+        revisionLost("The revision held text that cannot be printed and was not kept");
       } else if (errorCount(check(revision)) <= errorCount(firstIssues)) {
         draft = revision;
       } else {
@@ -648,7 +657,7 @@ export async function runCvPipeline(deps: CvPipelineDeps, input: CvPipelineInput
     } else if (!revised.ok && revised.reason === "aborted") {
       return failure("revise", revised.reason, steps);
     } else {
-      stepIssues.push({ code: "step_failed", severity: "error", where: "revise", message: "The revision step did not complete, so the problems found were not fixed." });
+      revisionLost("The revision step did not complete");
     }
   }
 
