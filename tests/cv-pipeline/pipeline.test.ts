@@ -1608,6 +1608,39 @@ describe("runCvPipeline: one repair of single lines after the verify step", () =
     assert.ok(result.reviewerNotes.some((note) => /not kept/.test(note)));
   });
 
+  for (const lost of ["the repaired documents cannot be built", "the repaired CV cannot be laid out"] as const) {
+    it(`goes back to the draft as it was, with its errors, when ${lost}`, async () => {
+      const { deps, requests } = harness(
+        {
+          plan: [planJson()],
+          write: [draftJson({ e0: [["E0-A OVERSTATED", 5], ["E0-B", 3]] })],
+          review: [reviewJson()],
+          unsupportedText: { OVERSTATED: "REASON" },
+          repair: [repairJson([{ where: "cv.e0.b0", text: "E0-A REPAIRED" }])],
+        },
+        REPAIR_ON
+      );
+      const { build, layout } = deps;
+      let repairedDocx: Buffer | undefined;
+      deps.build = async (draft, plan, roleKind) => {
+        const repaired = bulletTexts(draft).includes("E0-A REPAIRED");
+        if (repaired && lost === "the repaired documents cannot be built") throw new Error("Could not build .docx");
+        const built = await build(draft, plan, roleKind);
+        if (repaired) repairedDocx = built.cvDocx;
+        return built;
+      };
+      deps.layout = async (docx) => (docx === repairedDocx ? { ok: false, error: "PDF rendering failed" } : layout(docx));
+      const result = succeeded(await runCvPipeline(deps, INPUT));
+      assert.deepEqual(stepsOf(requests), ["plan", "write", "review", "verify", "repair"], "nothing is verified again");
+      assert.equal(result.status, "needs_review");
+      assert.deepEqual(codes(result), ["claim_unsupported@cv.e0.b0"]);
+      assert.deepEqual(bulletsOf(result), ["E0-A OVERSTATED", "E0-B", "E1-A"]);
+      assert.equal(result.cv.docxBase64, Buffer.from("cv:3").toString("base64"));
+      assert.equal(result.cv.pages, 1);
+      assert.ok(result.reviewerNotes.some((note) => /not kept/.test(note)));
+    });
+  }
+
   it("goes back to the draft as it was, with its errors, when the second verify does not complete", async () => {
     for (const second of [{ fail: "timeout" as const }, "Everything is supported.", JSON.stringify({ lines: [] })]) {
       const { deps, requests, script } = harness(
