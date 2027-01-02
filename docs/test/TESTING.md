@@ -149,7 +149,7 @@ RUN_INBOX_REDIS_TESTS=1 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... 
 | `tests/cv-eval-pipeline.test.ts` | `scripts/cv-eval-pipeline.ts` as a child process: output only under the real `tmp/eval/<name>/` (a link at any step of the path or at the summary is refused), no reuse of a case folder, flag and eval-set refusals, stop on SIGINT/SIGTERM/SIGHUP with a summary, nothing private on the console |
 | `tests/cv-eval-baseline.test.ts` | `scripts/cv-eval-baseline.ts` as a child process: a fixed word instead of the error's text, a case that crashes does not lose the summary, an existing case folder is refused, a link at any step of the output path is refused, stop on SIGINT |
 | `tests/cv-eval-set.test.ts` | Eval set reading and the helpers both eval scripts share (flags, case queue, unknown withheld examples, where a run writes: no link followed, every file created new) |
-| `tests/cv-eval-blind.test.ts` | `scripts/cv-eval-blind.ts` as a child process: random A/B, judge order and judge ids, document properties removed, letters only when both runs have one, strict answer checks, ids and counts only on the console. The PDF case is skipped without `soffice` |
+| `tests/cv-eval-blind.test.ts` | `scripts/cv-eval-blind.ts` as a child process: random A/B, judge order and folder names, only the repository's `tmp/eval`, document properties removed, documents with comments or tracked changes refused, letters only when both runs have one, strict answer and key checks, set ids and counts only on the console. The PDF case is skipped without `soffice` |
 
 ---
 
@@ -162,9 +162,11 @@ npx tsx scripts/cv-eval-blind.ts prepare --left tmp/eval/baseline --right tmp/ev
 npx tsx scripts/cv-eval-blind.ts score --dir tmp/eval/<new name> --answers <answers.jsonl>
 ```
 
-1. `prepare` covers every case both runs have a `cv.docx` for. `owner/` holds A and B per case (PDF, or `.docx` without LibreOffice) and `FORM.md`.
-2. Give the judge model `judge/` only, with `judge/INSTRUCTIONS.md`, and save its JSON lines to one file. Each case is there twice with the order swapped. Never give either reader `key.json`.
-3. `score` prints per case which run won in each order (`split` when they disagree), totals and how often the first-shown document won, and writes `score.json`.
+The run folders and `--out` must be below the repository's `tmp/eval/`, the only one git ignores. The eval scripts refuse any other folder, whichever folder they are started in.
+
+1. `prepare` covers every case both runs have a `cv.docx` for, and stops if one of them is not in the eval set. `owner/` holds one folder per case with A and B (PDF, or `.docx` without LibreOffice), and `FORM.md`. A document with comments or tracked changes is refused.
+2. `judge/` holds two folders per case, the second with the order swapped. Every folder name is random, so nothing says which two belong together. **Give each folder to a fresh judge context**, with `judge/INSTRUCTIONS.md` and nothing else, and collect the JSON lines in one answers file: `{"folder":"<folder name>","winner":"first|second|tie","reason":"..."}`. Never give either reader `key.json`.
+3. `score` prints per case which run won in each order (`split` when they disagree), totals and how often the first-shown document won, and writes `score.json`. It refuses answers that name a folder of another comparison.
 
 Document properties are blanked, but a difference in layout between two generators stays visible.
 
