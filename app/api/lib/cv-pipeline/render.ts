@@ -74,7 +74,7 @@ async function withTempDir<T>(work: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
-const RENDER_ERRORS = {
+export const RENDER_ERRORS = {
   missing: "PDF renderer is not available",
   timeout: "PDF rendering timed out",
   failed: "PDF rendering failed",

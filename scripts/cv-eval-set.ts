@@ -76,16 +76,18 @@ export function pathTaken(path: string): boolean {
 /** The name of a run's summary file, directly in the run's folder. */
 export const SUMMARY_FILE = "summary.json";
 
+/** The repository this module is in, whatever folder a script is started in. */
+const REPOSITORY_ROOT = resolve(__dirname, "..");
+
 /**
- * The folders from the working folder down to `dir`, outermost first, the
- * working folder itself left out. For a `dir` outside the working folder,
- * every folder from the root of its drive down.
+ * The folders from the repository down to `dir`, outermost first, the
+ * repository itself left out. For a `dir` outside the repository, every folder
+ * from the root of its drive down.
  */
 function stepsDownTo(dir: string): string[] {
   const target = resolve(dir);
-  const cwd = resolve(process.cwd());
-  const inside = relative(cwd, target);
-  const anchor = inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? cwd : parse(target).root;
+  const inside = relative(REPOSITORY_ROOT, target);
+  const anchor = inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) ? REPOSITORY_ROOT : parse(target).root;
   const steps: string[] = [];
   let at = anchor;
   for (const part of relative(anchor, target).split(sep).filter(Boolean)) {
@@ -95,12 +97,15 @@ function stepsDownTo(dir: string): string[] {
   return steps;
 }
 
-/** The one folder runs write to. It is in `.gitignore`, and what a run writes is private. */
-const EVAL_ROOT = join("tmp", "eval");
+/**
+ * The one folder runs write to: tmp/eval of the repository. `.gitignore`
+ * ignores it there only, and what a run writes is private.
+ */
+export const EVAL_ROOT = join(REPOSITORY_ROOT, "tmp", "eval");
 
-/** True when `dir` is a folder below `tmp/eval` of the working folder (not that folder itself). */
+/** True when `dir` is a folder below `EVAL_ROOT` (not that folder itself). */
 export function isInsideEvalRoot(dir: string): boolean {
-  const inside = relative(resolve(EVAL_ROOT), resolve(dir));
+  const inside = relative(EVAL_ROOT, resolve(dir));
   return inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
 }
 
