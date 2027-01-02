@@ -69,11 +69,15 @@ function blind(dir: string, args: string[], env: Record<string, string> = NO_REN
 }
 
 interface Key {
-  cases: { id: string; letter: boolean; owner: { A: Side; B: Side }; judge: { folder: string; first: Side; second: Side }[] }[];
+  cases: { id: string; letter: boolean; owner: { folder: string; A: Side; B: Side }; judge: { folder: string; first: Side; second: Side }[] }[];
 }
 
 const readKey = (dir: string): Key => JSON.parse(readFileSync(join(dir, "tmp/eval/blind/key.json"), "utf8"));
 const runOf = (side: Side): string => (side === "left" ? "alpha" : "beta");
+/** The owner's folder of a case, by what the key says. */
+const ownerDirOf = (dir: string, id: string): string => join(dir, "tmp/eval/blind/owner", readKey(dir).cases.find((c) => c.id === id)!.owner.folder);
+/** A folder name that says nothing about what is in it. */
+const OPAQUE_ID = /^[0-9a-f]{16}$/;
 
 /** Every file below `dir`, by its path from `dir`. */
 function filesBelow(dir: string): string[] {
@@ -104,27 +108,26 @@ describe("prepare", () => {
 
     const out = join(dir, "tmp/eval/blind");
     assert.deepEqual(readdirSync(out).sort(), ["judge", "key.json", "owner"]);
-    assert.deepEqual(filesBelow(join(out, "owner")), [
-      "FORM.md",
-      ...ids.flatMap((id) => [`${id}/A.docx`, `${id}/B.docx`, `${id}/posting.txt`]),
-    ]);
-
     const key = readKey(dir);
     assert.deepEqual(key.cases.map((c) => c.id), ids);
+    const ownerFolders = key.cases.map((c) => c.owner.folder);
     const folders = key.cases.flatMap((c) => c.judge.map((j) => j.folder)).sort();
-    assert.deepEqual(folders, ["case-01-1", "case-01-2", "case-02-1", "case-02-2"]);
-    assert.deepEqual(readdirSync(join(out, "judge")).sort(), ["INSTRUCTIONS.md", ...folders]);
+    for (const folder of [...ownerFolders, ...folders]) assert.match(folder, OPAQUE_ID);
+    assert.equal(new Set([...ownerFolders, ...folders]).size, 6, "no name is used twice");
+    assert.deepEqual(filesBelow(join(out, "owner")), [
+      "FORM.md",
+      ...[...ownerFolders].sort().flatMap((folder) => [`${folder}/A.docx`, `${folder}/B.docx`, `${folder}/posting.txt`]),
+    ].sort());
+    assert.deepEqual(readdirSync(join(out, "judge")).sort(), ["INSTRUCTIONS.md", ...folders].sort());
 
     for (const c of key.cases) {
       assert.deepEqual([c.owner.A, c.owner.B].sort(), ["left", "right"]);
-      assert.equal(readFileSync(join(out, "owner", c.id, "posting.txt"), "utf8"), `Harbor posting for ${c.id}\n`);
+      assert.equal(readFileSync(join(ownerDirOf(dir, c.id), "posting.txt"), "utf8"), `Harbor posting for ${c.id}\n`);
       for (const name of ["A", "B"] as const) {
-        const text = await archiveText(join(out, "owner", c.id, `${name}.docx`));
+        const text = await archiveText(join(ownerDirOf(dir, c.id), `${name}.docx`));
         assert.ok(text.includes(`CV ${runOf(c.owner[name])} ${c.id}`), `${c.id} ${name} is the side the key says`);
       }
       const [one, two] = c.judge;
-      assert.ok(one.folder.endsWith("-1") && two.folder.endsWith("-2"));
-      assert.equal(one.folder.slice(0, -2), two.folder.slice(0, -2));
       assert.deepEqual([two.first, two.second], [one.second, one.first], "the second folder swaps the order");
       for (const judged of c.judge) {
         const folder = join(out, "judge", judged.folder);
@@ -135,8 +138,8 @@ describe("prepare", () => {
     }
 
     const form = readFileSync(join(out, "owner/FORM.md"), "utf8");
-    for (const id of ids) assert.ok(form.includes(id));
-    assert.ok(!/alpha|beta|left|right|case-0/i.test(form));
+    for (const folder of ownerFolders) assert.ok(form.includes(`## ${folder}\n`));
+    assert.ok(!/alpha|beta|left|right|harbor|orchard/i.test(form));
     const instructions = readFileSync(join(out, "judge/INSTRUCTIONS.md"), "utf8");
     assert.ok(instructions.includes('"winner":"first|second|tie"'));
     assert.ok(!/alpha|beta|left|right|harbor|orchard/i.test(instructions));
@@ -146,7 +149,7 @@ describe("prepare", () => {
     const dir = workDir(t);
     await twoRuns(dir, ["harbor-clerk"], { letter: true });
     assert.equal(blind(dir, PREPARE).status, 0);
-    const owner = join(dir, "tmp/eval/blind/owner/harbor-clerk");
+    const owner = ownerDirOf(dir, "harbor-clerk");
     for (const file of ["A.docx", "B.docx", "A-letter.docx", "B-letter.docx"]) {
       const text = await archiveText(join(owner, file));
       assert.ok(!/(alpha|beta)-(creator|editor|title|description|generator)/.test(text), file);
@@ -157,16 +160,35 @@ describe("prepare", () => {
     }
   });
 
-  it("assigns names, order and judge ids at random", async (t) => {
+  it("assigns sides and order at random and gives every folder a name of its own", async (t) => {
     const dir = workDir(t);
     const many = Array.from({ length: 24 }, (_, i) => `case${String(i).padStart(2, "0")}`);
     await twoRuns(dir, many);
+    const again = [...PREPARE];
+    again[again.indexOf("--out") + 1] = "tmp/eval/again";
     assert.equal(blind(dir, PREPARE).status, 0);
+    assert.equal(blind(dir, again).status, 0);
     const { cases } = readKey(dir);
     assert.deepEqual(new Set(cases.map((c) => c.owner.A)), new Set(["left", "right"]));
     assert.deepEqual(new Set(cases.map((c) => c.judge[0].first)), new Set(["left", "right"]));
-    const judgeIds = cases.map((c) => c.judge[0].folder);
-    assert.notDeepEqual(judgeIds, [...judgeIds].sort(), "judge ids do not follow the order of the cases");
+
+    const names = (out: string): string[] =>
+      ["owner", "judge"].flatMap((reader) => readdirSync(join(dir, "tmp/eval", out, reader)).filter((name) => !name.endsWith(".md")));
+    const both = [...names("blind"), ...names("again")];
+    assert.equal(new Set(both).size, 144, "no name comes twice, in one comparison or across two");
+
+    // A listing of the judge's folders says nothing about which two show the same case.
+    const listed = readdirSync(join(dir, "tmp/eval/blind/judge")).sort();
+    const neighbours = cases.filter(({ judge: [one, two] }) => Math.abs(listed.indexOf(one.folder) - listed.indexOf(two.folder)) === 1);
+    assert.ok(neighbours.length < 12, `${neighbours.length} of 24 pairs are listed side by side`);
+  });
+
+  it("takes a case named like the owner's form", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["FORM.md"]);
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.ok(existsSync(join(dir, "tmp/eval/blind/key.json")));
   });
 
   it("includes letters when both runs have one and leaves them out when only one does", async (t) => {
@@ -180,11 +202,11 @@ describe("prepare", () => {
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.ok(done.stdout.startsWith("both: prepared letter=yes\none: prepared letter=no\n"));
     const out = join(dir, "tmp/eval/blind");
-    assert.deepEqual(readdirSync(join(out, "owner/one")).sort(), ["A.docx", "B.docx", "posting.txt"]);
-    assert.deepEqual(readdirSync(join(out, "owner/both")).sort(), ["A-letter.docx", "A.docx", "B-letter.docx", "B.docx", "posting.txt"]);
+    assert.deepEqual(readdirSync(ownerDirOf(dir, "one")).sort(), ["A.docx", "B.docx", "posting.txt"]);
+    assert.deepEqual(readdirSync(ownerDirOf(dir, "both")).sort(), ["A-letter.docx", "A.docx", "B-letter.docx", "B.docx", "posting.txt"]);
     const [both, one] = readKey(dir).cases;
     assert.deepEqual([both.letter, one.letter], [true, false]);
-    assert.ok((await archiveText(join(out, "owner/both/A-letter.docx"))).includes(`letter ${runOf(both.owner.A)} both`));
+    assert.ok((await archiveText(join(ownerDirOf(dir, "both"), "A-letter.docx"))).includes(`letter ${runOf(both.owner.A)} both`));
     for (const judged of both.judge) {
       const folder = join(out, "judge", judged.folder);
       assert.equal(readFileSync(join(folder, "first-letter.txt"), "utf8"), `Robin Example letter ${runOf(judged.first)} both`);
@@ -200,7 +222,7 @@ describe("prepare", () => {
     await twoRuns(dir, ["harbor-clerk"], { letter: true });
     unlinkSync(join(dir, "tmp/eval/beta/harbor-clerk/letter.docx"));
     assert.equal(blind(dir, PREPARE).status, 0);
-    const owner = join(dir, "tmp/eval/blind/owner/harbor-clerk");
+    const owner = ownerDirOf(dir, "harbor-clerk");
     assert.deepEqual(readdirSync(owner).sort(), ["A-letter.txt", "A.docx", "B-letter.txt", "B.docx", "posting.txt"]);
     const [c] = readKey(dir).cases;
     for (const name of ["A", "B"] as const) {
@@ -231,7 +253,7 @@ describe("prepare", () => {
     const done = blind(dir, PREPARE, {});
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.ok(done.stdout.endsWith("cases=1 skipped=0 format=pdf\n"));
-    const owner = join(dir, "tmp/eval/blind/owner/harbor-clerk");
+    const owner = ownerDirOf(dir, "harbor-clerk");
     assert.deepEqual(readdirSync(owner).sort(), ["A.pdf", "B.pdf", "posting.txt"]);
     for (const file of ["A.pdf", "B.pdf"]) {
       const pdf = readFileSync(join(owner, file));
@@ -414,6 +436,20 @@ describe("score", () => {
     rmSync(join(dir, "tmp/eval/blind/score.json"));
     writeFileSync(join(dir, "tmp/eval/blind/key.json"), '{"cases":[{"id":"PRIVATE ID","judge":[]}]}');
     assert.match(run(SCORE), /key/);
+  });
+
+  it("refuses the answers given to another comparison", async (t) => {
+    const dir = workDir(t);
+    await twoRuns(dir, ["harbor-clerk"]);
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const [earlier] = readKey(dir).cases;
+    writeFileSync(join(dir, "answers.jsonl"), earlier.judge.map((j) => answer(j.folder, "first")).join("\n"));
+    rmSync(join(dir, "tmp/eval/blind"), { recursive: true });
+    assert.equal(blind(dir, PREPARE).status, 0);
+    const refused = blind(dir, SCORE);
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stderr, /^EVAL_FAILED: answers line 1 names no folder of this comparison\n$/);
+    assert.ok(!existsSync(join(dir, "tmp/eval/blind/score.json")));
   });
 
   it("scores what prepare wrote", async (t) => {
