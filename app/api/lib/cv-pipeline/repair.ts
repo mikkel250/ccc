@@ -16,8 +16,9 @@
  */
 import { getEnvBoundedInt } from "../../../../lib/env";
 import type { SkillEvidence } from "./check";
-import { parseRepair, parseVerify, wordChars, type ParseResult } from "./parse";
+import { parseRepair, parseVerify, type ParseResult } from "./parse";
 import type { BuiltDocuments, LayoutResult } from "./pipeline";
+import { foldWhiteSpace } from "./printable";
 import {
   buildRepairPrompt,
   buildVerifyPrompt,
@@ -29,6 +30,7 @@ import {
   type StepPrompt,
 } from "./prompts";
 import type { StepResult } from "./step-runner";
+import { normaliseText } from "./text-signals";
 import type { CvPipelineInput, Draft, Issue, LineReplacement, Pack, PdfInspection, Plan, UnsupportedLine } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -130,7 +132,7 @@ export interface LineFault {
 
 /** Text as it is compared with a printed paragraph: compatibility forms folded, each run of white space one space. */
 function printedForm(text: string): string {
-  return text.normalize("NFKC").split(/\s+/).filter((word) => word !== "").join(" ");
+  return foldWhiteSpace(text.normalize("NFKC"));
 }
 
 /**
@@ -235,20 +237,33 @@ function checksWorse(before: Map<string, Map<string, number>>, after: Map<string
 }
 
 /**
- * True when a replacement says what its line already says: the same words
- * (letters and digits, as a reviewer's quote is followed) on the same facts.
- * A comma, a capital or a space is no repair, and taking one would ask the
- * verifier for a second opinion on a claim it has already judged.
+ * The words of `text` with the signs that change what it says: ~ + % # < >, a
+ * currency sign and a decimal point (`30` and `30+`, `C` and `C++`, `12` and
+ * `1.2` differ). Spacing, letter case, the comma in `12,000` and every other
+ * mark are left out. `wordChars` leaves the signs out too, which is right for
+ * following a reviewer's quote but not for telling two claims apart.
+ */
+function claimChars(text: string): string {
+  return normaliseText(text)
+    .toLowerCase()
+    .replace(/\.(?!\p{N})|[^\p{L}\p{N}\p{Sc}.+~%#<>]+/gu, "");
+}
+
+/**
+ * True when a replacement says what its line already says: the same words and
+ * meaning-bearing signs (`claimChars`) on the same facts. A comma, a capital
+ * or a space is no repair, and taking one would ask the verifier for a second
+ * opinion on a claim it has already judged.
  */
 function sameClaim(line: { text: string; factIds: string[] }, replacement: LineReplacement): boolean {
   const cited = (factIds: string[]): string => [...factIds].sort().join("\n");
-  return wordChars(line.text) === wordChars(replacement.text) && cited(line.factIds) === cited(replacement.factIds);
+  return claimChars(line.text) === claimChars(replacement.text) && cited(line.factIds) === cited(replacement.factIds);
 }
 
 /**
  * The draft with each replacement taken or refused on its own, in the order
  * given, and the labels of those taken. One is taken only when it changes a
- * word or a citation of its line (`sameClaim`), its line still prints, the
+ * word, a meaning-bearing sign or a citation of its line (`sameClaim`), its line still prints, the
  * draft stays acceptable, its line has no more check errors than before and
  * no other place gains one. A bullet keeps its priority.
  */
@@ -339,12 +354,12 @@ function notCompleted(message: string): Issue {
  * Repairs, once, the lines of `first` that are at fault, and in the same call
  * asks for sound lines that print ending in a single word to be shortened.
  * `verdicts` holds the verify step's verdicts on `first` and is given those
- * of the second verify. `checkIssues` are the code check's issues on `first`.
+ * of the second verify.
  *
  * A fault is a code check error or a failed verdict, and nothing else. The
  * reviewer's problems are not sent: whether one has been answered is a
  * judgement no check here can confirm, so the repair clears none, and the
- * caller reports every one that stood before it.
+ * caller reports every one that stood before it or whose words came back.
  *
  * The repaired draft is returned only when every replacement passed
  * `applyReplacements`, the documents still fit their pages, and the verify
@@ -361,7 +376,7 @@ function notCompleted(message: string): Issue {
  * verify fails it, the original goes back, which has its verdict from the
  * first verify under the same label, text and citations.
  */
-export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts, checkIssues: Issue[]): Promise<RepairOutcome> {
+export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts: Verdicts): Promise<RepairOutcome> {
   const unchanged = (notes: string[] = [], issues: Issue[] = []): RepairOutcome => ({ ok: true, rendering: first, notes, issues });
   if (ctx.settings.maxLines === 0) return unchanged();
 
@@ -371,9 +386,9 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
   };
   const replaceable = (draft: Draft): ReplaceableLine[] => listReplaceableLines(ctx.printed(draft), ctx.pack);
 
-  const faults: LineFault[] = [...checkIssues, ...verdictIssues(verdicts, claimLines(first.draft))]
-    .filter((issue) => issue.severity === "error")
-    .map((issue) => ({ where: issue.where, report: `[${issue.code}] ${issue.message}` }));
+  const errorsIn = (draft: Draft): Issue[] => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error");
+
+  const faults: LineFault[] = errorsIn(first.draft).map((issue) => ({ where: issue.where, report: `[${issue.code}] ${issue.message}` }));
   const firstLines = replaceable(first.draft);
   const orphans = new Map([
     ...(first.cvLayout.ok ? orphanLines(firstLines, "cv.", first.cvLayout.inspection.orphans) : []),
@@ -464,7 +479,6 @@ export async function repairOnce(ctx: RepairContext, first: Rendering, verdicts:
     kept = again;
   }
 
-  const errorsIn = (draft: Draft): Issue[] => [...ctx.check(draft), ...verdictIssues(verdicts, claimLines(draft))].filter((issue) => issue.severity === "error");
   const errorsLeft = errorsIn(kept.draft);
   if (errorsLeft.length > errorsIn(first.draft).length) return unchanged(["The repair was not kept: it left more lines at fault than before."]);
 

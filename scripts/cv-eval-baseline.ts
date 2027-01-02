@@ -1,7 +1,7 @@
 /**
  * Baseline for the CV pipeline evaluation: runs today's single-call tailor
  * (runTailorCore) in-process on every JD in a private eval set and writes the
- * artifacts under tmp/eval/ (gitignored). Manual, live-API, not part of npm test.
+ * artifacts under tmp/eval/ (gitignored), each case with the posting it used. Manual, live-API, not part of npm test.
  *
  * Usage:
  *   npx tsx scripts/cv-eval-baseline.ts [--set <eval-set.json>] [--out <dir>] [--only <id>]
@@ -95,12 +95,14 @@ async function main(): Promise<void> {
   makeRunDir(outDir, RUN_FLAG);
   const summary: Record<string, unknown>[] = [];
   const runCase = async (evalCase: EvalCase): Promise<void> => {
-    const jobDescription = readFileSync(resolve(evalCase.jd), "utf8");
+    const posting = readFileSync(resolve(evalCase.jd));
     // It throws if the folder appeared since the check above, so two runs never share one.
     const dir = makeCaseDir(outDir, evalCase.id, RUN_FLAG);
     const write = (file: string, data: string | Uint8Array): void => writeNewFile(dir, file, data, RUN_FLAG);
+    // The posting file can change before another run, and a comparison of the two must be able to tell.
+    write("posting.txt", posting);
     const started = Date.now();
-    const result = await runTailorCore(tailorCvDeps, { jobDescription, curationMode: evalCase.baselineMode, signal: stop });
+    const result = await runTailorCore(tailorCvDeps, { jobDescription: posting.toString("utf8"), curationMode: evalCase.baselineMode, signal: stop });
     const ms = Date.now() - started;
     if (!result.ok) {
       console.log(`${evalCase.id}: FAILED ${result.status} (${ms} ms)`);

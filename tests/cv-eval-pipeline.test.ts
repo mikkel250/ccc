@@ -242,5 +242,6 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     assert.ok(Array.isArray(summary.cases));
     assert.deepEqual(summary.cases.map((row: { id: string; ok: boolean }) => [row.id, row.ok]), [["first", false]]);
     assert.deepEqual(readdirSync(join(dir, "tmp/eval/trial")).sort(), ["first", "summary.json"], "the second case never started");
+    assert.deepEqual(readFileSync(join(dir, "tmp/eval/trial/first/posting.txt")), readFileSync(join(dir, "posting.txt")), "the posting the case used is saved with it");
   });
 }

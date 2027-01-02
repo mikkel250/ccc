@@ -339,6 +339,40 @@ describe("applyReplacements", () => {
     assert.deepEqual(applyReplacements(start(), [{ where: "cv.e0.b1", text: "Ran an on-call handover", factIds: ["e0.b1"] }], rules()).replaced, ["cv.e0.b1"], "another word is a repair");
   });
 
+  const withText = (text: string): Draft => {
+    const base = start();
+    base.cv.roles[0].bullets![1].text = text;
+    return base;
+  };
+  const replacedWith = (before: string, text: string): string[] => applyReplacements(withText(before), [{ where: "cv.e0.b1", text, factIds: ["e0.b1"] }], rules()).replaced;
+
+  it("takes a replacement that only adds, drops or changes a sign that changes what the line says", () => {
+    const pairs = [
+      ["Closed 120 tickets", "Closed 120+ tickets"],
+      ["Cut load time by 40%", "Cut load time by ~40%"],
+      ["Raised uptake by 40", "Raised uptake by 40%"],
+      ["Wrote the parser in C", "Wrote the parser in C++"],
+      ["Wrote the parser in C++", "Wrote the parser in C#"],
+      ["Handled $12M in orders", "Handled $1.2M in orders"],
+      ["Kept the dose under 5 mg", "Kept the dose under .5 mg"],
+      ["Handled 12 in orders", "Handled \u20ac12 in orders"],
+      ["Kept waits at 5 minutes", "Kept waits at <5 minutes"],
+      ["Kept waits at <5 minutes", "Kept waits at >5 minutes"],
+    ];
+    for (const [before, after] of pairs) {
+      assert.deepEqual(replacedWith(before, after), ["cv.e0.b1"], `${before} -> ${after}`);
+      assert.deepEqual(replacedWith(after, before), ["cv.e0.b1"], `${after} -> ${before}`);
+    }
+  });
+
+  it("refuses a replacement that only moves a space or a mark beside a sign or a number", () => {
+    for (const [before, after] of [
+      ["Closed 12,000 tickets", "Closed 12000 tickets"],
+      ["Cut load time by ~40%", "Cut load time by ~ 40 %."],
+      ["Ran 3 sites in 2024", "Ran 3 sites, in 2024."],
+    ]) assert.deepEqual(replacedWith(before, after), [], `${before} -> ${after}`);
+  });
+
   it("refuses a replacement for a line that does not print, and does not count one that changes nothing", () => {
     const printedOnly = (candidate: Draft) => listReplaceableLines(candidate, PACK).filter((entry) => !entry.where.startsWith("cv.e1."));
     const hidden = applyReplacements(start(), [{ where: "cv.e1.b0", text: "New words", factIds: ["e1.b0"] }], rules({ replaceable: printedOnly }));

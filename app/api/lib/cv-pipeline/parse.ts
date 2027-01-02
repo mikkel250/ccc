@@ -189,7 +189,7 @@ function unfence(answer: string): string {
  * by `"supported": true` would read as true. `json` must already have passed
  * `JSON.parse`; this only walks its tokens.
  */
-function hasRepeatedMember(json: string): boolean {
+export function hasRepeatedMember(json: string): boolean {
   /** One entry per open object (the names seen so far) or list (null). */
   const open: (Set<string> | null)[] = [];
   let nameNext = false;

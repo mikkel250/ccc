@@ -6,8 +6,11 @@
  *   npx tsx scripts/cv-eval-blind.ts prepare --left <run dir> --right <run dir> --out <dir> [--set <eval-set.json>]
  *   npx tsx scripts/cv-eval-blind.ts score --dir <out dir> --answers <answers.jsonl>
  *
- * A run dir holds <case>/cv.docx and may hold <case>/letter.docx and
- * <case>/letter.txt. All three dirs must be below tmp/eval, and --out must be
+ * A run dir holds <case>/cv.docx and may hold <case>/letter.docx,
+ * <case>/letter.txt and <case>/posting.txt, the posting the run used. A case is
+ * refused when a saved posting is not the eval set's: the two applications
+ * would be judged for a job they were not written for. Run folders without one
+ * (older runs) are counted. All three dirs must be below tmp/eval, and --out must be
  * new. For every case both runs have, `prepare` writes:
  *   owner/<id>/        posting.txt, A.pdf, B.pdf
  *   owner/FORM.md      the owner's answers
@@ -25,7 +28,9 @@
  *
  * `score` takes the judge's answers, one JSON line per folder of judge/, maps
  * them through key.json and writes score.json beside it. It prints case ids and
- * counts only: never a reason or a document's text.
+ * counts only: never a reason or a document's text. Both commands say how many
+ * cases were left out because only the left run, only the right run or neither
+ * made a CV, since a run that fails on most jobs could still win the rest.
  *
  * Which run is A, which is shown first and every folder's name are drawn with
  * crypto randomness. Everything is read and rendered before the
@@ -53,15 +58,26 @@ import {
   type EvalCase,
 } from "./cv-eval-set";
 import { docxToText } from "../app/api/lib/cv-pipeline/docx-text";
+import { hasRepeatedMember } from "../app/api/lib/cv-pipeline/parse";
 import { RENDER_ERRORS, renderPdf } from "../app/api/lib/cv-pipeline/render";
 
 const OUT_FLAG = "--out";
 const KEY_FILE = "key.json";
 const SCORE_FILE = "score.json";
+/** The posting a run used, as the run scripts save it, and the posting both readers are given. */
+const POSTING_FILE = "posting.txt";
 
 type Side = "left" | "right";
 const otherSide = (side: Side): Side => (side === "left" ? "right" : "left");
 const randomSide = (): Side => (randomInt(2) === 0 ? "left" : "right");
+
+/** Cases that are not compared, by which run has no CV for them. Counts only: a folder's name may be private. */
+interface Skipped {
+  onlyLeft: number;
+  onlyRight: number;
+  neither: number;
+}
+const skippedText = ({ onlyLeft, onlyRight, neither }: Skipped): string => `only left=${onlyLeft}, only right=${onlyRight}, neither=${neither}`;
 
 /** The value of a flag that names a folder, which must be below tmp/eval. */
 function evalDirArg(flag: string): string {
@@ -137,6 +153,17 @@ function readPosting(evalCase: EvalCase): Buffer {
   } catch {
     throw new EvalSetupError(`case ${evalCase.id}: the posting could not be read`);
   }
+}
+
+/** How many of a case's two run folders hold no posting. Throws when one holds a posting other than `posting`. */
+function withoutSavedPosting(runs: Record<Side, string>, id: string, posting: Buffer): number {
+  let missing = 0;
+  for (const side of ["left", "right"] as const) {
+    const saved = inputFile(join(runs[side], id), POSTING_FILE, id);
+    if (!saved) missing++;
+    else if (!saved.equals(posting)) throw new EvalSetupError(`case ${id}: the ${side} run used another posting than the eval set has; check --set`);
+  }
+  return missing;
 }
 
 const NAMESPACE = "http://schemas.openxmlformats.org";
@@ -291,14 +318,14 @@ collected in one answers file, with nothing else in it:
 {"folder":"..","winner":"first|second|tie","reason":".."}
 `;
 
-function writeOutput(outDir: string, runs: Record<Side, string>, cases: PreparedCase[], pdfs: Map<Buffer, Buffer>): void {
+function writeOutput(outDir: string, runs: Record<Side, string>, skipped: Skipped, cases: PreparedCase[], pdfs: Map<Buffer, Buffer>): void {
   makeRunDir(outDir, OUT_FLAG);
   const ownerDir = makeCaseDir(outDir, "owner", OUT_FLAG);
   // By folder name, here and for the judge, so that neither the order of writing nor the form follows the cases.
   const ownerCases = [...cases].sort((a, b) => byFolder(a.owner, b.owner));
   for (const { input, owner, files } of ownerCases) {
     const dir = makeCaseDir(ownerDir, owner.folder, OUT_FLAG);
-    writeNewFile(dir, "posting.txt", input.posting, OUT_FLAG);
+    writeNewFile(dir, POSTING_FILE, input.posting, OUT_FLAG);
     for (const file of files) {
       if ("text" in file) writeNewFile(dir, `${file.name}.txt`, file.text, OUT_FLAG);
       else writeNewFile(dir, `${file.name}.pdf`, pdfs.get(file.docx)!, OUT_FLAG);
@@ -312,7 +339,7 @@ function writeOutput(outDir: string, runs: Record<Side, string>, cases: Prepared
     .sort(byFolder);
   for (const { folder, first, second, prepared } of folders) {
     const dir = makeCaseDir(judgeDir, folder, OUT_FLAG);
-    writeNewFile(dir, "posting.txt", prepared.input.posting, OUT_FLAG);
+    writeNewFile(dir, POSTING_FILE, prepared.input.posting, OUT_FLAG);
     for (const [name, side] of [["first", first], ["second", second]] as const) {
       const { cv, letter } = prepared.texts[side];
       writeNewFile(dir, `${name}.txt`, cv, OUT_FLAG);
@@ -323,6 +350,7 @@ function writeOutput(outDir: string, runs: Record<Side, string>, cases: Prepared
 
   const key = {
     ...runs,
+    skipped,
     cases: cases.map((prepared) => ({ id: prepared.input.id, letter: comparesLetter(prepared.input), owner: prepared.owner, judge: prepared.judge })),
   };
   writeNewFile(outDir, KEY_FILE, JSON.stringify(key, null, 2), OUT_FLAG);
@@ -339,6 +367,11 @@ async function prepare(): Promise<void> {
   const all = [...new Set([...left.keys(), ...right.keys()])].sort();
   const shared = all.filter((id) => left.get(id) && right.get(id));
   if (shared.length === 0) throw new EvalSetupError("no case has a cv.docx in both runs");
+  const skipped: Skipped = {
+    onlyLeft: all.filter((id) => left.get(id) && !right.get(id)).length,
+    onlyRight: all.filter((id) => !left.get(id) && right.get(id)).length,
+    neither: all.filter((id) => !left.get(id) && !right.get(id)).length,
+  };
 
   const { getCvPackDir } = await import("../app/api/lib/cv-pipeline/pack");
   const setPath = resolve(argValue("--set") ?? join(getCvPackDir(), "eval-set.json"));
@@ -352,13 +385,16 @@ async function prepare(): Promise<void> {
     return { id, posting: readPosting(evalCase), left: readDocuments(runs.left, id), right: readDocuments(runs.right, id) };
   });
 
+  const noPosting = inputs.reduce((sum, { id, posting }) => sum + withoutSavedPosting(runs, id, posting), 0);
+
   const prepared: PreparedCase[] = [];
   for (const assignment of assign(inputs)) prepared.push(await prepareCase(assignment));
   const pdfs = await renderAll(prepared);
-  writeOutput(outDir, runs, prepared, pdfs);
+  writeOutput(outDir, runs, skipped, prepared, pdfs);
 
   for (const input of inputs) console.log(`${input.id}: prepared letter=${comparesLetter(input) ? "yes" : "no"}`);
-  console.log(`cases=${inputs.length} skipped=${all.length - inputs.length}`);
+  console.log(`cases=${inputs.length} skipped=${all.length - inputs.length} (${skippedText(skipped)})`);
+  console.log(`run folders without a saved posting: ${noPosting} of ${inputs.length * 2}`);
 }
 
 interface KeyCase {
@@ -369,26 +405,31 @@ interface KeyCase {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The value, or nothing when `raw` is not JSON or names a member twice: `JSON.parse` would silently keep the last. */
 function parseJson(raw: string): unknown {
   try {
-    return JSON.parse(raw);
+    const value: unknown = JSON.parse(raw);
+    return hasRepeatedMember(raw) ? undefined : value;
   } catch {
     return undefined;
   }
 }
 
 /**
- * The key's cases. Refused unless each has two folders that show its two sides
- * in opposite orders, and no case id or folder comes twice in any letter case.
+ * The key's cases and how many were skipped. Refused unless each case has two
+ * folders that show its two sides in opposite orders, no case id or folder
+ * comes twice in any letter case, and every skipped count is there.
  */
-function parseKey(raw: string): KeyCase[] {
+function parseKey(raw: string): { cases: KeyCase[]; skipped: Skipped } {
   const refuse = (): never => {
     throw new EvalSetupError("key.json is not one this script wrote; check --dir");
   };
   const safeName = (value: unknown): string => (typeof value === "string" && isSafePathComponent(value) ? value : refuse());
   const side = (value: unknown): Side => (value === "left" || value === "right" ? value : refuse());
+  const count = (value: unknown): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : refuse());
   const key = parseJson(raw);
-  if (!isRecord(key) || !Array.isArray(key.cases) || key.cases.length === 0) return refuse();
+  if (!isRecord(key) || !isRecord(key.skipped) || !Array.isArray(key.cases) || key.cases.length === 0) return refuse();
+  const skipped = { onlyLeft: count(key.skipped.onlyLeft), onlyRight: count(key.skipped.onlyRight), neither: count(key.skipped.neither) };
   const cases = key.cases.map((entry: unknown): KeyCase => {
     if (!isRecord(entry) || !Array.isArray(entry.judge) || entry.judge.length !== 2) return refuse();
     const judge = entry.judge.map((judged: unknown) => {
@@ -403,7 +444,7 @@ function parseKey(raw: string): KeyCase[] {
   const folders = cases.flatMap((keyCase) => keyCase.judge.map((judged) => judged.folder));
   const ids = cases.map((keyCase) => keyCase.id);
   const unique = (names: string[]): boolean => new Set(names.map((name) => name.toLowerCase())).size === names.length;
-  return unique(folders) && unique(ids) ? cases : refuse();
+  return unique(folders) && unique(ids) ? { cases, skipped } : refuse();
 }
 
 const WINNERS = ["first", "second", "tie"] as const;
@@ -453,7 +494,7 @@ function score(): void {
   if (answersPath === undefined) throw new EvalSetupError("--answers <file> is required");
   if (pathTaken(join(dir, SCORE_FILE))) throw new EvalSetupError("the score is already there; remove score.json to score again");
 
-  const keyCases = parseKey(readInput(join(dir, KEY_FILE), "key.json"));
+  const { cases: keyCases, skipped } = parseKey(readInput(join(dir, KEY_FILE), "key.json"));
   const folders = new Set(keyCases.flatMap((keyCase) => keyCase.judge.map((judged) => judged.folder)));
   const winners = parseAnswers(readInput(resolve(answersPath), "the answers file"), folders);
 
@@ -473,11 +514,12 @@ function score(): void {
     return { id, order1, order2, split };
   });
 
-  writeNewFile(dir, SCORE_FILE, JSON.stringify({ cases, answers, agreed, firstShownWon }, null, 2), "--dir");
+  writeNewFile(dir, SCORE_FILE, JSON.stringify({ cases, answers, agreed, firstShownWon, skipped }, null, 2), "--dir");
   for (const { id, order1, order2, split } of cases) console.log(`${id}: order1=${order1} order2=${order2}${split ? " split" : ""}`);
   console.log(`answers: left=${answers.left} right=${answers.right} tie=${answers.tie}`);
   console.log(`cases: left=${agreed.left} right=${agreed.right} tie=${agreed.tie} split=${agreed.split}`);
   console.log(`first-shown won: ${firstShownWon} of ${winners.size}`);
+  console.log(`skipped: ${skippedText(skipped)}`);
 }
 
 async function main(): Promise<void> {

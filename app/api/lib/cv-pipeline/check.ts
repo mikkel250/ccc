@@ -183,7 +183,7 @@ const NEVER_OUTSIDE: OutsideAllowed = () => false;
 
 /** The skills list proves the skill, not that it was used in a given job. */
 function isSkillListFact(fact: Fact): boolean {
-  return fact.kind === "skill" && fact.scope === "global";
+  return fact.kind === "skill" && fact.scope === ANYWHERE_SCOPE;
 }
 
 // Location labels. An id the pack has is used as it is; any other id is text the model wrote, so
@@ -197,6 +197,19 @@ export function projectWhere(pack: Pack, roleId: string, subroleId: string, pare
 }
 export function sideProjectWhere(pack: Pack, projectId: string, position: number): string {
   return pack.sideProjects.some((project) => project.id === projectId) ? `cv.${projectId}` : `cv.projects.${position}`;
+}
+
+/** The scope of a fact that any line may cite. */
+export const ANYWHERE_SCOPE: FactScope = "global";
+// The fact scopes a line may cite, by where it is. The check and what a model is told both come from here.
+export function roleScopes(roleId: string): FactScope[] {
+  return [`role:${roleId}`, ANYWHERE_SCOPE];
+}
+export function projectScopes(roleId: string, subroleId: string): FactScope[] {
+  return [...roleScopes(roleId), `project:${subroleId}`];
+}
+export function sideProjectScopes(projectId: string): FactScope[] {
+  return [`side:${projectId}`, ANYWHERE_SCOPE];
 }
 
 interface PrintLayout { plan: Plan; roleKind: RoleKind }
@@ -333,8 +346,9 @@ export function skillsFromFacts(draft: Draft, plan: Plan, pack: Pack, config: Ch
 
 /**
  * True when a sound line may be reworded only to be shorter: it holds no
- * number, period, hedge, status (proof of concept, pilot), negation or
- * absolute, read with the same signals and config as the rest of this check.
+ * number, period, hedge, status (proof of concept, planned), negation or
+ * absolute, read with the same signals and config as the rest of this check
+ * and the two word lists that only this function reads (`negations`, `keptWords`).
  * Anything of that kind could go missing in a shorter wording, and neither
  * `checkDraft` (it reads what a line still says) nor the verifier (it allows a
  * detail to be left out) would notice. A word that only looks like one keeps
@@ -344,8 +358,8 @@ export function skillsFromFacts(draft: Draft, plan: Plan, pack: Pack, config: Ch
 export function mayShorten(text: string, config: CheckConfig): boolean {
   if (text.length > config.limits.maxTextChars) return false;
   const line = normaliseText(text);
-  const { hedges, status, negations } = config.qualifiers;
-  const phrases = [...status.flatMap((entry) => entry.terms), ...negations].map(phrasePattern);
+  const { hedges, status, negations, keptWords } = config.qualifiers;
+  const phrases = [...status.flatMap((entry) => entry.terms), ...negations, ...keptWords].map(phrasePattern);
   const patterns = [...phrases, ...config.absolutes.map((rule) => rule.pattern)];
   return extractNumbers(line).length === 0 && !statesPeriod(line) && !statesHedge(line, hedges) && !patterns.some((pattern) => compilePattern(pattern).test(line));
 }
@@ -874,7 +888,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
     if (source && planned?.treatment === "omit") {
       report("structure", where, "The plan leaves this role out, so it is not printed. Remove it from the draft.");
     }
-    const scopes = source && [`role:${source.id}`, "global"];
+    const scopes = source && roleScopes(source.id);
     const names = source ? [source.title] : [];
     const bullets = role.bullets ?? [];
     const projects = role.projects ?? [];
@@ -899,12 +913,12 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         report("structure", at, "The plan does not include this project. Remove it from the draft.");
       }
       if (project.bullets.length === 0) report("structure", at, "This project has no bullets. Add one, or leave the project out.");
-      const projectScopes = scopes && subrole ? [...scopes, `project:${subrole.id}`] : undefined;
+      const ownScopes = source && subrole ? projectScopes(source.id, subrole.id) : undefined;
       checkEntry(
         [
-          { place: cvPlace(`${at}.heading`, projectScopes, names, true), line: project.heading },
-          ...(project.tech ? [{ place: cvPlace(`${at}.tech`, projectScopes, names, true), line: project.tech }] : []),
-          ...bulletLines(at, project.bullets, projectScopes, names),
+          { place: cvPlace(`${at}.heading`, ownScopes, names, true), line: project.heading },
+          ...(project.tech ? [{ place: cvPlace(`${at}.tech`, ownScopes, names, true), line: project.tech }] : []),
+          ...bulletLines(at, project.bullets, ownScopes, names),
         ],
         subrole?.heading
       );
@@ -925,7 +939,7 @@ export function checkDraft(draft: Draft, plan: Plan, pack: Pack, ctx: CheckConte
         report("structure", where, "The plan does not include this side project. Remove it from the draft.");
       }
       if (project.bullets.length === 0) report("structure", where, "This project has no bullets. Add one, or leave the project out.");
-      checkEntry(bulletLines(where, project.bullets, source && [`side:${source.id}`, "global"], source ? [source.name] : []));
+      checkEntry(bulletLines(where, project.bullets, source && sideProjectScopes(source.id), source ? [source.name] : []));
     });
   }
 
