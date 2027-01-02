@@ -38,12 +38,17 @@ function docx(text: string, source = "SOURCE"): Promise<Buffer> {
 
 interface CaseFiles {
   letter?: boolean;
+  /** What the run saved as the posting it used: the eval set's own unless given. `null`: none, as in an older run. */
+  posting?: string | null;
 }
+
+const postingOf = (id: string): string => `Harbor posting for ${id}\n`;
 
 async function writeCase(dir: string, run: string, id: string, files: CaseFiles = {}): Promise<void> {
   const caseDir = join(dir, "tmp/eval", run, id);
   mkdirSync(caseDir, { recursive: true });
   writeFileSync(join(caseDir, "cv.docx"), await docx(`Robin Example CV ${run} ${id}`, run));
+  if (files.posting !== null) writeFileSync(join(caseDir, "posting.txt"), files.posting ?? postingOf(id));
   if (files.letter) {
     writeFileSync(join(caseDir, "letter.docx"), await docx(`Robin Example letter ${run} ${id}`, run));
     writeFileSync(join(caseDir, "letter.txt"), `Robin Example letter ${run} ${id}\n`);
@@ -51,7 +56,7 @@ async function writeCase(dir: string, run: string, id: string, files: CaseFiles 
 }
 
 function writeSet(dir: string, ids: string[]): void {
-  for (const id of ids) writeFileSync(join(dir, `${id}.txt`), `Harbor posting for ${id}\n`);
+  for (const id of ids) writeFileSync(join(dir, `${id}.txt`), postingOf(id));
   writeFileSync(join(dir, "set.json"), JSON.stringify(ids.map((id) => ({ id, jd: `${id}.txt` }))));
 }
 
@@ -70,7 +75,11 @@ function blind(dir: string, args: string[], env: Record<string, string> = fakeRe
   return runEvalScript({ script: SCRIPT, args, cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: dir, ...env } });
 }
 
+/** Cases left out because a run has no CV for them. */
+const NONE_SKIPPED = { onlyLeft: 0, onlyRight: 0, neither: 0 };
+
 interface Key {
+  skipped: typeof NONE_SKIPPED;
   cases: { id: string; letter: boolean; owner: { folder: string; A: Side; B: Side }; judge: { folder: string; first: Side; second: Side }[] }[];
 }
 
@@ -112,7 +121,7 @@ describe("prepare", () => {
     assert.equal(done.status, 0, done.stdout + done.stderr);
     assert.equal(
       done.stdout + done.stderr,
-      "harbor-clerk: prepared letter=no\norchard-lead: prepared letter=no\ncases=2 skipped=0\n"
+      "harbor-clerk: prepared letter=no\norchard-lead: prepared letter=no\ncases=2 skipped=0 (only left=0, only right=0, neither=0)\nrun folders without a saved posting: 0 of 4\n"
     );
 
     const out = join(dir, "tmp/eval/blind");
@@ -262,7 +271,50 @@ describe("prepare", () => {
     writeFileSync(join(dir, "tmp/eval/beta/summary.json"), "{}");
     const done = blind(dir, PREPARE);
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.equal(done.stdout + done.stderr, "harbor-clerk: prepared letter=no\ncases=1 skipped=2\n");
+    assert.equal(done.stdout + done.stderr, "harbor-clerk: prepared letter=no\ncases=1 skipped=2 (only left=1, only right=0, neither=1)\nrun folders without a saved posting: 0 of 2\n");
+  });
+
+  it("counts the cases only one run has a CV for by run, in the output, the key and the score", async (t) => {
+    const dir = workDir(t);
+    const ids = ["case-1", "case-2", "case-3", "case-4", "case-5"];
+    await twoRuns(dir, ids);
+    for (const id of ["case-3", "case-4", "case-5"]) unlinkSync(join(dir, "tmp/eval/beta", id, "cv.docx"));
+    unlinkSync(join(dir, "tmp/eval/alpha/case-5/cv.docx"));
+    unlinkSync(join(dir, "tmp/eval/alpha/case-2/cv.docx"));
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.ok(done.stdout.includes("cases=1 skipped=4 (only left=2, only right=1, neither=1)\n"), done.stdout);
+    const key = readKey(dir);
+    assert.deepEqual(key.skipped, { onlyLeft: 2, onlyRight: 1, neither: 1 });
+    writeFileSync(join(dir, "answers.jsonl"), key.cases[0].judge.map((j) => JSON.stringify({ folder: j.folder, winner: "tie", reason: "" })).join("\n"));
+    const scored = blind(dir, ["score", "--dir", "tmp/eval/blind", "--answers", "answers.jsonl"]);
+    assert.ok(scored.stdout.endsWith("skipped: only left=2, only right=1, neither=1\n"), scored.stdout + scored.stderr);
+    const score = JSON.parse(readFileSync(join(dir, "tmp/eval/blind/score.json"), "utf8"));
+    assert.deepEqual(score.skipped, key.skipped);
+  });
+
+  it("refuses a case when a run used another posting than the eval set has, and writes nothing", async (t) => {
+    for (const run of ["alpha", "beta"]) {
+      const dir = workDir(t);
+      await twoRuns(dir, ["harbor-clerk", "orchard-lead"]);
+      writeFileSync(join(dir, "tmp/eval", run, "orchard-lead/posting.txt"), "PRIVATE earlier posting\n");
+      assert.equal(
+        refused(dir, PREPARE, ["PRIVATE"]),
+        `EVAL_FAILED: case orchard-lead: the ${run === "alpha" ? "left" : "right"} run used another posting than the eval set has; check --set\n`
+      );
+      assert.ok(!existsSync(join(dir, "tmp/eval/blind")));
+    }
+  });
+
+  it("compares runs that saved no posting and says how many run folders have none", async (t) => {
+    const dir = workDir(t);
+    writeSet(dir, ["harbor-clerk", "orchard-lead"]);
+    for (const id of ["harbor-clerk", "orchard-lead"]) await writeCase(dir, "alpha", id, { posting: null });
+    await writeCase(dir, "beta", "harbor-clerk", { posting: null });
+    await writeCase(dir, "beta", "orchard-lead");
+    const done = blind(dir, PREPARE);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.ok(done.stdout.endsWith("run folders without a saved posting: 3 of 4\n"), done.stdout);
   });
 
   it("counts the folders the set does not have instead of naming them", async (t) => {
@@ -282,7 +334,7 @@ describe("prepare", () => {
     await twoRuns(dir, ["harbor-clerk"]);
     const done = blind(dir, PREPARE, {});
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.ok(done.stdout.endsWith("cases=1 skipped=0\n"));
+    assert.ok(done.stdout.includes("cases=1 skipped=0 "));
     const owner = ownerDirOf(dir, "harbor-clerk");
     assert.deepEqual(readdirSync(owner).sort(), ["A.pdf", "B.pdf", "posting.txt"]);
     for (const file of ["A.pdf", "B.pdf"]) {
@@ -389,6 +441,8 @@ describe("score", () => {
   const SCORE = ["score", "--dir", "tmp/eval/blind", "--answers", "answers.jsonl"];
   const judged = (id: string, first: Side, second: Side) => ({ folder: id, first, second });
 
+  const SKIPPED = { onlyLeft: 1, onlyRight: 3, neither: 0 };
+
   /** A key as `prepare` writes it, with known orders. */
   function writeKey(dir: string): void {
     const cases = ["harbor-clerk", "orchard-lead", "quarry-hand"].map((id, i) => ({
@@ -398,7 +452,7 @@ describe("score", () => {
       judge: [judged(`case-0${i + 1}-1`, "left", "right"), judged(`case-0${i + 1}-2`, "right", "left")],
     }));
     mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
-    writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ left: "a", right: "b", cases }));
+    writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ left: "a", right: "b", skipped: SKIPPED, cases }));
   }
 
   const answer = (folder: string, winner: string): string => JSON.stringify({ folder, winner, reason: "PRIVATE-REASON" });
@@ -425,7 +479,8 @@ describe("score", () => {
         "quarry-hand: order1=tie order2=right split\n" +
         "answers: left=3 right=2 tie=1\n" +
         "cases: left=1 right=0 tie=0 split=2\n" +
-        "first-shown won: 4 of 6\n"
+        "first-shown won: 4 of 6\n" +
+        "skipped: only left=1, only right=3, neither=0\n"
     );
     const score: unknown = JSON.parse(readFileSync(join(dir, "tmp/eval/blind/score.json"), "utf8"));
     assert.deepEqual(score, {
@@ -437,6 +492,7 @@ describe("score", () => {
       answers: { left: 3, right: 2, tie: 1 },
       agreed: { left: 1, right: 0, tie: 0, split: 2 },
       firstShownWon: 4,
+      skipped: SKIPPED,
     });
   });
 
@@ -448,7 +504,7 @@ describe("score", () => {
         const other: Side = start === "left" ? "right" : "left";
         const judge = [judged("one", start, other), judged("two", other, start)];
         mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
-        writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ cases: [{ id: "harbor-clerk", judge }] }));
+        writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ skipped: NONE_SKIPPED, cases: [{ id: "harbor-clerk", judge }] }));
         const winner = (first: Side): string => (result === "tie" ? "tie" : first === result ? "first" : "second");
         writeFileSync(join(dir, "answers.jsonl"), judge.map((j) => answer(j.folder, winner(j.first))).join("\n"));
         const done = blind(dir, SCORE);
@@ -459,6 +515,7 @@ describe("score", () => {
           answers: { left: 0, right: 0, tie: 0, [result]: 2 },
           agreed: { left: 0, right: 0, tie: 0, split: 0, [result]: 1 },
           firstShownWon: result === "tie" ? 0 : 1,
+          skipped: NONE_SKIPPED,
         });
       });
     }
@@ -471,6 +528,8 @@ describe("score", () => {
     ["a winner is unknown", [...ANSWERS.slice(1), answer("case-02-1", "PRIVATE-WINNER")]],
     ["a line is not JSON", [...ANSWERS.slice(1), "PRIVATE-PROSE"]],
     ["a line is not an object", [...ANSWERS.slice(1), '["PRIVATE"]']],
+    ["a winner is given twice", [...ANSWERS.slice(1), '{"folder":"case-02-1","winner":"first","winner":"second","reason":""}']],
+    ["a folder is given twice in one line", [...ANSWERS.slice(1), '{"folder":"case-01-1","f\\u006flder":"case-02-1","winner":"tie","reason":""}']],
     ["a reason is missing", [...ANSWERS.slice(1), '{"folder":"case-02-1","winner":"tie"}']],
     ["a line has another field", [...ANSWERS.slice(1), '{"folder":"case-02-1","winner":"tie","reason":"","PRIVATE":1}']],
   ];
@@ -521,9 +580,30 @@ describe("score", () => {
     it(`refuses a key in which ${what}`, (t) => {
       const dir = workDir(t);
       mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
-      writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ cases }));
+      writeFileSync(join(dir, "tmp/eval/blind/key.json"), JSON.stringify({ skipped: NONE_SKIPPED, cases }));
       const answers = cases.flatMap((c) => c.judge.map((j) => answer(j.folder, "first")));
       writeFileSync(join(dir, "answers.jsonl"), answers.join("\n"));
+      const refused = blind(dir, SCORE);
+      assert.equal(refused.status, 1, refused.stdout);
+      assert.equal(refused.stderr, "EVAL_FAILED: key.json is not one this script wrote; check --dir\n");
+      assert.ok(!existsSync(join(dir, "tmp/eval/blind/score.json")));
+    });
+  }
+
+  const GOOD_CASE = pair("harbor", ["left", "right"], ["right", "left"]);
+  const INVALID_KEY_TEXTS: [string, string][] = [
+    ["a member comes twice", JSON.stringify({ skipped: NONE_SKIPPED, cases: [GOOD_CASE] }).replace('"first":"left"', '"first":"right","first":"left"')],
+    ["no skipped counts are given", JSON.stringify({ cases: [GOOD_CASE] })],
+    ["a skipped count is missing", JSON.stringify({ skipped: { onlyLeft: 0, onlyRight: 0 }, cases: [GOOD_CASE] })],
+    ["a skipped count is below zero", JSON.stringify({ skipped: { ...NONE_SKIPPED, onlyLeft: -1 }, cases: [GOOD_CASE] })],
+    ["a skipped count is text", JSON.stringify({ skipped: { ...NONE_SKIPPED, neither: "PRIVATE" }, cases: [GOOD_CASE] })],
+  ];
+  for (const [what, key] of INVALID_KEY_TEXTS) {
+    it(`refuses a key in which ${what}`, (t) => {
+      const dir = workDir(t);
+      mkdirSync(join(dir, "tmp/eval/blind"), { recursive: true });
+      writeFileSync(join(dir, "tmp/eval/blind/key.json"), key);
+      writeFileSync(join(dir, "answers.jsonl"), GOOD_CASE.judge.map((j) => answer(j.folder, "first")).join("\n"));
       const refused = blind(dir, SCORE);
       assert.equal(refused.status, 1, refused.stdout);
       assert.equal(refused.stderr, "EVAL_FAILED: key.json is not one this script wrote; check --dir\n");
@@ -554,6 +634,6 @@ describe("score", () => {
     writeFileSync(join(dir, "answers.jsonl"), c.judge.map((j) => answer(j.folder, j.first === "left" ? "first" : "second")).join("\n"));
     const done = blind(dir, SCORE);
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.equal(done.stdout, "harbor-clerk: order1=left order2=left\nanswers: left=2 right=0 tie=0\ncases: left=1 right=0 tie=0 split=0\nfirst-shown won: 1 of 2\n");
+    assert.equal(done.stdout, "harbor-clerk: order1=left order2=left\nanswers: left=2 right=0 tie=0\ncases: left=1 right=0 tie=0 split=0\nfirst-shown won: 1 of 2\nskipped: only left=0, only right=0, neither=0\n");
   });
 });

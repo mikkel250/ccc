@@ -180,4 +180,5 @@ it("stops the model run, takes no further case and still writes the summary on S
   const rows = cases(dir);
   assert.ok(Array.isArray(rows));
   assert.deepEqual(rows.map((row: { id: string; ok: boolean }) => [row.id, row.ok]), [["first", false]]);
+  assert.deepEqual(readFileSync(join(dir, "tmp/eval/baseline/first/posting.txt")), readFileSync(join(dir, "posting.txt")), "the posting the case used is saved with it");
 });
